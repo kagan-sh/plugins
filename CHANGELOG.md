@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- The plugin downloads its own VSCodium by default: one pinned release per platform, checked
+  against its SHA-256 and unpacked into the plugin's data folder. No install step. The staged
+  download is deleted after it is unpacked. The **Editor** setting switches back to the
+  `codium` on your computer. Closes #4.
+- On Linux the plugin sets `ELECTRON_OZONE_PLATFORM_HINT=x11` for the editor itself, so it runs
+  through XWayland without anything set where kagan starts. The `codium` grant is narrowed from
+  `"env": "inherit"` to that one variable.
+
 ## 0.5.0
 
 - The panel names the wrong launcher: when a start ends and `codium --version` does not answer like the CLI, the failure says to put the VSCodium install's `bin/codium` on PATH. On Linux the tarball's top-level `codium` is the desktop app and ignores `serve-web`. A `codium` that does not exit, such as that desktop binary opening a window, is not named; the Linux timeout notice then says to close the window and add the install's `bin` folder. A slow `--version` that never answers is not treated as the desktop binary.

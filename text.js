@@ -8,6 +8,10 @@ export const STARTING = 'Starting VSCodium. The first start can take a few minut
 
 export const NO_THREAD = 'Open a thread first. There is no workspace to open.';
 
+export const DOWNLOADING = 'Downloading the bundled VSCodium editor. The first run can take a few minutes.';
+
+export const EXTRACTING = 'Unpacking the bundled VSCodium editor.';
+
 /** The Linux tarball's desktop binary opens a window and keeps running, so the start never ends and
  * the panel never names it. This line says what to do instead. */
 export const DESKTOP_WINDOW_LINE = "If a VSCodium window opens instead, PATH points at the desktop binary: close it and add the install's bin folder.";
@@ -33,6 +37,7 @@ const PANEL_TEXT = {
   missing: 'VSCodium was not found on this computer. Install VSCodium, then put its CLI launcher bin/codium on PATH (bin/codium.cmd on Windows; on Linux add the install\'s bin folder). On macOS, run Shell Command: Install \'codium\' command in PATH. Then press Try again.',
   launcher: 'The "codium" on PATH is not the CLI launcher. Put the VSCodium install\'s bin/codium on PATH (bin/codium.cmd on Windows), then press Try again. On macOS, run Shell Command: Install \'codium\' command in PATH.',
   denied: "VSCodium cannot use a permission it needs yet. Approve this plugin's permissions, then press Try again.",
+  bundle: 'The bundled VSCodium editor did not install. Press Try again.',
   port: 'Another program is using a port VSCodium needs. Close it, then press Try again.',
   timeout: STARTUP_TIMEOUT,
   stopped: 'VSCodium stopped. Press Try again.',

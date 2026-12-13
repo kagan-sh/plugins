@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DESKTOP_WINDOW_LINE, NO_THREAD, STARTING, panelText, plainError, startupTimeout, statusLines } from '../text.js';
 
 test('the panel shows plain recovery text for every failure, never raw output', () => {
-  for (const kind of ['start', 'missing', 'launcher', 'denied', 'port', 'timeout', 'stopped', 'folder']) {
+  for (const kind of ['start', 'missing', 'launcher', 'bundle', 'denied', 'port', 'timeout', 'stopped', 'folder']) {
     const text = panelText(/** @type {any} */ (kind));
     assert.match(text, /Try again/, kind);
     assert.doesNotMatch(text, /exit code|stderr|stdout|ENOENT|EADDRINUSE|Error|tkn|\/Users|\/private|\/tmp/, kind);

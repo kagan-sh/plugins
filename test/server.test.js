@@ -195,6 +195,23 @@ test('when the kept process has ended, a new start is allowed, and still only on
   assert.equal(world.mostAlive(), 1, 'the ended process no longer counts as alive');
 });
 
+test('a launch that needs its own async setup still opens exactly one server', async () => {
+  const world = controlledStarts();
+  const base = world.env(null);
+  const attempts = [];
+  const outcome = await bringUp({
+    ...base,
+    launch: async (port) => {
+      const attempt = base.launch(port);
+      attempts.push(attempt);
+      world.answering.add(port);
+      return attempt;
+    },
+  });
+  assert.ok('server' in outcome, 'the async launch still serves');
+  assert.equal(attempts.length, 1, 'one launch, not one per wait');
+});
+
 test('an ended start says which plain kind it was, and keeps the reason for the log', () => {
   const attempt = { port: FIRST_PORT, token: 'b'.repeat(32), startedAt: 0, promise: null };
   assert.equal(endedFailure(attempt, { error: new Error('spawn codium ENOENT: not found') }).kind, 'missing');

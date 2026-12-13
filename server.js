@@ -54,7 +54,7 @@ export class StartFailure extends Error {
   }
 }
 
-/** The panel message a failure picks. @typedef {'start'|'missing'|'launcher'|'denied'|'port'|'timeout'|'stopped'|'folder'} FailureKind */
+/** The panel message a failure picks. @typedef {'start'|'missing'|'launcher'|'bundle'|'denied'|'port'|'timeout'|'stopped'|'folder'} FailureKind */
 
 /**
  * @typedef {{ port: number, token: string, startedAt: number, promise: Promise<{ exitCode: number | null, stdout: string, stderr: string }> }} StartAttempt
@@ -110,7 +110,7 @@ export function endedFailure(attempt, ended) {
 /**
  * Brings up exactly one server. A start that timed out is kept, and the next start waits on that same process.
  * A new process is launched only after the kept one has ended, so two servers are never alive together.
- * @param {{ stuck: StartAttempt | null, ports: number[], launch: (port: number) => StartAttempt, clock: StartClock, deadlineMs: number, probe: () => Promise<{ exitCode: number | null, stdout: string, stderr?: string }> }} env
+ * @param {{ stuck: StartAttempt | null, ports: number[], launch: (port: number) => StartAttempt | Promise<StartAttempt>, clock: StartClock, deadlineMs: number, probe: () => Promise<{ exitCode: number | null, stdout: string, stderr?: string }> }} env
  * @returns {Promise<{ server: StartAttempt } | { stuck: StartAttempt }>} `server` answers; `stuck` timed out and still runs
  */
 export async function bringUp(env) {
@@ -127,7 +127,7 @@ export async function bringUp(env) {
       last = new StartFailure('port', 'another listener answers on the port');
       continue;
     }
-    const attempt = env.launch(port);
+    const attempt = await env.launch(port);
     const ran = await awaitStart(attempt, clock, deadlineMs);
     if (ran.outcome === 'ready') return { server: attempt };
     if (ran.outcome === 'timeout') return { stuck: attempt };

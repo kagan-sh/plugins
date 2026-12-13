@@ -2,9 +2,20 @@
 // Server supervision is here; the view that shows the page is in panel.js.
 
 import { randomBytes } from 'crypto';
-import { mkdir } from 'fs/promises';
+import { mkdir, unlink } from 'fs/promises';
 import proc from 'process';
+import { download } from 'kagan/downloads';
+import { settings } from 'kagan/host';
 import { run } from 'kagan/process';
+import {
+  archiveArgs,
+  assetFor,
+  bundleDir,
+  configuredEditor,
+  launcherEnv,
+  needsInstall,
+  parseLauncherVersion,
+} from './bundle.js';
 import {
   RETIRE_MS,
   START_DEADLINE_MS,
@@ -14,6 +25,7 @@ import {
   crashNotice,
   failureDetail,
   isNotGranted,
+  outputTail,
   portOrder,
   retired,
   scrub,
@@ -22,6 +34,7 @@ import {
   versionReady,
   versionUrl,
 } from './server.js';
+import { DOWNLOADING, EXTRACTING, STARTING } from './text.js';
 import { PENDING_MS, createPending } from './pending.js';
 
 /** @typedef {import('./server.js').StartAttempt} StartAttempt */
@@ -42,8 +55,25 @@ let stuck = null;
 /** @type {Map<StartAttempt, Ended>} */
 const ended = new Map();
 
-/** The newest panel, told when the server is ready, retires or stops. @type {((event: { kind: 'ready' } | { kind: 'retired' } | { kind: 'stopped', detail: string, notice?: string }) => void) | null} */
+/** The newest panel, told when the server is ready, retires or stops. @type {((event: { kind: 'ready' } | { kind: 'retired' } | { kind: 'progress', status: string } | { kind: 'stopped', detail: string, notice?: string }) => void) | null} */
 let listener = null;
+
+/** The latest bundled-install progress, so a sync during a download keeps showing it. @type {string | null} */
+let activeProgress = null;
+
+/**
+ * The progress a sync should show instead of the generic start line, while an install runs.
+ * @returns {string | null}
+ */
+export function startStatus() {
+  return activeProgress;
+}
+
+/** @param {string} status */
+function reportProgress(status) {
+  activeProgress = status;
+  listener?.({ kind: 'progress', status });
+}
 
 /** The plugin's own context, for the timer a start waits on. A panel view can be replaced. @type {import('gpui-kit').AsyncContext | null} */
 let pluginCx = null;
@@ -53,7 +83,7 @@ export function setContext(cx) {
   pluginCx = cx;
 }
 
-/** @param {(event: { kind: 'ready' } | { kind: 'retired' } | { kind: 'stopped', detail: string, notice?: string }) => void} notify */
+/** @param {(event: { kind: 'ready' } | { kind: 'retired' } | { kind: 'progress', status: string } | { kind: 'stopped', detail: string, notice?: string }) => void} notify */
 export function listenServer(notify) {
   listener = notify;
 }
@@ -76,6 +106,7 @@ export function ensureServer() {
     (server) => {
       running = server;
       starting = null;
+      activeProgress = null;
       // A panel view can be replaced while this start runs, and the view that waited is
       // then gone. The newest view has to be told the server is ready, or it sits on
       // "Starting VSCodium" until something else changes the context.
@@ -84,6 +115,7 @@ export function ensureServer() {
     },
     (error) => {
       starting = null;
+      activeProgress = null;
       throw error;
     },
   );
@@ -96,11 +128,16 @@ export function ensureServer() {
  */
 async function boot(cx) {
   const dirs = await serverDirs();
+  const editor = configuredEditorName();
+  const asset = editor === 'bundled' ? assetFor(proc.platform, proc.arch) : null;
+  // Installed once here, not on every port retry: the launcher version decides, so a busy
+  // port never re-probes or re-downloads, and `system` mode creates no empty `codium/` folder.
+  const bundled = editor === 'bundled' ? await ensureBundled(dirs, asset) : null;
   const saved = Number(localStorage.getItem('port'));
   const outcome = await bringUp({
     stuck,
     ports: portOrder(Number.isInteger(saved) ? saved : null),
-    launch: (port) => launch(port, dirs),
+    launch: (port) => launch(port, dirs, editor, bundled),
     clock: {
       now: () => Date.now(),
       sleep: (ms) => sleep(cx, ms),
@@ -108,7 +145,8 @@ async function boot(cx) {
       ended: (attempt) => ended.get(attempt) ?? null,
     },
     deadlineMs: START_DEADLINE_MS,
-    probe: launcherProbe,
+    // A bundled start is judged by its own crash output, not by the `codium` on PATH.
+    probe: bundled ? noopProbe : launcherProbe,
   });
   if ('stuck' in outcome) {
     stuck = outcome.stuck;
@@ -135,13 +173,89 @@ async function launcherProbe() {
 }
 
 /**
- * @param {number} port
- * @param {{ dataDir: string, cliDir: string }} dirs
- * @returns {StartAttempt}
+ * The Editor setting. Anything but `"system"` runs the bundled editor, so a person who never
+ * touched settings gets the download, not a missing-command error.
+ * @returns {'bundled' | 'system'}
  */
-function launch(port, dirs) {
+function configuredEditorName() {
+  try {
+    return configuredEditor(settings().editor);
+  } catch {
+    return 'bundled';
+  }
+}
+
+/**
+ * The blame probe in bundled mode: it answers nothing, so a bundled crash keeps its own
+ * `crashNotice` stderr tail instead of being renamed to the wrong PATH `codium` launcher.
+ * @returns {Promise<{ exitCode: null, stdout: string, stderr: string }>}
+ */
+async function noopProbe() {
+  return { exitCode: null, stdout: '', stderr: '' };
+}
+
+/**
+ * Downloads, verifies and extracts the bundled editor when it is missing or outdated. The
+ * installed launcher's own version decides: anything but the pinned version installs again.
+ * The staged archive is deleted after a successful extraction.
+ * @param {{ dataDir: string, cliDir: string, bundle: string, pluginDir: string }} dirs
+ * @param {import('./bundle.js').BundledAsset | null} asset
+ * @returns {Promise<import('./bundle.js').BundledAsset>}
+ * @throws {StartFailure} with kind `'bundle'` when this machine ships no bundle, or the
+ * install did not finish
+ */
+async function ensureBundled(dirs, asset) {
+  if (!asset) {
+    throw new StartFailure(
+      'bundle',
+      `no bundled VSCodium editor for ${proc.platform}/${proc.arch}`,
+      'No bundled VSCodium editor is available for this computer. Switch the Editor setting to "system", then press Try again.',
+    );
+  }
+  let installed = null;
+  try {
+    const probe = await run(asset.launcher, ['--version'], { timeoutMs: 15_000 });
+    if (probe.exitCode === 0) installed = parseLauncherVersion(probe.stdout);
+  } catch (error) {
+    // A missing permission is real and must surface as denied, not as a reinstall.
+    if (isNotGranted(error)) throw error;
+  }
+  if (!needsInstall(installed)) return asset;
+  try {
+    reportProgress(DOWNLOADING);
+    await download(asset.url, asset.archive, { sha256: asset.sha256, maxBytes: asset.maxBytes });
+    reportProgress(EXTRACTING);
+    await mkdir(dirs.bundle, { recursive: true });
+    const extract = await run('tar', archiveArgs(asset.archive, dirs.bundle), { cwd: dirs.pluginDir, timeoutMs: 120_000 });
+    if (extract.exitCode !== 0) {
+      const tail = outputTail(extract.stdout, extract.stderr, '').join('\n');
+      throw new StartFailure('bundle', `the bundled VSCodium editor did not extract (exit code ${extract.exitCode}): ${tail}`);
+    }
+    await unlink(`${dirs.pluginDir}/${asset.archive}`).catch(() => {});
+    reportProgress(STARTING);
+  } catch (error) {
+    if (error instanceof StartFailure) throw error;
+    if (isNotGranted(error)) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new StartFailure('bundle', `could not install the bundled VSCodium editor: ${reason}`);
+  }
+  return asset;
+}
+
+/**
+ * @param {number} port
+ * @param {{ dataDir: string, cliDir: string, bundle: string, pluginDir: string }} dirs
+ * @param {'bundled' | 'system'} editor
+ * @param {import('./bundle.js').BundledAsset | null} bundled the installed bundle, or null in system mode
+ * @returns {Promise<StartAttempt>}
+ */
+async function launch(port, dirs, editor, bundled) {
+  const program = editor === 'bundled' && bundled ? bundled.launcher : 'codium';
   const token = connectionToken(new Uint8Array(randomBytes(24)));
-  const promise = run('codium', serveWebArgs({ port, token, dataDir: dirs.dataDir, cliDir: dirs.cliDir }), { timeoutMs: RETIRE_MS });
+  const promise = run(program, serveWebArgs({ port, token, dataDir: dirs.dataDir, cliDir: dirs.cliDir }), {
+    timeoutMs: RETIRE_MS,
+    env: launcherEnv(proc.platform),
+  });
   /** @type {StartAttempt} */
   const attempt = { port, token, startedAt: Date.now(), promise };
   promise.then(
@@ -157,6 +271,7 @@ function watch(attempt) {
     (result) => {
       if (running !== attempt) return;
       running = null;
+      activeProgress = null;
       const notice = crashNotice(result.stdout, result.stderr, result.exitCode, attempt.token);
       // The log keeps the whole output of the crash; the panel keeps the tail.
       const detail = failureDetail(`${result.stdout}\n${result.stderr}`, result.exitCode, attempt.token);
@@ -165,6 +280,7 @@ function watch(attempt) {
     (error) => {
       if (running !== attempt) return;
       running = null;
+      activeProgress = null;
       // The server retires on its own timer, and a panel on screen starts the next one.
       if (retired(attempt.startedAt, Date.now())) {
         listener?.({ kind: 'retired' });
@@ -202,13 +318,15 @@ function sleep(cx, ms) {
 }
 
 /**
- * @returns {Promise<{ dataDir: string, cliDir: string }>}
+ * @returns {Promise<{ dataDir: string, cliDir: string, bundle: string, pluginDir: string }>}
  */
 async function serverDirs() {
   const folders = serverFolders(proc.dataDir);
+  const bundle = bundleDir(proc.dataDir);
   await mkdir(folders.dataDir, { recursive: true });
   await mkdir(folders.cliDir, { recursive: true });
-  return folders;
+  // The bundle folder is created right before extraction, so `system` mode leaves no empty `codium/`.
+  return { ...folders, bundle, pluginDir: proc.dataDir };
 }
 
 /**

@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createJobs } from '../jobs.js';
+import { assetFor } from '../bundle.js';
 import { FIRST_PORT, portOrder } from '../server.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -74,13 +75,60 @@ test('the manifest fetches exactly the ports the server tries', () => {
   }
 });
 
-test('the powers name plain programs on PATH, and the areas exist', () => {
+test('the powers name plain programs on PATH, or the bundled launchers in the data folder', () => {
   for (const entry of manifest.powers.run) {
-    assert.match(entry.program, /^[a-z0-9_.-]+$/i, 'a run power is a program on PATH, not a path');
+    if (entry.from === 'data') {
+      assert.match(entry.program, /^codium\//, 'a data program extracts under codium/');
+      assert.doesNotMatch(entry.program, /(^|\/)\.\.(\/|$)/, 'no climbing out of the data folder');
+      assert.doesNotMatch(entry.program, /\\/, 'forward slashes in the manifest');
+    } else {
+      assert.match(entry.program, /^[a-z0-9_.-]+$/i, 'a run power is a program on PATH, not a path');
+      assert.equal(entry.from, undefined, 'a PATH program sets no source');
+    }
   }
-  const inherited = manifest.powers.run
-    .filter((/** @type {{ env?: string }} */ entry) => entry.env === 'inherit')
-    .map((/** @type {{ program: string }} */ entry) => entry.program);
-  assert.deepEqual(inherited, ['codium'], 'the editor gets the host environment, so the Wayland hint reaches it');
   assert.deepEqual(manifest.powers.areas, ['process', 'threads']);
+});
+
+test('the manifest targets the kagan with downloads and data-folder launchers', () => {
+  assert.equal(manifest.kagan, '>=0.24.0');
+});
+
+test('the bundled launchers match the pinned assets, and the system launcher stays', () => {
+  const programs = manifest.powers.run.map((/** @type {{ program: string }} */ entry) => entry.program);
+  const launchers = new Set();
+  for (const platform of ['linux', 'darwin', 'win32']) {
+    for (const arch of ['x64', 'arm64']) {
+      const asset = assetFor(platform, arch);
+      assert.ok(asset, `${platform}/${arch} resolves`);
+      launchers.add(asset.launcher);
+    }
+  }
+  assert.deepEqual([...launchers].sort(), ['codium/VSCodium.app/Contents/Resources/app/bin/codium', 'codium/bin/codium', 'codium/bin/codium.cmd']);
+  for (const launcher of launchers) {
+    assert.ok(programs.includes(launcher), launcher);
+  }
+  assert.ok(programs.includes('codium'), 'system launcher');
+  assert.ok(programs.includes('tar'), 'extractor');
+  for (const entry of manifest.powers.run) {
+    if (entry.program === 'codium' || entry.program === 'codium/bin/codium') {
+      assert.deepEqual(entry.allowEnv, ['ELECTRON_OZONE_PLATFORM_HINT'], entry.program);
+    }
+  }
+});
+
+test('the downloads name the release hosts with a cap that covers the archives', () => {
+  const hosts = Object.fromEntries(manifest.powers.downloads.map((/** @type {{ host: string, maxBytes: number }} */ entry) => [entry.host, entry.maxBytes]));
+  assert.deepEqual(Object.keys(hosts).sort(), ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
+  for (const [host, maxBytes] of Object.entries(hosts)) {
+    assert.ok(/** @type {number} */ (maxBytes) >= 231406156, `${host} covers the largest archive`);
+  }
+});
+
+test('the Editor setting picks the bundled editor unless the person says system', () => {
+  assert.deepEqual(manifest.settings.editor, {
+    type: 'select',
+    title: 'Editor',
+    options: ['bundled', 'system'],
+    default: 'bundled',
+  });
 });

@@ -7,7 +7,7 @@ import { context, log, onContextChanged } from 'kagan/host';
 import { editorPageUrl } from './page.js';
 import { panelRequest, pinState } from './target.js';
 import { NO_THREAD, STARTING, panelText, plainError, statusLines } from './text.js';
-import { ensureServer, detailOf, kindOf, listenServer, noticeOf, pending } from './runtime.js';
+import { ensureServer, detailOf, kindOf, listenServer, noticeOf, pending, startStatus } from './runtime.js';
 import { threadFolder } from './workspace.js';
 
 /** @typedef {{ threadId: string | null, folder: string }} Target */
@@ -59,6 +59,15 @@ export class OpenPanel extends View {
     listenServer((event) => {
       if (event.kind === 'stopped') {
         this.showFailure('stopped', event.detail, event.notice);
+        return;
+      }
+      // A download or extraction reports itself; the waiting sync must not paint STARTING over it.
+      if (event.kind === 'progress') {
+        if (!this.page) {
+          this.busy = true;
+          this.status = event.status;
+          this.cx.notify();
+        }
         return;
       }
       // A retired server cannot answer, so the panel says it is starting the next one meanwhile.
@@ -161,7 +170,8 @@ export class OpenPanel extends View {
     this.failed = false;
     if (!this.page) {
       this.busy = true;
-      this.status = STARTING;
+      // An install in flight reports its own progress; a sync must not paint STARTING over it.
+      this.status = startStatus() ?? STARTING;
       this.cx.notify();
     }
     const server = await settle(ensureServer());
