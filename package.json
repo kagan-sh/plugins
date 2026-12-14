@@ -1,0 +1,24 @@
+{
+  "name": "kagan-timeline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shows a plan as a timeline beside its kagan thread",
+  "license": "MIT",
+  "homepage": "https://kagan.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kagan-sh/timeline.git"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "kg plugin check .",
+    "types": "kg plugin types . && tsc -p jsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
