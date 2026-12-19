@@ -67,7 +67,7 @@ export function createJobs(seams) {
     try {
       const opened = await openFolder(parsed);
       if ('error' in opened) return { exitCode: 1, stdout: '', stderr: `${opened.error}\n` };
-      await seams.showPanel(opened.path ? { path: opened.path, request: randomBytes(8).toString('hex') } : undefined);
+      await seams.showPanel(opened.path ? { path: opened.path, request: hex(randomBytes(8)) } : undefined);
       const what = opened.path ? `Opened ${opened.path}` : 'Opened the thread on screen';
       return { exitCode: 0, stdout: `${what} in VSCodium.\n`, stderr: '' };
     } catch (error) {
@@ -93,6 +93,11 @@ export function createJobs(seams) {
     if (!real) return { error: `${path} is not a folder on this computer.` };
     return { path: real };
   }
+}
+
+/** @param {Uint8Array} bytes @returns {string} */
+function hex(bytes) {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /**

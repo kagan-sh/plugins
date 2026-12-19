@@ -20,7 +20,6 @@ test('the manifest names a real entry file and a reverse-DNS id', () => {
   assert.match(manifest.id, /^dev\.kagan\.[a-z0-9-]+$/);
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.entry, 'main.js');
-  assert.equal(manifest.ui.panels[0].view, 'OpenPanel');
 });
 
 test('every declared tool has a schema that matches its name and takes an object', async () => {
@@ -35,11 +34,29 @@ test('every declared tool has a schema that matches its name and takes an object
   }
 });
 
-test('the entry exports the view the manifest declares', async () => {
+test('the manifest names one web panel page in the plugin folder', async () => {
+  assert.equal(manifest.ui.panels.length, 1);
+  const [panel] = manifest.ui.panels;
+  assert.equal(panel.id, 'open');
+  assert.equal(panel.title, 'VSCodium');
+  assert.equal(panel.view, undefined);
+  assert.equal(panel.web, 'ui/open.html');
+  assert.equal(panel.placement, 'right');
+  assert.equal(panel.follows, 'thread');
+  assert.equal(panel.store, true);
+  assert.equal(panel.icon, 'icons/open.svg');
+  assert.equal(manifest.commands.find((command) => command.id === 'open')?.icon, 'icons/open.svg');
+  const html = await readFile(join(root, panel.web), 'utf8');
+  assert.match(html, /__kagan\/theme\.css/);
+  assert.match(html, /id="try-again"/);
+  assert.match(html, /<script type="module" src="app\.js"><\/script>/);
+});
+
+test('the entry is a job-loop module with no native view imports', async () => {
   const source = await readFile(join(root, manifest.entry), 'utf8');
-  for (const panel of manifest.ui.panels) {
-    assert.match(source, new RegExp(`export \\{[^}]*\\b${panel.view}\\b[^}]*\\}`), panel.view);
-  }
+  assert.match(source, /from 'kagan\/jobs'/);
+  assert.doesNotMatch(source, /gpui-/);
+  assert.doesNotMatch(source, /export default class/);
 });
 
 test('every command, CLI command and tool the manifest declares reaches a handler', async () => {
@@ -65,13 +82,16 @@ test('every command, CLI command and tool the manifest declares reaches a handle
   }
 });
 
-test('the manifest fetches exactly the ports the server tries', () => {
+test('the manifest fetches and declares exactly the ports the server tries', () => {
   const ports = manifest.powers.fetch.map((/** @type {{ host: string }} */ entry) => Number(new URL(entry.host).port));
   assert.deepEqual(ports, portOrder(null));
   assert.equal(FIRST_PORT, ports[0]);
   for (const entry of manifest.powers.fetch) {
     assert.equal(new URL(entry.host).hostname, '127.0.0.1');
     assert.deepEqual(entry.methods, ['GET']);
+  }
+  for (const entry of manifest.powers.sidecar) {
+    assert.deepEqual(entry.ports, ports, entry.program);
   }
 });
 
@@ -89,12 +109,13 @@ test('the powers name plain programs on PATH, or the bundled launchers in the da
   assert.deepEqual(manifest.powers.areas, ['process', 'threads']);
 });
 
-test('the manifest targets the kagan with downloads and data-folder launchers', () => {
-  assert.equal(manifest.kagan, '>=0.24.0');
+test('the manifest targets the kagan with downloads and sidecar programs', () => {
+  assert.equal(manifest.kagan, '>=0.27.0');
 });
 
-test('the bundled launchers match the pinned assets, and the system launcher stays', () => {
+test('the bundled launchers match the pinned assets, and no PATH codium grant remains', () => {
   const programs = manifest.powers.run.map((/** @type {{ program: string }} */ entry) => entry.program);
+  const sidecars = manifest.powers.sidecar.map((/** @type {{ program: string }} */ entry) => entry.program);
   const launchers = new Set();
   for (const platform of ['linux', 'darwin', 'win32']) {
     for (const arch of ['x64', 'arm64']) {
@@ -104,13 +125,25 @@ test('the bundled launchers match the pinned assets, and the system launcher sta
     }
   }
   assert.deepEqual([...launchers].sort(), ['codium/VSCodium.app/Contents/Resources/app/bin/codium', 'codium/bin/codium', 'codium/bin/codium.cmd']);
+  assert.deepEqual([...sidecars].sort(), [...launchers].sort());
   for (const launcher of launchers) {
     assert.ok(programs.includes(launcher), launcher);
   }
-  assert.ok(programs.includes('codium'), 'system launcher');
   assert.ok(programs.includes('tar'), 'extractor');
+  assert.equal(programs.includes('codium'), false, 'the system launcher is gone');
+  assert.equal(sidecars.includes('codium'), false, 'the system launcher is gone');
+  for (const entry of [...manifest.powers.run, ...manifest.powers.sidecar]) {
+    assert.notEqual(entry.program, 'codium');
+  }
+  assert.equal(manifest.settings?.editor, undefined, 'there is no Editor setting');
+  for (const entry of manifest.powers.sidecar) {
+    assert.equal(entry.from, undefined);
+    assert.equal(entry.env, undefined);
+    assert.equal(entry.cwd, undefined);
+    assert.deepEqual(entry.allowEnv, entry.program === 'codium/bin/codium' ? ['ELECTRON_OZONE_PLATFORM_HINT'] : undefined, entry.program);
+  }
   for (const entry of manifest.powers.run) {
-    if (entry.program === 'codium' || entry.program === 'codium/bin/codium') {
+    if (entry.program === 'codium/bin/codium') {
       assert.deepEqual(entry.allowEnv, ['ELECTRON_OZONE_PLATFORM_HINT'], entry.program);
     }
   }
@@ -124,11 +157,9 @@ test('the downloads name the release hosts with a cap that covers the archives',
   }
 });
 
-test('the Editor setting picks the bundled editor unless the person says system', () => {
-  assert.deepEqual(manifest.settings.editor, {
-    type: 'select',
-    title: 'Editor',
-    options: ['bundled', 'system'],
-    default: 'bundled',
-  });
+test('the manifest has no Editor setting and no PATH codium grant', () => {
+  assert.equal(manifest.settings, undefined);
+  for (const entry of manifest.powers.run) {
+    assert.notEqual(entry.program, 'codium');
+  }
 });

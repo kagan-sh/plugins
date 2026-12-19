@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.8.3
+
+- A sidecar that stops while the editor is open replaces the panel with the checked failure view
+  and its Try again button instead of leaving the dead editor address in place.
+
+## 0.8.2
+
+- The connection token is in the plugin's private data folder, never on argv. The plugin no
+  longer asks for a file mode that kagan's plugin file API ignores.
+- Stopping the server removes the token file, covered by a test.
+
+## 0.8.1
+
+- The editor server reads its connection token from a file in the plugin data folder
+  (`--connection-token-file`), not the command line, so other local users cannot read it from `ps`.
+  The plugin writes a new token for each start and removes the file on stop.
+
+## 0.8.0
+
+- The editor server runs through kagan's sidecar power (`powers.sidecar`, `kagan/sidecar`), so
+  kagan keeps the process tree and restarts a crashed server after 1 s and then 5 s, up to three
+  crashes in ten minutes; after that the panel says so and Try again starts it. The four-hour
+  retirement and the ten-minute process timeout are gone. Unload, reload, disable and quit stop
+  the server.
+- The **Editor** setting and the system VSCodium mode are removed: the plugin always downloads
+  and runs its own pinned VSCodium. A machine with no bundle gets "No bundled VSCodium editor is
+  available for this computer."
+- When a crash restarts the server, the panel says "VSCodium stopped. Starting it again…" and
+  reloads the editor when `/version` answers again. A failed server shows the crash notice from
+  the host's output tail.
+
+## 0.7.0
+
+- The panel is a web panel with its own page under `ui/`: it shows the status and a Try again button,
+  and loads the editor address when the server answers. The entry runs the job loop as an ES module
+  with no native view imports, and the plugin requires kagan 0.27 or later.
+- The bundled editor still downloads with its SHA-256 check and size cap, and runs `codium serve-web`
+  through the process area as before.
+
 ## 0.6.0
 
 - The plugin downloads its own VSCodium by default: one pinned release per platform, checked

@@ -28,9 +28,6 @@ not its tools, so nothing else can put a file in this panel.
 The plugin does not change the settings of the editor. The panel shows your VSCodium server with
 your own settings. A plugin cannot supply default settings.
 
-The plugin's own **Editor** setting picks which VSCodium runs: `bundled` (the default) downloads
-the pinned release into the plugin's data folder, `system` runs the `codium` on your PATH.
-
 ## Page data
 
 The editor keeps its theme and its window state across opens on macOS 14 or later. On Windows and
@@ -52,23 +49,20 @@ a link. Windows has no `realpath`, so there the plugin checks the path as writte
 
 ## Server
 
-The plugin starts one `codium serve-web` process for the whole app. Every thread shares it. The
-process stops after four hours, and the panel starts a new one when you need it. When you quit
-kagan or turn the plugin off, the process stops at the same time.
+The plugin keeps one `codium serve-web` running while kagan is open, shared by every thread. If it stops, kagan starts it again, up to three times in ten minutes; after that the panel says so and Try again starts it. It stops when you quit kagan, or turn off or reload the plugin. The plugin always runs its own downloaded VSCodium and never one installed on your computer.
 
 The plugin starts the server with `--accept-server-license-terms`. Read the VSCodium license terms
 before you approve the plugin.
 
-With the default **Editor** setting, that `codium` is the bundled release, not your install: the
-first start downloads one pinned archive (about 200 MB) from the VSCodium GitHub release, checks
-its SHA-256, unpacks it into `codium/` inside the plugin's data folder, and deletes the staged
-archive. The download needs kagan 0.24 or later; on an older kagan the plugin does not install.
-Bundles ship for Linux, macOS and Windows on x64 and arm64; any other platform or architecture
-refuses, and the panel names the **Editor** setting to switch to `system`. When the pinned
-version changes, the new archive extracts over the existing `codium/` folder, so stale files
-from the old release can be left behind.
+On first start the plugin downloads one pinned archive (about 200 MB) from the VSCodium GitHub
+release, checks its SHA-256, unpacks it into `codium/` inside the plugin's data folder, and deletes
+the staged archive. The download needs kagan 0.27 or later; on an older kagan the plugin does not
+install. Bundles ship for Linux, macOS and Windows on x64 and arm64; any other platform or
+architecture refuses with a message saying no bundled editor is available for that computer. When
+the pinned version changes, the new archive extracts over the existing `codium/` folder, so stale
+files from the old release can be left behind.
 
-Not verified on Windows. kagan starts `codium` with `Command::new` on the full path to `codium.cmd`. Rust still runs `.cmd` files (rust-lang/rust#123728 was closed as not planned), but it refuses arguments that contain shell metacharacters. Whether a correct install starts is untested.
+kagan starts `codium.cmd` on the full path. Rust still runs `.cmd` files (rust-lang/rust#123728 was closed as not planned), but it refuses arguments that contain shell metacharacters. Whether a correct install starts is untested.
 
 ## Remote hosts
 

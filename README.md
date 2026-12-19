@@ -25,11 +25,7 @@ Run this command:
 kg plugin install kagan-sh/vscodium
 ```
 
-Nothing else to install: the plugin downloads its own VSCodium on first start. Set the **Editor**
-setting to `system` first if you would rather it used the VSCodium on your computer:
-
-1. Install VSCodium.
-2. Put the CLI launcher `bin/codium` on PATH. On macOS, run **Shell Command: Install 'codium' command in PATH** in VSCodium; that command is macOS-only. On Linux, add the install's `bin` folder (for example `/opt/VSCodium-linux-x64/bin`) to PATH. The top-level `codium` file in the Linux tarball starts the desktop app, ignores `serve-web` and prints no `--version`; when that file exits without printing a version, the panel names it instead of the launcher.
+Nothing else to install: the plugin downloads its own VSCodium on first start.
 
 Approve these powers:
 
@@ -37,12 +33,12 @@ Approve these powers:
 | --- | --- |
 | Downloads from `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com` (up to 300 MB each) | Fetches the pinned VSCodium release. Each file is checked against its SHA-256 before it is unpacked. |
 | Runs `tar` | Unpacks the downloaded editor into the plugin's data folder. |
-| Runs the bundled launcher from the plugin's data folder | Starts the editor server. On Linux it also sets `ELECTRON_OZONE_PLATFORM_HINT=x11`. |
-| Runs `codium` (only used when the **Editor** setting is `system`) | Starts the editor server from your install. On Linux it also sets `ELECTRON_OZONE_PLATFORM_HINT=x11`. |
+| Runs the bundled launcher from the plugin's data folder | Checks the installed editor's version before starting it. |
+| Keeps the bundled launcher from the plugin's data folder running while kagan is open (ports 47321 to 47323) | Starts the editor server. The manifest grants one launcher per system. On Linux it also sets `ELECTRON_OZONE_PLATFORM_HINT=x11`. |
 | Runs `realpath` | Finds where a file really is. Windows has no `realpath`. |
 | Runs `git` | Lists the worktrees of your folders. |
 | Talks to 127.0.0.1, ports 47321 to 47323 | Checks that the server is up. |
-| Areas `process` and `threads` | Starts the editor and reads the folder of a thread. |
+| Areas `process` and `threads` | Runs the helper programs and reads the folder of a thread. |
 
 ## Usage
 
@@ -84,23 +80,19 @@ open its display (Hyprland, for example) the start fails with "Failed to connect
 On Linux the plugin sets `ELECTRON_OZONE_PLATFORM_HINT=x11` for the editor itself, so it runs
 through XWayland without anything set where kagan starts.
 
-The desktop binary in the tarball can open a window on that session instead of exiting, and the panel
-cannot name it then. If a VSCodium window opens instead, PATH points at the desktop binary: close it
-and add the install's `bin` folder.
+## Bundled editor
 
-## Editor setting
-
-**Editor** is `bundled` unless you pick `system`. The bundled editor is one pinned VSCodium
-release (see `bundle.js` for the version, per-platform downloads and SHA-256 digests). It lives
-in `codium/` inside the plugin's data folder; the staged download is deleted after it is
-unpacked. The installed launcher's own `--version` decides whether a fresh download is needed.
-When the pinned version changes, the new archive extracts over the existing `codium/` folder,
-so stale files from the old release can be left behind.
+The plugin always runs its own downloaded VSCodium: one pinned VSCodium release (see `bundle.js` for
+the version, per-platform downloads and SHA-256 digests). It lives in `codium/` inside the plugin's
+data folder; the staged download is deleted after it is unpacked. The installed launcher's own
+`--version` decides whether a fresh download is needed. When the pinned version changes, the new
+archive extracts over the existing `codium/` folder, so stale files from the old release can be
+left behind.
 
 ## Limits
 
 The bundled download is about 200 MB and only ships for Linux, macOS and Windows on x64 and
-arm64. Any other machine refuses with a message naming the **Editor** setting to switch.
+arm64. Any other machine refuses with a message saying no bundled editor is available.
 
 These need kagan core powers. [Limits](docs/limits.md) has the detail.
 

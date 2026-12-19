@@ -3,10 +3,6 @@
 
 import { isAbsolute, normalPath } from './paths.js';
 
-/** How long one `codium serve-web` may run before it is retired. Unloading the plugin stops it sooner,
- * and the panel starts a new one the next time it is needed. */
-export const RETIRE_MS = 4 * 60 * 60 * 1000;
-
 export const POLL_MS = 300;
 
 /** First port to try. */
@@ -30,17 +26,6 @@ export function startExpired(startedAt, now, limitMs = START_DEADLINE_MS) {
   return now - startedAt >= limitMs;
 }
 
-/**
- * Whether a server that stopped had reached the end of its own lifetime, rather than failed.
- * @param {number} startedAt
- * @param {number} now
- * @param {number} [limitMs]
- * @returns {boolean}
- */
-export function retired(startedAt, now, limitMs = RETIRE_MS) {
-  return now - startedAt >= limitMs;
-}
-
 /** A failed start. `kind` picks the panel text. `detail` goes to the log only. `notice` is the
  * output-backed line the panel shows instead of `panelText(kind)`, when the start ended. */
 export class StartFailure extends Error {
@@ -54,11 +39,12 @@ export class StartFailure extends Error {
   }
 }
 
-/** The panel message a failure picks. @typedef {'start'|'missing'|'launcher'|'bundle'|'denied'|'port'|'timeout'|'stopped'|'folder'} FailureKind */
+/** The panel message a failure picks. @typedef {'start'|'bundle'|'denied'|'port'|'invalid'|'timeout'|'stopped'|'folder'} FailureKind */
 
 /**
- * @typedef {{ port: number, token: string, startedAt: number, promise: Promise<{ exitCode: number | null, stdout: string, stderr: string }> }} StartAttempt
- * @typedef {{ result: { exitCode: number | null, stdout: string, stderr: string } } | { error: unknown }} Ended
+ * @typedef {{ seq: number, program: string, state: 'starting'|'running'|'restarting'|'stopped'|'failed', port: number, pid: number | null, restarts: number, exitCode: number | null, reason: 'crashed'|'port-busy'|'invalid'|null, tail: string }} SidecarStatus
+ * @typedef {{ port: number, token: string, startedAt: number }} StartAttempt
+ * @typedef {{ status: SidecarStatus }} Ended
  * @typedef {{
  *   now: () => number,
  *   sleep: (ms: number) => Promise<void>,
@@ -90,36 +76,26 @@ export async function awaitStart(attempt, clock, deadlineMs) {
  * @returns {StartFailure}
  */
 export function endedFailure(attempt, ended) {
-  if ('error' in ended) {
-    const raw = ended.error instanceof Error ? ended.error.message : String(ended.error);
-    if (isNotGranted(ended.error)) return new StartFailure('denied', raw);
-    if (/not found/i.test(raw)) return new StartFailure('missing', notFoundDetail(ended.error));
-    return new StartFailure('start', raw);
-  }
-  const { stdout, stderr, exitCode } = ended.result;
-  const output = `${stdout}\n${stderr}`;
-  if (portBusy(output)) return new StartFailure('port', 'another listener answers on the port');
+  const { status } = ended;
+  const kind = stopKind(status);
+  if (kind === 'port') return new StartFailure('port', 'another listener answers on the port');
+  if (kind === 'invalid') return new StartFailure('invalid', 'the bundled VSCodium program could not start');
   // A start that ended is the #4 case: its own last lines are the only clue, so the panel shows them.
   return new StartFailure(
     'start',
-    failureDetail(output, exitCode, attempt.token),
-    crashNotice(stdout, stderr, exitCode, attempt.token),
+    failureDetail(status.tail || '', status.exitCode, attempt.token),
+    crashNotice(status.tail || '', status.exitCode, attempt.token),
   );
 }
 
 /**
- * Brings up exactly one server. A start that timed out is kept, and the next start waits on that same process.
- * A new process is launched only after the kept one has ended, so two servers are never alive together.
- * @param {{ stuck: StartAttempt | null, ports: number[], launch: (port: number) => StartAttempt | Promise<StartAttempt>, clock: StartClock, deadlineMs: number, probe: () => Promise<{ exitCode: number | null, stdout: string, stderr?: string }> }} env
- * @returns {Promise<{ server: StartAttempt } | { stuck: StartAttempt }>} `server` answers; `stuck` timed out and still runs
+ * Brings up exactly one server. Each port is tried once, and a sidecar that will not answer or
+ * lost its port is stopped before the next port starts.
+ * @param {{ ports: number[], launch: (port: number) => StartAttempt | Promise<StartAttempt>, stop: () => Promise<void>, clock: StartClock, deadlineMs: number }} env
+ * @returns {Promise<{ server: StartAttempt }>} `server` answers
  */
 export async function bringUp(env) {
   const { clock, deadlineMs } = env;
-  if (env.stuck) {
-    const kept = await awaitStart(env.stuck, clock, deadlineMs);
-    if (kept.outcome === 'ready') return { server: env.stuck };
-    if (kept.outcome === 'timeout') return { stuck: env.stuck };
-  }
   /** @type {StartFailure} */
   let last = new StartFailure('start', 'no port answered');
   for (const port of env.ports) {
@@ -127,15 +103,76 @@ export async function bringUp(env) {
       last = new StartFailure('port', 'another listener answers on the port');
       continue;
     }
-    const attempt = await env.launch(port);
+    let attempt;
+    try {
+      attempt = await env.launch(port);
+    } catch (error) {
+      if (error instanceof StartFailure && error.kind === 'port') {
+        last = error;
+        continue;
+      }
+      throw error;
+    }
     const ran = await awaitStart(attempt, clock, deadlineMs);
     if (ran.outcome === 'ready') return { server: attempt };
-    if (ran.outcome === 'timeout') return { stuck: attempt };
+    if (ran.outcome === 'timeout') {
+      await env.stop();
+      last = new StartFailure('timeout', 'no answer from the server before the deadline');
+      continue;
+    }
     const failure = endedFailure(attempt, ran.ended);
-    if (failure.kind !== 'port') throw await refineStart(failure, env.probe);
+    if (failure.kind !== 'port') throw failure;
+    await env.stop();
     last = failure;
   }
-  throw await refineStart(last, env.probe);
+  throw last;
+}
+
+/**
+ * Follows the host's sidecar status changes until the program stops, fails, or the plugin unloads.
+ * `failed` and a busy-port `restarting` end the attempt that was starting; every `restarting`
+ * is reported so the panel can say the program is starting again.
+ * @param {{
+ *   sidecar: { changed: (afterSeq: number) => Promise<SidecarStatus> },
+ *   initial: SidecarStatus,
+ *   isCurrent: () => boolean,
+ *   isReady: () => boolean,
+ *   onEnded: (ended: Ended) => void,
+ *   onRestarting: (status: SidecarStatus) => void,
+ *   onRunning: (status: SidecarStatus) => void,
+ *   onFailed: (status: SidecarStatus) => void,
+ *   onStopped: (status: SidecarStatus) => void,
+ * }} env
+ * @returns {Promise<void>}
+ */
+export async function watchSidecar(env) {
+  let seq = env.initial.seq;
+  for (;;) {
+    let status;
+    try {
+      status = await env.sidecar.changed(seq);
+    } catch {
+      // The plugin unloaded, so the host has no more status changes to send.
+      return;
+    }
+    if (!env.isCurrent()) return;
+    seq = status.seq;
+    if (status.state === 'failed') {
+      env.onEnded({ status });
+      env.onFailed(status);
+      return;
+    }
+    if (status.state === 'stopped') {
+      env.onStopped(status);
+      return;
+    }
+    if (status.state === 'restarting') {
+      if (portBusy(status) || env.isReady()) env.onEnded({ status });
+      env.onRestarting(status);
+      continue;
+    }
+    if (status.state === 'running') env.onRunning(status);
+  }
 }
 
 /**
@@ -164,23 +201,24 @@ export function connectionToken(bytes) {
 
 /**
  * Arguments for one long-lived `codium serve-web`. The folder is in the page address, not here.
- * @param {{ port: number, token: string, dataDir?: string | null, cliDir?: string | null }} options
+ * The connection token is in the plugin's private data folder, never on argv.
+ * @param {{ port: number, tokenFile: string, dataDir?: string | null, cliDir?: string | null }} options
  * @returns {string[]}
- * @throws when the port, token or a data folder is unusable
+ * @throws when the port, token file or a data folder is unusable
  */
 export function serveWebArgs(options) {
-  const { port, token, dataDir, cliDir } = options;
+  const { port, tokenFile, dataDir, cliDir } = options;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('The port must be a whole number from 1 to 65535.');
   }
-  if (typeof token !== 'string' || !/^[0-9a-f]{32,}$/.test(token)) {
-    throw new Error('The connection token is missing.');
+  if (typeof tokenFile !== 'string' || !isAbsolute(tokenFile)) {
+    throw new Error('The connection token file must be an absolute path.');
   }
   const args = [
     'serve-web',
     '--host', '127.0.0.1',
     '--port', String(port),
-    '--connection-token', token,
+    '--connection-token-file', tokenFile,
     '--accept-server-license-terms',
     '--disable-telemetry',
     '--log', 'off',
@@ -218,7 +256,7 @@ export function portOrder(saved) {
 
 /**
  * @param {unknown} dataDir
- * @returns {{ dataDir: string, cliDir: string }}
+ * @returns {{ dataDir: string, cliDir: string, tokenFile: string }}
  * @throws when the plugin data folder is missing
  */
 export function serverFolders(dataDir) {
@@ -229,6 +267,7 @@ export function serverFolders(dataDir) {
   return {
     dataDir: normalPath(`${base}/server`),
     cliDir: normalPath(`${base}/cli`),
+    tokenFile: normalPath(`${base}/token`),
   };
 }
 
@@ -250,12 +289,26 @@ export function versionReady(status) {
 }
 
 /**
- * codium reports a busy port in its output and still exits 0, so the output is checked, not the exit code.
- * @param {string} output
+ * The host reports its own failed bind test as `reason: "port-busy"`. codium can still lose a bind
+ * race on its first spawn and prints EADDRINUSE in stderr while exiting 0, so that crashed tail is
+ * checked too; host wording never reaches the tail.
+ * @param {SidecarStatus} status
  * @returns {boolean}
  */
-export function portBusy(output) {
-  return /eaddrinuse|address already in use|os error 48/i.test(output || '');
+export function portBusy(status) {
+  return status.reason === 'port-busy'
+    || (status.reason === 'crashed' && /eaddrinuse|address already in use|os error 48/i.test(status.tail || ''));
+}
+
+/**
+ * Why the sidecar stopped: a busy port, a program the host could not spawn, or a crash.
+ * @param {SidecarStatus} status
+ * @returns {'port'|'invalid'|'crashed'}
+ */
+export function stopKind(status) {
+  if (portBusy(status)) return 'port';
+  if (status.reason === 'invalid') return 'invalid';
+  return 'crashed';
 }
 
 /**
@@ -266,15 +319,6 @@ export function portBusy(output) {
 export function scrub(text, token) {
   if (!token) return text;
   return text.split(token).join('…');
-}
-
-/**
- * @param {unknown} error
- * @returns {string}
- */
-export function notFoundDetail(error) {
-  const reason = error instanceof Error ? error.message : String(error);
-  return `Could not start codium: ${reason}`;
 }
 
 /**
@@ -289,22 +333,19 @@ export function failureDetail(output, exitCode, token) {
 }
 
 /**
- * The last lines of the child's stderr, or of its stdout when stderr is empty: enough to name a
- * crash without pasting a whole log into a panel. Each line is cut short and the token removed.
- * @param {string} stdout
- * @param {string} stderr
+ * The last lines of the child's combined output: enough to name a crash without pasting a whole
+ * log into a panel. Each line is cut short, the token removed, and shell job-control noise dropped.
+ * @param {string} tail
  * @param {string} token
  * @param {number} [lines]
  * @param {number} [width]
  * @returns {string[]}
  */
-export function outputTail(stdout, stderr, token, lines = 3, width = 120) {
-  const split = (text) => scrub(String(text || ''), token)
+export function outputTail(tail, token, lines = 3, width = 120) {
+  return scrub(String(tail || ''), token)
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
-    .filter((line) => line.trim() !== '');
-  const stderrTail = split(stderr);
-  return (stderrTail.length > 0 ? stderrTail : split(stdout))
+    .filter((line) => line.trim() !== '' && !/\bTerminated:\s*\d+\b/.test(line))
     .slice(-lines)
     .map((line) => (line.length > width ? `${line.slice(0, width)}…` : line));
 }
@@ -313,58 +354,12 @@ export function outputTail(stdout, stderr, token, lines = 3, width = 120) {
  * What the panel shows and the log keeps when the server exits: the exit code and the last lines of
  * its output. "VSCodium stopped" alone says nothing a person can act on; "exit code 1" and Electron's
  * own last line do.
- * @param {string} stdout
- * @param {string} stderr
+ * @param {string} tail
  * @param {number | null | undefined} exitCode
  * @param {string} token
  * @returns {string}
  */
-export function crashNotice(stdout, stderr, exitCode, token) {
+export function crashNotice(tail, exitCode, token) {
   const code = exitCode === null || exitCode === undefined ? 'none' : String(exitCode);
-  return [`VSCodium stopped (exit code ${code}). Press Try again.`, ...outputTail(stdout, stderr, token)].join('\n');
-}
-
-/**
- * Whether `codium --version` answered like the CLI launcher. The Linux tarball holds two files: the
- * top-level `codium` starts the desktop app and prints no version, while `bin/codium` is the
- * launcher that passes `serve-web` through. A CLI that prints its version to stderr is still right.
- * @param {unknown} stdout
- * @param {number | null} exitCode
- * @param {unknown} [stderr]
- * @returns {boolean}
- */
-export function versionLooksRight(stdout, exitCode, stderr = '') {
-  const text = `${typeof stdout === 'string' ? stdout : ''}\n${typeof stderr === 'string' ? stderr : ''}`;
-  return exitCode === 0 && /\d+\.\d+\.\d+/.test(text);
-}
-
-/**
- * A start that ended without serving, on a machine whose `codium --version` does not answer like the
- * launcher, is the desktop binary. The panel then names the file to put on PATH instead of asking
- * for a retry that cannot work. A missing command and a stuck process keep their own message, and a
- * probe that never answered proves nothing.
- * @param {FailureKind} kind
- * @param {{ exitCode: number | null, stdout: string, stderr?: string }} probe
- * @returns {FailureKind}
- */
-export function refinedKind(kind, probe) {
-  if (kind !== 'start') return kind;
-  // A probe that timed out or threw answered nothing, so it cannot prove the launcher wrong.
-  if (probe.exitCode === null) return kind;
-  return versionLooksRight(probe.stdout, probe.exitCode, probe.stderr) ? kind : 'launcher';
-}
-
-/**
- * A start that ended from the wrong `codium` is renamed for the panel. Only an ended start is probed:
- * a missing command is already "not found", and a stuck process keeps its own wait, because a retry
- * would queue behind it. The probe is passed in, so `node --test` can prove both branches.
- * @param {unknown} error
- * @param {() => Promise<{ exitCode: number | null, stdout: string, stderr?: string }>} probe
- * @returns {Promise<unknown>}
- */
-export async function refineStart(error, probe) {
-  if (!(error instanceof StartFailure) || error.kind !== 'start') return error;
-  const answer = await probe();
-  // The launcher text is the fix here, so the crash tail stays in the log instead of the panel.
-  return refinedKind(error.kind, answer) === 'launcher' ? new StartFailure('launcher', error.detail) : error;
+  return [`VSCodium stopped (exit code ${code}). Press Try again.`, ...outputTail(tail, token)].join('\n');
 }

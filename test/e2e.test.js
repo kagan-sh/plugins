@@ -35,11 +35,13 @@ test('the editor opens the file at the line and column the tool asked for', {
   await mkdir(folder, { recursive: true });
   await writeFile(file, lines.join('\n'));
   const token = connectionToken(new Uint8Array(randomBytes(24)));
+  const tokenFile = join(root, 'token');
+  await writeFile(tokenFile, token);
   const port = await freePort();
   // The same command the plugin runs, so the test proves the real arguments.
   const server = spawn(
     codium,
-    serveWebArgs({ port, token, dataDir: join(root, 'server'), cliDir: join(root, 'cli') }),
+    serveWebArgs({ port, tokenFile, dataDir: join(root, 'server'), cliDir: join(root, 'cli') }),
     { stdio: 'ignore', detached: true },
   );
   /** @type {import('node:child_process').ChildProcess | null} */

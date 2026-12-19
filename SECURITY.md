@@ -17,5 +17,6 @@ The plugin does not reach your network beyond those ports. kagan shows these pow
 
 - The server listens on 127.0.0.1 only, never on your network.
 - The plugin gives the server a random connection token. The plugin writes the token to the page address and hides it in the log.
+- The plugin keeps the connection token in a file in its private data folder, never on the command line.
 - The server accepts the VSCodium license terms at start.
 - kagan stops the server when you quit the app or turn off the plugin.

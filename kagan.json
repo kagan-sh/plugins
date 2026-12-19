@@ -1,9 +1,10 @@
 {
   "id": "dev.kagan.vscodium",
   "name": "VSCodium",
-  "version": "0.6.0",
-  "kagan": ">=0.24.0",
+  "version": "0.8.3",
+  "kagan": ">=0.27.0",
   "entry": "main.js",
+  "icon": "icons/open.svg",
   "instructions": "The VSCodium panel sits on the right. It starts one local editor and shows that page for the thread on screen. editor_open takes a path relative to the thread's folder, or an absolute path inside it. An absolute path also opens when it sits in another project or environment the window lists, or in a git worktree of one; every other path is refused, and so is a relative path that climbs out. On macOS and Linux a link that leads out is also refused. On Windows the check keeps the path as written, and the editor follows a link or junction inside the folder. Pass line to jump to that line, and column to move across the line. If the thread is on screen, the panel opens. If it is off screen, the file opens the next time this panel is shown. Only the latest request per thread is kept, for 10 minutes. kg vscodium open [--environment <id>] [<folder>] opens the panel for a folder instead of the thread on screen.",
   "powers": {
     "run": [
@@ -11,9 +12,13 @@
       { "program": "codium/bin/codium", "from": "data", "allowEnv": ["ELECTRON_OZONE_PLATFORM_HINT"] },
       { "program": "codium/VSCodium.app/Contents/Resources/app/bin/codium", "from": "data" },
       { "program": "codium/bin/codium.cmd", "from": "data" },
-      { "program": "codium", "allowEnv": ["ELECTRON_OZONE_PLATFORM_HINT"] },
       { "program": "realpath" },
       { "program": "git" }
+    ],
+    "sidecar": [
+      { "program": "codium/bin/codium", "ports": [47321, 47322, 47323], "allowEnv": ["ELECTRON_OZONE_PLATFORM_HINT"] },
+      { "program": "codium/VSCodium.app/Contents/Resources/app/bin/codium", "ports": [47321, 47322, 47323] },
+      { "program": "codium/bin/codium.cmd", "ports": [47321, 47322, 47323] }
     ],
     "fetch": [
       { "host": "http://127.0.0.1:47321", "methods": ["GET"] },
@@ -27,13 +32,11 @@
     ],
     "areas": ["process", "threads"]
   },
-  "settings": {
-    "editor": { "type": "select", "title": "Editor", "options": ["bundled", "system"], "default": "bundled" }
-  },
   "commands": [
     {
       "id": "open",
       "title": "VSCodium: open",
+      "icon": "icons/open.svg",
       "when": "thread"
     }
   ],
@@ -50,9 +53,11 @@
       {
         "id": "open",
         "title": "VSCodium",
-        "view": "OpenPanel",
+        "web": "ui/open.html",
         "placement": "right",
-        "follows": "thread"
+        "follows": "thread",
+        "store": true,
+        "icon": "icons/open.svg"
       }
     ]
   },

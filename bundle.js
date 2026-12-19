@@ -1,5 +1,5 @@
-// The bundled VSCodium release this plugin downloads, verifies and runs when the
-// Editor setting is "bundled". Pure helpers with no kagan imports, so `node --test` runs them.
+// The bundled VSCodium release this plugin downloads, verifies and runs.
+// Pure helpers with no kagan imports, so `node --test` runs them.
 // The installed launcher itself is the source of truth: runtime.js compares
 // `launcher --version` against BUNDLED_VERSION.
 
@@ -15,7 +15,7 @@ const RELEASE_BASE = `https://github.com/VSCodium/vscodium/releases/download/${B
 
 /**
  * @typedef {{ url: string, archive: string, sha256: string, launcher: string, maxBytes: number }} BundledAsset
- * `launcher` is the `powers.run[].program` path, relative to the plugin data folder.
+ * `launcher` is the `powers.sidecar[].program` path, relative to the plugin data folder.
  * Each archive holds its files at its root, so extracting into `${dataDir}/codium`
  * always lands the launcher where the manifest says.
  * @type {Record<string, Record<string, BundledAsset>>}
@@ -130,7 +130,7 @@ export function parseLauncherVersion(stdout) {
 
 /**
  * The folder the bundled editor lives in: `${dataDir}/codium`, the parent of every
- * `powers.run[].program` that starts with `codium/`.
+ * `powers.sidecar[].program` that starts with `codium/`.
  * @param {unknown} dataDir
  * @returns {string}
  * @throws when the plugin data folder is missing
@@ -140,13 +140,4 @@ export function bundleDir(dataDir) {
     throw new Error('The plugin data folder is missing.');
   }
   return normalPath(`${dataDir.replace(/[\\/]+$/, '')}/codium`);
-}
-
-/**
- * The Editor setting, read safely: anything but `"system"` runs the bundled editor.
- * @param {unknown} value `settings().editor`
- * @returns {'bundled' | 'system'}
- */
-export function configuredEditor(value) {
-  return value === 'system' ? 'system' : 'bundled';
 }

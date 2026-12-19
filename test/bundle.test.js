@@ -9,7 +9,6 @@ import {
   archiveArgs,
   assetFor,
   bundleDir,
-  configuredEditor,
   launcherEnv,
   needsInstall,
   parseLauncherVersion,
@@ -132,14 +131,6 @@ test('the launcher version is its first dotted triple', () => {
   assert.equal(parseLauncherVersion('no version here'), null);
   assert.equal(parseLauncherVersion(null), null);
   assert.equal(parseLauncherVersion(undefined), null);
-});
-
-test('anything but "system" runs the bundled editor', () => {
-  assert.equal(configuredEditor('system'), 'system');
-  assert.equal(configuredEditor('bundled'), 'bundled');
-  assert.equal(configuredEditor(undefined), 'bundled');
-  assert.equal(configuredEditor(null), 'bundled');
-  assert.equal(configuredEditor('sidecar'), 'bundled');
 });
 
 test('the bundle lives in the data folder, next to the server files', () => {
