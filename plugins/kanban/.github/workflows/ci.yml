@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install test dependencies
+        run: npm ci
+      - name: Run the tests
+        run: node --test "**/*.test.js"
+      - name: Install kg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-0 libxkbcommon-x11-0 xvfb
+          mkdir -p "$RUNNER_TEMP/kg"
+          cd "$RUNNER_TEMP/kg"
+          tag=$(gh api repos/kagan-sh/kagan/releases/latest --jq .tagName)
+          gh release download "$tag" --repo kagan-sh/kagan --pattern 'kagan_*_amd64.deb'
+          dpkg-deb -x kagan_*.deb deb
+          echo "$PWD/deb/usr/bin" >> "$GITHUB_PATH"
+      - name: Install kg
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/kg"
+          cd "$RUNNER_TEMP/kg"
+          tag=$(gh api repos/kagan-sh/kagan/releases/latest --jq .tagName)
+          gh release download "$tag" --repo kagan-sh/kagan --pattern 'kagan_*_universal.app.tar.gz'
+          tar -xzf kagan_*.app.tar.gz
+          echo "$PWD/kagan.app/Contents/MacOS" >> "$GITHUB_PATH"
+      - name: Install kg
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = gh api repos/kagan-sh/kagan/releases/latest --jq .tagName
+          $dir = "$env:RUNNER_TEMP\kg"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          gh release download $tag --repo kagan-sh/kagan --pattern 'kagan_*_x64.exe' --dir $dir
+          7z x "$dir\kagan_*_x64.exe" "-o$dir" -y | Out-Null
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Check the plugin
+        shell: bash
+        env:
+          KG_DATA_DIR: ${{ runner.temp }}/kg-data
+        run: |
+          prefix=""
+          if [ "$RUNNER_OS" = "Linux" ]; then prefix="xvfb-run -a"; fi
+          $prefix kg --offscreen &
+          app=$!
+          for _ in $(seq 60); do KG_NO_START=1 kg status >/dev/null 2>&1 && break; sleep 1; done
+          KG_NO_START=1 kg plugin check .
+          kill "$app"

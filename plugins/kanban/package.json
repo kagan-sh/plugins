@@ -1,0 +1,11 @@
+{
+  "name": "kanban",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"**/*.test.js\""
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}

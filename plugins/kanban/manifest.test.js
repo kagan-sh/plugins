@@ -1,0 +1,33 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+test('manifest command keys are unique and open-board uses secondary-shift-u', async () => {
+  const manifest = JSON.parse(await readFile(new URL('./kagan.json', import.meta.url), 'utf8'));
+  const keys = manifest.commands.map((command) => command.key);
+  for (const key of keys) {
+    assert.equal(typeof key, 'string');
+    assert.ok(key.length > 0);
+  }
+  assert.equal(new Set(keys).size, keys.length);
+  const board = manifest.commands.find((command) => command.id === 'open-board');
+  assert.equal(board?.key, 'secondary-shift-u');
+  assert.ok(!keys.includes('cmd-shift-k'));
+});
+
+test('manifest panels and commands carry safe monochrome SVG icons', async () => {
+  const manifest = JSON.parse(await readFile(new URL('./kagan.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.kagan, '>=0.27.0');
+  const icons = new Set([
+    manifest.icon,
+    ...manifest.commands.map((command) => command.icon),
+    ...manifest.ui.panels.map((panel) => panel.icon),
+  ]);
+  for (const rel of icons) {
+    assert.match(rel, /^icons\/[a-z-]+\.svg$/);
+    const svg = await readFile(new URL(`./${rel}`, import.meta.url), 'utf8');
+    assert.ok(Buffer.byteLength(svg) <= 4096, `${rel} is under 4 KiB`);
+    assert.match(svg, /^<svg\b[^>]*\bcurrentColor\b/);
+    assert.doesNotMatch(svg, /<script|<foreignObject|\bon\w+\s*=|(?:href|src)\s*=\s*["'](?:https?:|\/\/)/i);
+  }
+});

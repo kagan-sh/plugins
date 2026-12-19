@@ -1,0 +1,53 @@
+{
+  "id": "dev.kagan.kanban",
+  "name": "Kanban",
+  "version": "0.3.0",
+  "kagan": ">=0.27.0",
+  "entry": "main.js",
+  "icon": "icons/board.svg",
+    "instructions": "Kanban is a ticket board over kagan threads. Read your ticket with kg kanban ticket show before working, and again when you need the latest. Never create tickets unprompted. New tickets are stories; pass --kind bug or task. A story needs a ## Acceptance criteria checklist, and a bug needs Steps to reproduce, Expected, and Actual, before it leaves Backlog. Move with kg kanban move <stage>; Done archives every live thread on the ticket and needs the setting that allows it. When moves apply immediately, kg kanban move done --wont-do ends the ticket without those checks. When moves wait for approval, that command is refused: a proposal cannot carry won't do, so run kg kanban move done and tell the person to pick Won't do. Rank Backlog with kg kanban ticket rank; its order is the priority. Blockers and sub-tickets are other tickets in the same project: kg kanban ticket block and ticket parent. Write a ## Handoff with ### Goal and ### Verified as a ticket comment when handing work to a new thread.",
+  "powers": {
+    "run": [{ "program": "gh" }, { "program": "git" }],
+    "areas": ["threads", "database", "process"],
+    "openUrl": true
+  },
+  "settings": {
+    "personasDir": { "type": "folder", "title": "Personas folder: one .md file per persona (read only)" },
+    "personaBacklog": { "type": "string", "title": "Default persona for a thread started in Backlog" },
+    "personaInProgress": { "type": "string", "title": "Default persona for a thread started in In progress" },
+    "personaReview": { "type": "string", "title": "Default persona for a thread started in Review" },
+    "defaultProgram": {
+      "type": "select",
+      "title": "Program for new threads",
+      "options": ["claude", "codex", "cursor-agent", "opencode", "gemini", "kimi", "amp", "copilot", "agent"],
+      "default": "claude"
+    },
+    "autoLinkRemote": { "type": "boolean", "title": "Auto-link GitHub remote", "default": false },
+    "showPullRequests": { "type": "boolean", "title": "Show the pull request of a ticket's branch (reads through gh)", "default": true },
+    "agentAutoApproveAdds": { "type": "boolean", "title": "Agents add tickets straight onto the board", "default": false },
+    "agentAutoApproveMoves": { "type": "boolean", "title": "Agents move tickets without asking you", "default": true },
+    "agentMoveToDone": { "type": "boolean", "title": "Agents can move to Done, delete a ticket, or archive another thread (archives every live thread)", "default": false }
+  },
+  "commands": [
+    { "id": "open-board", "title": "Kanban: open board", "key": "secondary-shift-u", "when": "always", "icon": "icons/board.svg" },
+    { "id": "open-ticket", "title": "Kanban: open this thread's ticket", "key": "cmd-i", "when": "thread", "icon": "icons/ticket.svg" }
+  ],
+  "ui": {
+    "panels": [
+      { "id": "board", "title": "Board", "web": "ui/board.html", "placement": "center", "icon": "icons/board.svg" },
+      { "id": "list", "title": "Ticket list", "web": "ui/list.html", "placement": "left", "replaces": "threads", "icon": "icons/list.svg" }
+    ]
+  },
+  "cli": [{
+    "name": "kanban",
+    "commands": [
+      { "name": "list", "usage": "list [--project <id>] [--json]" },
+      { "name": "move", "usage": "move <backlog|in-progress|review|done> [ticket] [--wont-do] [--json]" },
+      { "name": "ticket", "usage": "ticket <add|new|show|attach|detach|remove|delete|edit|comment|parent|start|handoff|consolidate|rank|block|unblock> ... [--json]" },
+      { "name": "rules", "usage": "rules [--warn-days <days>] [--wip-limit <tickets|off>] [--project <id>] [--json]" },
+      { "name": "repos", "usage": "repos <list|link|unlink|issues|import> [repo] [number] [--project <id>] [--query <text>] [--label <label>] [--assignee <login>] [--author <login>] [--json]" }
+    ]
+  }],
+  "events": ["thread.created", "thread.started", "thread.waiting", "thread.idle", "thread.failed", "thread.exited", "thread.stopped", "thread.turn.started", "thread.turn.ended", "thread.archived", "thread.unarchived", "thread.deleted"],
+  "skills": ["skills/kanban"]
+}
