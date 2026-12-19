@@ -1,33 +1,28 @@
 // @ts-check
-import { View } from "gpui-kit";
 import { log, openPanel } from "kagan/host";
 import { fail, next, reply } from "kagan/jobs";
 import { cli } from "./cli.js";
-export { TimelinePanel } from "./panel.js";
+import { message, PANEL, watch } from "./panel.js";
 
-export default class Plugin extends View {
-  init(/** @type {unknown} */ _props, /** @type {import("gpui-kit").AsyncContext} */ cx) {
-    cx.spawn(async () => {
-      for (;;) {
-        const job = await next();
-        handle(job).then(value => reply(job.id, value), error => fail(job.id, String(error)));
-      }
-    });
-  }
+watch().catch(error => {
+  log("debug", `Timeline stopped watching: ${error instanceof Error ? error.message : String(error)}`);
+});
 
-  render() {
-    return "";
-  }
+for (;;) {
+  const job = await next();
+  handle(job).then(
+    (value) => reply(job.id, value === undefined ? null : value),
+    (error) => fail(job.id, error instanceof Error ? error.message : String(error)),
+  );
 }
 
 /** @param {import("kagan/jobs").Job} job */
 async function handle(job) {
   if (job.kind === "cli") return cli(/** @type {any} */ (job));
   if (job.kind === "command" && job.command === "open") {
-    // The panel follows the thread on screen, so it needs no props. Opening is not awaited:
-    // the job replies at once and a slow frame never holds the job loop.
-    openPanel("timeline").catch(error => log("warn", `Timeline did not open: ${error}`));
+    openPanel(PANEL).catch(error => log("warn", `Timeline did not open: ${error}`));
     return null;
   }
+  if (job.kind === "page" && job.panelId === PANEL) return message(job.message);
   throw new Error(`Unknown job ${job.kind}`);
 }

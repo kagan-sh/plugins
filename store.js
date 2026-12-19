@@ -15,10 +15,17 @@ function linksFile() {
   return join(process.dataDir, "links.json");
 }
 
+/** @param {string} path */
+async function readText(path) {
+  const text = await readFile(path, "utf8");
+  if (typeof text !== "string") throw new Error(`${path} is not UTF-8 text`);
+  return text;
+}
+
 /** @returns {Promise<Record<string, string>>} */
 async function readLinks() {
   const file = linksFile();
-  return (await exists(file)) ? JSON.parse(await readFile(file, "utf8")) : {};
+  return (await exists(file)) ? JSON.parse(await readText(file)) : {};
 }
 
 /** The timeline file a thread shows, or null when none is linked. */
@@ -42,16 +49,22 @@ export function absolute(/** @type {string} */ typed, /** @type {string} */ cwd)
   return resolve(cwd, typed);
 }
 
+/** Checks that a path is inside the Plans folder, returning it. */
+export function inPlans(/** @type {string} */ path) {
+  const root = settings().plansDir;
+  if (typeof root !== "string" || !root) throw new Error("Set the Plans folder first: Settings → Plugins → Timeline → Plans folder. The plugin reads timeline files only inside it.");
+  if (!path.startsWith(root.endsWith("/") ? root : `${root}/`)) throw new Error(`${path} is outside the Plans folder (${root}). Move the plan there, or pick a wider Plans folder in Settings.`);
+  return path;
+}
+
 /**
  * Reads a timeline file. The person grants reads with the Plans folder setting, so a file
  * outside it is refused here with that reason, before the host refuses it with a vaguer one.
  * @returns {Promise<{ mtimeMs: number, parsed: Parsed }>}
  */
 export async function load(/** @type {string} */ path) {
-  const root = settings().plansDir;
-  if (typeof root !== "string" || !root) throw new Error("Set the Plans folder first: Settings → Plugins → Timeline → Plans folder. The plugin reads timeline files only inside it.");
-  if (!path.startsWith(root.endsWith("/") ? root : `${root}/`)) throw new Error(`${path} is outside the Plans folder (${root}). Move the plan there, or pick a wider Plans folder in Settings.`);
-  const [info, text] = await Promise.all([stat(path), readFile(path, "utf8")]);
+  inPlans(path);
+  const [info, text] = await Promise.all([stat(path), readText(path)]);
   return { mtimeMs: info.mtimeMs, parsed: parseTimeline(text) };
 }
 

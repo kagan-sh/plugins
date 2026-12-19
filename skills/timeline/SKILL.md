@@ -10,7 +10,7 @@ The Timeline tab draws one plan as a line of steps: what is done, what is now, w
 ## When
 
 - **Create** it when the plan first has steps and a destination: write the whole file in one go, run `kg timeline check <path>`, then `kg timeline use <path>` in this thread.
-- **Update** it in the same turn as the plan: a step changes status, a decision is made or replaced, a wait is learned. Make a small edit to the file; the open panel picks it up in about 2 seconds.
+- **Update** it in the same turn as the plan: a step changes status, a decision is made or replaced, a wait is learned. Make a small edit to the file; the open panel picks it up when the file is saved.
 - **Read** it with `kg timeline show` before choosing what to do next.
 
 The file is the timeline of the plan, not of the thread. Another thread that works the same plan runs `kg timeline use` on the same file. The file must sit inside the Plans folder the person chose in Settings; `use` and `check` say so if it does not.

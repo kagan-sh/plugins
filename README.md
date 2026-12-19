@@ -26,6 +26,8 @@ Timeline is a [kagan](https://kagan.sh) plugin. A planning thread keeps its plan
 kg plugin install git:https://github.com/kagan-sh/timeline@main
 ```
 
+This version needs kagan 0.27.0 or later.
+
 Approve these when kagan asks:
 
 | Ask | Why |
@@ -44,7 +46,7 @@ Approve these when kagan asks:
 | `N done` row | Shows the finished and dropped steps. They stay folded otherwise. |
 | `N decisions` row | Shows every decision, newest first. A replaced one is struck through. |
 
-The tab re-reads the file about every 2 seconds while it is open, so an agent's edit shows up without a reload.
+The tab updates when the file is saved, so an agent's edit shows up without a reload.
 
 One file is one plan. Several threads can show the same file: a planning thread, its children, a later session.
 

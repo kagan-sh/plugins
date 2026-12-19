@@ -1,6 +1,8 @@
 // @ts-check
 // `kg timeline use|check|show`: how agents link, check and read a timeline without guessing its format.
+import { post } from "kagan/panel";
 import { describe } from "./timeline.js";
+import { current, PANEL, refresh } from "./panel.js";
 import { absolute, link, linkOf, load } from "./store.js";
 
 const USAGE = "kg timeline use <path> | check [path] | show [--json]";
@@ -25,6 +27,8 @@ async function run(job) {
     if (!first) throw new Error("Usage: kg timeline use <path>");
     const path = absolute(first, job.cwd);
     await link(thread(job), path);
+    await refresh();
+    await post(PANEL, current()).catch(() => {});
     return `This thread now shows ${path}.`;
   }
   if (job.command === "check") {
