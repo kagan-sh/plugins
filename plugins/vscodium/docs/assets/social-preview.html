@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>VSCodium for kagan</title>
+<style>
+  @font-face { font-family: Inter; src: local("Inter"); }
+  html, body { margin: 0; padding: 0; }
+  body {
+    width: 1280px; height: 640px; overflow: hidden;
+    background: #1c1f27; color: #f4f1e8;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    display: flex; align-items: center; justify-content: space-between;
+    box-sizing: border-box; padding: 0 88px;
+  }
+  .left { display: flex; align-items: center; gap: 40px; }
+  .mark { width: 176px; height: 176px; }
+  h1 { margin: 0; font-size: 92px; line-height: 1; letter-spacing: -2px; font-weight: 600; }
+  p { margin: 18px 0 0; font-size: 30px; line-height: 1.35; color: #c9c4b6; max-width: 620px; }
+  .right { text-align: right; }
+  .kagan { font-size: 34px; font-weight: 600; color: #ec8c61; }
+  .id { margin-top: 10px; font-size: 20px; color: #8b8578; font-family: "SF Mono", ui-monospace, monospace; }
+  .rule { width: 100%; height: 8px; background: #ec8c61; position: absolute; left: 0; bottom: 0; }
+</style>
+</head>
+<body>
+  <div class="left">
+    <img class="mark" src="logo.svg" alt="" />
+    <div>
+      <h1>VSCodium</h1>
+      <p>A VSCodium editor in kagan's right panel.<br />An agent opens a file at a line.</p>
+    </div>
+  </div>
+  <div class="right">
+    <div class="kagan">for kagan.sh</div>
+    <div class="id">dev.kagan.vscodium</div>
+  </div>
+  <div class="rule"></div>
+</body>
+</html>

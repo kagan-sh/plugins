@@ -1,0 +1,9 @@
+{
+  "name": "dev-kagan-vscodium",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "test:e2e": "KG_E2E=1 node --test test/e2e.test.js"
+  }
+}

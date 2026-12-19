@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Path relative to the thread's folder, or an absolute path inside it, inside another project or environment the window lists, or inside a git worktree of one. Any other path is refused. On macOS and Linux a path that leads out through a link is refused; on Windows the path is checked as written and the editor follows a link or junction inside the folder."
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional line number to jump to."
+    },
+    "column": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional column on that line. Requires line."
+    }
+  },
+  "required": ["path"],
+  "additionalProperties": false
+}
