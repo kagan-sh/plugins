@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "name": "kagan",
+  "plugins": [
+    {
+      "name": "kanban",
+      "description": "A ticket board over kagan threads.",
+      "source": "git:https://github.com/kagan-sh/plugins@main",
+      "plugin": "plugins/kanban"
+    },
+    {
+      "name": "canvas",
+      "description": "A shared drawing canvas beside a thread.",
+      "source": "git:https://github.com/kagan-sh/plugins@main",
+      "plugin": "plugins/canvas"
+    },
+    {
+      "name": "vscodium",
+      "description": "An editor panel beside a thread.",
+      "source": "git:https://github.com/kagan-sh/plugins@main",
+      "plugin": "plugins/vscodium"
+    },
+    {
+      "name": "acp-registry",
+      "description": "Browse and install ACP agents from the registry.",
+      "source": "git:https://github.com/kagan-sh/plugins@main",
+      "plugin": "plugins/acp-registry"
+    },
+    {
+      "name": "auto-name",
+      "description": "Names a thread once, from its prompt and changes.",
+      "source": "git:https://github.com/kagan-sh/plugins@main",
+      "plugin": "plugins/auto-name"
+    },
+    {
+      "name": "timeline",
+      "description": "A plan as a timeline beside its kagan thread.",
+      "source": "git:https://github.com/kagan-sh/plugins@main",
+      "plugin": "plugins/timeline"
+    }
+  ]
+}

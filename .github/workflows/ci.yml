@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate .kagan/index.json and plugin manifests
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          index = json.loads(Path(".kagan/index.json").read_text())
+          assert index["schemaVersion"] == 1
+          assert index["name"] == "kagan"
+          seen = set()
+          for entry in index["plugins"]:
+              name = entry["name"]
+              assert name not in seen, f"duplicate plugin {name}"
+              seen.add(name)
+              folder = Path(entry["plugin"])
+              assert folder.is_dir(), f"missing folder {folder}"
+              manifest = json.loads((folder / "kagan.json").read_text())
+              assert manifest.get("id"), f"missing id in {folder}/kagan.json"
+              assert manifest.get("entry"), f"missing entry in {folder}/kagan.json"
+              assert (folder / manifest["entry"]).is_file(), f"missing entry file in {folder}"
+          print(f"Validated {len(seen)} plugins in .kagan/index.json")
+          PY
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - plugin: kanban
+            node: "24"
+            install: "npm ci"
+            cmd: "npm test"
+          - plugin: canvas
+            node: "24"
+            install: "npm ci"
+            cmd: "npm run typecheck && npm test"
+          - plugin: vscodium
+            node: "24"
+            install: ""
+            cmd: "npm test"
+          - plugin: acp-registry
+            node: "24"
+            install: ""
+            cmd: "npm test"
+          - plugin: auto-name
+            node: "24"
+            install: "npm ci"
+            cmd: "npm test"
+          - plugin: timeline
+            node: "24"
+            install: "npm ci"
+            cmd: "npm test"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install dependencies
+        if: matrix.install != ''
+        working-directory: plugins/${{ matrix.plugin }}
+        run: ${{ matrix.install }}
+      - name: Run tests
+        working-directory: plugins/${{ matrix.plugin }}
+        run: ${{ matrix.cmd }}
