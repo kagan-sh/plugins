@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The kagan release whose `kg` runs the plugin check. Change it when the plugin needs a newer app.
+  KAGAN_VERSION: 0.16.2
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        timeout-minutes: 10
+      # The typecheck, the tests, and both builds.
+      - run: npm run check
+        timeout-minutes: 10
+      # A source change that was not rebuilt ships a stale file, so the build must change nothing.
+      - name: The committed bundle matches its source
+        run: git diff --exit-code
+        timeout-minutes: 2
+      - name: Install Chromium system libraries
+        if: runner.os == 'Linux'
+        run: sudo npx playwright install-deps chromium
+        timeout-minutes: 10
+      # The panel is a page, so it opens in a browser: the only automated check of the real UI.
+      - name: The panel draws and sends
+        run: npx playwright install chromium && npm run test:ui
+        timeout-minutes: 10
+
+  plugin-check:
+    name: kg plugin check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download kagan
+        id: download
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          case "$RUNNER_OS" in
+            Linux) asset="kagan_${KAGAN_VERSION}_amd64.deb" ;;
+            macOS) asset="kagan_${KAGAN_VERSION}_universal.app.tar.gz" ;;
+            Windows) asset="kagan_${KAGAN_VERSION}_x64.exe" ;;
+          esac
+          mkdir -p _kagan
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            -o "_kagan/$asset" \
+            "https://github.com/kagan-sh/kagan/releases/download/v$KAGAN_VERSION/$asset"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+      - name: Read the plugin with kg (Linux)
+        if: runner.os == 'Linux'
+        env:
+          ASSET: ${{ steps.download.outputs.asset }}
+          KG_DATA_DIR: ${{ runner.temp }}/kg-data
+          KG_SOCKET: ${{ runner.temp }}/kg-data/kg.sock
+        timeout-minutes: 15
+        run: |
+          sudo apt-get update
+          sudo apt-get -o Acquire::Retries=3 install -y \
+            libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev \
+            libzstd-dev libvulkan1 libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+          dpkg-deb -x "_kagan/$ASSET" _kagan/deb
+          mkdir -p "$KG_DATA_DIR"
+          _kagan/deb/usr/bin/kg plugin check .
+      - name: Read the plugin with kg (macOS)
+        if: runner.os == 'macOS'
+        env:
+          ASSET: ${{ steps.download.outputs.asset }}
+          KG_DATA_DIR: ${{ runner.temp }}/kg-data
+          KG_SOCKET: ${{ runner.temp }}/kg-data/kg.sock
+        timeout-minutes: 10
+        run: |
+          mkdir -p _kagan/app "$KG_DATA_DIR"
+          tar xzf "_kagan/$ASSET" -C _kagan/app
+          _kagan/app/kagan.app/Contents/MacOS/kg plugin check .
+      - name: Read the plugin with kg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          KG_DATA_DIR: ${{ runner.temp }}\kg-data
+          KG_SOCKET: kagan-ci-plugin-check
+        timeout-minutes: 10
+        run: |
+          $installer = Get-ChildItem _kagan -Filter *.exe | Select-Object -First 1
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$PWD\_kagan\app" -Wait
+          $kg = Get-ChildItem _kagan\app -Recurse -Filter kg.exe | Select-Object -First 1
+          if (-not $kg) { throw 'The kagan installer did not write kg.exe to _kagan\app.' }
+          New-Item -ItemType Directory -Force -Path $env:KG_DATA_DIR | Out-Null
+          & $kg.FullName plugin check .

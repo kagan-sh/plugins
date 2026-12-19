@@ -1,0 +1,5 @@
+# Every text file keeps LF, so the build output on Windows matches the committed one.
+* text=auto eol=lf
+*.png binary
+*.gif binary
+*.woff2 binary
