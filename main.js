@@ -5,7 +5,6 @@ var __export = (target, all) => {
 };
 
 // src/main.ts
-import { View } from "gpui-kit";
 import { fail, next, reply } from "kagan/jobs";
 import { post } from "kagan/panel";
 import { context, log, onContextChanged, openPanel, pasteIntoThread, writeClipboardPng } from "kagan/host";
@@ -20826,17 +20825,16 @@ function changes(before, after, added) {
     elsewhere === 0 ? "" : `${elsewhere} older layout note${elsewhere === 1 ? "" : "s"} elsewhere on the canvas; canvas_read lists them.`
   ].filter((part) => part !== "").join("\n\n");
 }
+var END_PUNCTUATION = /[.!?,;:…]$/;
 function shareText(doc2, note2) {
-  const body = note2.trim();
+  const body = note2.trim().replace(/\s+/g, " ");
+  const lead = body === "" ? [] : [END_PUNCTUATION.test(body) ? body : `${body}.`];
   return [
-    ...body === "" ? [] : [body, ""],
-    `The canvas beside you is "${doc2.name}". Run this to see what is on it:`,
-    "",
-    `kg canvas show ${shellWord(doc2.name)}`,
-    "",
+    ...lead,
+    `The canvas beside you is "${doc2.name}". Run this to see what is on it: kg canvas show ${shellWord(doc2.name)}.`,
     "Draw on it with the canvas_edit tool; the canvas skill says how.",
     body === "" ? "In one or two sentences, tell me what you see. Ask whether I want to draw or change anything." : "Then do what I asked."
-  ].join("\n");
+  ].join(" ");
 }
 function normalizeName(name) {
   return name.normalize("NFKC").replace(/[​-‍﻿]/g, "").trim().toLowerCase().replace(/\s+/g, "-").slice(0, 80);
@@ -21202,29 +21200,40 @@ var deps = {
   threads: threadRows,
   writePng: writeClipboardPng
 };
-var Plugin = class extends View {
-  init(_props, cx) {
-    cx.spawn(async () => {
-      for (; ; ) {
-        const job = await next();
-        handle(job).then(
-          (value) => reply(job.id, value),
-          (error62) => fail(job.id, errorMessage(error62))
-        );
-      }
-    });
-    cx.spawn(async () => {
-      for (; ; ) {
-        const current = context();
-        await tell({ push: "context", threadId: current.threadId ?? null, projectId: current.projectId ?? null });
-        await onContextChanged();
-      }
-    });
+var UNLOADED = "the plugin was unloaded";
+void jobLoop();
+void watchContext();
+function loopError(loop, error62) {
+  const message = errorMessage(error62);
+  if (message !== UNLOADED) log("error", `${loop} stopped: ${message}`);
+}
+async function jobLoop() {
+  for (; ; ) {
+    let job;
+    try {
+      job = await next();
+    } catch (error62) {
+      loopError("job loop", error62);
+      return;
+    }
+    handle(job).then(
+      (value) => reply(job.id, value),
+      (error62) => fail(job.id, errorMessage(error62))
+    );
   }
-  render() {
-    return "";
+}
+async function watchContext() {
+  for (; ; ) {
+    const current = context();
+    await tell({ push: "context", threadId: current.threadId ?? null, projectId: current.projectId ?? null });
+    try {
+      await onContextChanged();
+    } catch (error62) {
+      loopError("context loop", error62);
+      return;
+    }
   }
-};
+}
 async function tell(message) {
   await post(PANEL_ID, message).catch(() => void 0);
 }
@@ -21276,6 +21285,3 @@ async function threadRows(threadId2) {
     status: thread.status
   }));
 }
-export {
-  Plugin as default
-};

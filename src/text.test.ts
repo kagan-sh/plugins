@@ -53,10 +53,14 @@ test("an edit counts older layout notes elsewhere instead of repeating them", ()
 
 test("the share note points at the canvas and leaves the drawing out", () => {
   const note = shareText(board, "make it pretty");
-  assert.match(note, /^make it pretty\n\nThe canvas beside you is "board"/);
+  assert.match(note, /^make it pretty\. The canvas beside you is "board"/);
   assert.match(note, /kg canvas show board/);
   assert.match(note, /Then do what I asked\./);
   assert.doesNotMatch(note, /b1 box/);
+  assert.doesNotMatch(note, /[\r\n]/);
+  assert.match(shareText(board, "one\ntwo"), /^one two\. The canvas/);
+  assert.match(shareText(board, "make it pretty!"), /^make it pretty! The canvas/);
+  assert.match(shareText(board, "done."), /^done\. The canvas/);
   assert.match(shareText(board, ""), /In one or two sentences, tell me what you see/);
 });
 

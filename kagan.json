@@ -1,8 +1,8 @@
 {
   "id": "dev.kagan.canvas",
   "name": "Canvas",
-  "version": "1.0.0",
-  "kagan": ">=0.1.0",
+  "version": "1.1.1",
+  "kagan": ">=0.27.0",
   "entry": "main.js",
   "icon": "icon.svg",
   "instructions": "A shared drawing canvas beside a thread. The person draws boxes, arrows, text and freehand strokes; agents draw too. Agents read a canvas with canvas_read or kg canvas show <name>, and change it with canvas_edit. Send pastes a short note with that command into a thread without pressing Enter. The canvas skill says how to draw a readable diagram.",
@@ -11,11 +11,11 @@
     "clipboard": { "read": false, "write": true }
   },
   "commands": [
-    { "id": "open", "title": "Canvas", "key": "secondary-shift-d", "when": "thread", "header": true }
+    { "id": "open", "title": "Canvas", "key": "secondary-shift-o", "when": "thread", "header": true, "icon": "icon.svg" }
   ],
   "ui": {
     "panels": [
-      { "id": "canvas", "title": "Canvas", "web": "ui/index.html", "placement": "right", "follows": "thread" }
+      { "id": "canvas", "title": "Canvas", "web": "ui/index.html", "placement": "right", "follows": "thread", "icon": "icon.svg" }
     ]
   },
   "tools": [

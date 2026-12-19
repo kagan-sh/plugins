@@ -1,14 +1,15 @@
-export class View {}
 export function next(): Promise<unknown>;
 export function reply(id: string, value: unknown): void;
 export function fail(id: string, message: string): void;
 export function post(panelId: string, message: unknown): Promise<void>;
 export function context(): { threadId: string; projectId: string; focused: boolean; theme: string };
 export function onContextChanged(): Promise<never>;
+export function failNext(message?: string): void;
+export function failContext(message?: string): void;
 export function openPanel(panelId: string): Promise<void>;
 export function pasteIntoThread(threadId: string, text: string): Promise<void>;
 export function writeClipboardPng(base64: string): void;
-export function log(): void;
+export function log(level: string, message: string): void;
 export function get(id: string): Promise<{ id: string; projectId: string; title: string; status: string }>;
 export function list(): Promise<{ id: string; projectId: string; title: string; status: string }[]>;
 export function project(id: string): Promise<{ id: string; name: string }>;
@@ -24,6 +25,7 @@ export function snapshot(): {
   panels: any[];
   pastes: any[];
   clipboard: any[];
+  logs: { level: string; message: string }[];
   rows: Map<string, unknown>;
 };
 export function clear(): void;

@@ -39,8 +39,8 @@ the store see the result.
   "The browser needs an X11 window. On Wayland, start kagan where DISPLAY is set (XWayland)."
 - The clipboard takes a PNG on macOS and Windows only. kagan returns an error on Linux,
   so the menu row is disabled there and says why.
-- The page renders, so `kg ui` cannot drive it. `test/ui/canvas-page.mjs` drives the built
-  page in headless Chromium instead, against `test/ui/stub.ts`.
+- `test/ui/canvas-page.mjs` drives the built page in headless Chromium, against
+  `test/ui/stub.ts`. On kagan 0.27.0 or later, `kg ui` also drives the real panel.
 - The page opens with the canvas of its thread's project. Another plugin cannot switch
   that canvas: plugins reach each other only through `exports` and `powers.calls`, and
   this plugin exports no call. Each canvas is still available to agents by name.

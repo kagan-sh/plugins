@@ -6,7 +6,7 @@ const stub = new URL("./kagan-stub.mjs", import.meta.url).href;
 
 /** main.ts imports the kagan host modules; tests run it against the stand-in. */
 export async function resolve(specifier, context, nextResolve) {
-  if (specifier === "gpui-kit" || specifier.startsWith("kagan/")) return { url: stub, shortCircuit: true };
+  if (specifier.startsWith("kagan/")) return { url: stub, shortCircuit: true };
   return nextResolve(specifier, context);
 }
 

@@ -2,23 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import * as host from "../test/kagan-stub.mjs";
-import Plugin from "./main.ts";
+import "./main.ts";
 
-/** Starts the plugin's two loops and returns once they are waiting for work. */
+/** Waits until the plugin's loops are waiting for work. */
 async function start() {
   host.clear();
-  const plugin = new Plugin();
-  plugin.init(
-    {},
-    {
-      spawn(task) {
-        void task().catch(() => undefined);
-      },
-      notify() {},
-    },
-  );
   await new Promise((resolve) => setTimeout(resolve, 5));
-  return plugin;
 }
 
 const page = (id: number, call: string, fields: Record<string, unknown> = {}) => ({
@@ -90,4 +79,16 @@ test("a malformed page message is answered, and a failed job is reported", async
   await host.until(() => host.snapshot().replies.some((item) => item.id === "21"));
   assert.equal(host.snapshot().replies.find((item) => item.id === "21")?.value.isError, true);
   assert.match(host.snapshot().replies.find((item) => item.id === "21")?.value.text, /No canvas named "nope"/);
+});
+
+test("unexpected loop rejections are logged", async () => {
+  await start();
+  host.failContext("context broke");
+  await host.until(() => host.snapshot().logs.some((entry) => entry.message === "context loop stopped: context broke"));
+  host.failNext("job broke");
+  await host.until(() => host.snapshot().logs.some((entry) => entry.message === "job loop stopped: job broke"));
+  assert.deepEqual(
+    host.snapshot().logs.map((entry) => entry.level),
+    ["error", "error"],
+  );
 });

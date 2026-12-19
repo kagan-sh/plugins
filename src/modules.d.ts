@@ -1,16 +1,4 @@
-// Only the kagan calls this plugin uses. Source: docs/plugin-api.md on kagan's feat/web-panel branch.
-// `kg plugin types` writes the full set; keep these in line with it.
-
-declare module "gpui-kit" {
-  export interface AsyncContext {
-    spawn(task: () => Promise<void>): void;
-    notify(): void;
-  }
-  export class View {
-    init(props: unknown, cx: AsyncContext): void;
-    render(cx?: unknown): unknown;
-  }
-}
+// Only the kagan calls this plugin uses. `kg plugin types` writes the full set; keep these in line with it.
 
 declare module "kagan/jobs" {
   export type Job = { id: string; kind: string; [field: string]: unknown };

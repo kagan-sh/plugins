@@ -23,9 +23,9 @@ Canvas is a [kagan](https://kagan.sh) plugin. It adds a drawing panel beside a t
 kg plugin install git:https://github.com/kagan-sh/canvas@main
 ```
 
-Approve **database**, **threads** and **clipboard write** in the window. Kagan enables the plugin.
+Approve **database**, **threads** and **clipboard write** in the window. Kagan enables the plugin. Needs kagan 0.27.0 or later.
 
-Open the panel with **Canvas** in the thread header, or press ⌘⇧D (Ctrl+Shift+D on Windows and Linux).
+Open the panel with **Canvas** in the thread header, or press ⌘⇧O (Ctrl+Shift+O on Windows and Linux).
 
 The demo above is the real panel page with fixture data, not a screen capture.
 
@@ -90,7 +90,7 @@ The `canvas` skill teaches an agent to draw a readable diagram. Undo covers agen
 | Windows | Supported |
 | Linux | Supported on X11. A Wayland-only session needs XWayland for the panel. **Copy as image** is off: kagan cannot put a PNG on the clipboard on Linux. The menu row names the two systems that have it. |
 
-The panel is a web page, so `kg ui` cannot drive it or take a screenshot of it. The tests drive the built page in headless Chromium with `npm run test:ui`. CI runs the type check, the tests, the page test and `kg plugin check` on macOS, Windows and Linux.
+On kagan 0.27.0 or later, `kg ui snapshot` and `kg ui click` drive the panel, and `kg ui screenshot` includes it. The tests drive the built page in headless Chromium with `npm run test:ui`. CI runs the type check, the tests, the page test and `kg plugin check` on macOS, Windows and Linux.
 
 ## Docs
 

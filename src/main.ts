@@ -1,4 +1,3 @@
-import { View } from "gpui-kit";
 import { fail, next, reply, type Job } from "kagan/jobs";
 import { post } from "kagan/panel";
 import { context, log, onContextChanged, openPanel, pasteIntoThread, writeClipboardPng } from "kagan/host";
@@ -26,28 +25,42 @@ const deps: Deps = {
   writePng: writeClipboardPng,
 };
 
-export default class Plugin extends View {
-  init(_props: unknown, cx: { spawn(task: () => Promise<void>): void; notify(): void }): void {
-    cx.spawn(async () => {
-      for (;;) {
-        const job = await next();
-        handle(job).then(
-          (value) => reply(job.id, value),
-          (error) => fail(job.id, errorMessage(error)),
-        );
-      }
-    });
-    cx.spawn(async () => {
-      for (;;) {
-        const current = context();
-        await tell({ push: "context", threadId: current.threadId ?? null, projectId: current.projectId ?? null });
-        await onContextChanged();
-      }
-    });
-  }
+const UNLOADED = "the plugin was unloaded";
 
-  render(): string {
-    return "";
+void jobLoop();
+void watchContext();
+
+function loopError(loop: string, error: unknown): void {
+  const message = errorMessage(error);
+  if (message !== UNLOADED) log("error", `${loop} stopped: ${message}`);
+}
+
+async function jobLoop(): Promise<void> {
+  for (;;) {
+    let job: Job;
+    try {
+      job = await next();
+    } catch (error) {
+      loopError("job loop", error);
+      return;
+    }
+    handle(job).then(
+      (value) => reply(job.id, value),
+      (error) => fail(job.id, errorMessage(error)),
+    );
+  }
+}
+
+async function watchContext(): Promise<void> {
+  for (;;) {
+    const current = context();
+    await tell({ push: "context", threadId: current.threadId ?? null, projectId: current.projectId ?? null });
+    try {
+      await onContextChanged();
+    } catch (error) {
+      loopError("context loop", error);
+      return;
+    }
   }
 }
 
