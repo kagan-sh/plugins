@@ -2,7 +2,7 @@
 // Server supervision is here; the panel controller that shows the page is in panel.js.
 
 import { randomBytes } from 'crypto';
-import { mkdir, unlink, writeFile } from 'fs/promises';
+import { mkdir, readFile, readdir, unlink, writeFile } from 'fs/promises';
 import proc from 'process';
 import { download } from 'kagan/downloads';
 import { run } from 'kagan/process';
@@ -14,6 +14,7 @@ import {
   launcherEnv,
   needsInstall,
   parseLauncherVersion,
+  patchWorkbenchWebviewEndpoint,
 } from './bundle.js';
 import {
   START_DEADLINE_MS,
@@ -126,6 +127,7 @@ export function ensureServer() {
 async function boot() {
   const dirs = await serverDirs();
   const bundled = await ensureBundled(dirs);
+  await patchWebviewEndpoints(dirs.cliDir);
   const saved = Number(localStorage.getItem('port'));
   const outcome = await bringUp({
     ports: portOrder(Number.isInteger(saved) ? saved : null),
@@ -134,8 +136,38 @@ async function boot() {
     clock: startClock(),
     deadlineMs: START_DEADLINE_MS,
   });
+  await patchWebviewEndpoints(dirs.cliDir);
   localStorage.setItem('port', String(outcome.server.port));
   return outcome.server;
+}
+
+/**
+ * Patches every extracted serve-web `workbench.js` under `cliDir/serve-web/<commit>` so built-in
+ * webview previews load from `{{uuid}}.localhost:<port>` instead of `vscode-cdn.net`.
+ * @param {string} cliDir
+ * @returns {Promise<void>}
+ */
+async function patchWebviewEndpoints(cliDir) {
+  const root = `${cliDir}/serve-web`;
+  let commits;
+  try {
+    commits = await readdir(root);
+  } catch {
+    return;
+  }
+  for (const commit of commits) {
+    const file = `${root}/${commit}/out/vs/code/browser/workbench/workbench.js`;
+    let source;
+    try {
+      source = await readFile(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const patched = patchWorkbenchWebviewEndpoint(source);
+    if (patched !== null) {
+      await writeFile(file, patched);
+    }
+  }
 }
 
 /** @returns {{ now: () => number, sleep: (ms: number) => Promise<void>, listening: (port: number) => Promise<boolean>, ended: (attempt: StartAttempt) => Ended | null }} */

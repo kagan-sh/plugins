@@ -6,12 +6,15 @@ import assert from 'node:assert/strict';
 import {
   BUNDLED_MAX_BYTES,
   BUNDLED_VERSION,
+  WEBVIEW_ENDPOINT_NEW,
+  WEBVIEW_ENDPOINT_OLD,
   archiveArgs,
   assetFor,
   bundleDir,
   launcherEnv,
   needsInstall,
   parseLauncherVersion,
+  patchWorkbenchWebviewEndpoint,
 } from '../bundle.js';
 
 test('the pinned version is stamped into every download URL', () => {
@@ -116,6 +119,14 @@ test('a tarball names its compression and a zip does not', () => {
   assert.deepEqual(archiveArgs('VSCodium-win32-x64-1.143.17232.zip', 'C:\\data\\codium'), [
     '-xf', 'VSCodium-win32-x64-1.143.17232.zip', '-C', 'C:\\data\\codium',
   ]);
+});
+
+test('patchWorkbenchWebviewEndpoint rewrites the pinned getter once and is idempotent', () => {
+  const source = `prefix;${WEBVIEW_ENDPOINT_OLD}suffix`;
+  const patched = patchWorkbenchWebviewEndpoint(source);
+  assert.equal(patched, `prefix;${WEBVIEW_ENDPOINT_NEW}suffix`);
+  assert.equal(patchWorkbenchWebviewEndpoint(patched), null);
+  assert.throws(() => patchWorkbenchWebviewEndpoint('unrelated workbench source'), /webviewExternalEndpoint/);
 });
 
 test('only Linux sets the ozone hint, so a child cannot inherit a Wayland session', () => {
