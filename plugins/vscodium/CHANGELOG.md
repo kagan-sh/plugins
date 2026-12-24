@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- The editor starts again. Since 0.8.4 each start rewrote the editor's own 21 MB `workbench.js`,
+  which is over kagan's 16 MiB limit for one call, so every start failed with "VSCodium did not
+  start". The plugin no longer changes the editor's files.
+- Image, audio and Markdown previews inside the editor stay blank, as before 0.8.4. The rewrite was
+  meant to fix them and could not: the editor's own security policy refuses the address it used.
+
 ## 0.9.0
 
 - The editor server keeps running while kagan is open, shared by every thread, including when

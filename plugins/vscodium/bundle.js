@@ -142,25 +142,3 @@ export function bundleDir(dataDir) {
   }
   return normalPath(`${dataDir.replace(/[\\/]+$/, '')}/codium`);
 }
-
-export const WEBVIEW_ENDPOINT_OLD =
-  'get webviewExternalEndpoint(){let o=this.options.webviewEndpoint||this.productService.webviewContentExternalBaseUrlTemplate||"https://{{uuid}}.vscode-cdn.net/{{quality}}/{{commit}}/out/vs/workbench/contrib/webview/browser/pre/",e=this.payload?.get("webviewExternalEndpointCommit");return o.replace("{{commit}}",e??this.productService.commit??"ef65ac1ba57f57f2a3961bfe94aa20481caca4c6").replace("{{quality}}",(e?"insider":this.productService.quality)??"insider")}';
-
-export const WEBVIEW_ENDPOINT_NEW =
-  'get webviewExternalEndpoint(){let b=new URL("vs/workbench/contrib/webview/browser/pre/",globalThis._VSCODE_FILE_ROOT);return`${b.protocol}//{{uuid}}.localhost${b.port?":"+b.port:""}${b.pathname}`}';
-
-/**
- * Rewrites the pinned serve-web workbench's `webviewExternalEndpoint` getter to a cross-origin
- * `{{uuid}}.localhost` URL on the running server's port so Kagan's loopback web-panel policy
- * allows Image, Audio, and Markdown preview iframes. Returns `null` when already patched; throws
- * when the pinned getter is missing.
- * @param {string} source
- * @returns {string | null}
- */
-export function patchWorkbenchWebviewEndpoint(source) {
-  if (source.includes(WEBVIEW_ENDPOINT_NEW)) return null;
-  if (!source.includes(WEBVIEW_ENDPOINT_OLD)) {
-    throw new Error('bundled VSCodium workbench.js did not match expected webviewExternalEndpoint');
-  }
-  return source.replace(WEBVIEW_ENDPOINT_OLD, WEBVIEW_ENDPOINT_NEW);
-}

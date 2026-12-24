@@ -2,7 +2,7 @@
 // Server supervision is here; the panel controller that shows the page is in panel.js.
 
 import { randomBytes } from 'crypto';
-import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'fs/promises';
+import { mkdir, stat, unlink, writeFile } from 'fs/promises';
 import proc from 'process';
 import { download } from 'kagan/downloads';
 import { run } from 'kagan/process';
@@ -15,7 +15,6 @@ import {
   launcherEnv,
   needsInstall,
   parseLauncherVersion,
-  patchWorkbenchWebviewEndpoint,
 } from './bundle.js';
 import {
   START_DEADLINE_MS,
@@ -141,7 +140,6 @@ export function ensureServer() {
 async function boot() {
   const dirs = await serverDirs();
   const bundled = await ensureBundled(dirs);
-  await patchWebviewEndpoints(dirs.cliDir);
   const saved = Number(localStorage.getItem('port'));
   const outcome = await bringUp({
     ports: portOrder(Number.isInteger(saved) ? saved : null),
@@ -150,51 +148,8 @@ async function boot() {
     clock: startClock(),
     deadlineMs: START_DEADLINE_MS,
   });
-  await patchWebviewEndpoints(dirs.cliDir);
   localStorage.setItem('port', String(outcome.server.port));
   return outcome.server;
-}
-
-/**
- * Patches every extracted serve-web `workbench.js` under `cliDir/serve-web/<commit>` so built-in
- * webview previews load from `{{uuid}}.localhost:<port>` instead of `vscode-cdn.net`.
- * A marker beside each patched file records the version and file state, so a warm boot reads
- * no workbench while a cleared or refetched commit is patched again.
- * @param {string} cliDir
- */
-async function patchWebviewEndpoints(cliDir) {
-  const root = `${cliDir}/serve-web`;
-  let commits;
-  try {
-    commits = await readdir(root);
-  } catch {
-    return;
-  }
-  for (const commit of commits) {
-    const folder = `${root}/${commit}`;
-    const file = `${folder}/out/vs/code/browser/workbench/workbench.js`;
-    const mark = `${folder}/.kagan-webview-patch`;
-    let info = await stat(file).catch(() => null);
-    if (!info || !info.isFile()) continue;
-    const signature = `${BUNDLED_VERSION}:${info.size}:${Math.trunc(info.mtimeMs)}`;
-    const saved = await readFile(mark, 'utf8').catch(() => null);
-    if (saved === signature) continue;
-    /** @type {string} */
-    let source;
-    try {
-      source = /** @type {string} */ (await readFile(file, 'utf8'));
-    } catch {
-      continue;
-    }
-    const patched = patchWorkbenchWebviewEndpoint(source);
-    if (patched !== null) {
-      await writeFile(file, patched);
-      info = await stat(file).catch(() => null);
-      if (!info || !info.isFile()) continue;
-    }
-    const next = `${BUNDLED_VERSION}:${info.size}:${Math.trunc(info.mtimeMs)}`;
-    await writeFile(mark, next).catch(() => {});
-  }
 }
 
 /** @returns {{ now: () => number, sleep: (ms: number) => Promise<void>, listening: (port: number) => Promise<boolean>, ended: (attempt: StartAttempt) => Ended | null }} */
