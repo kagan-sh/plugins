@@ -3,10 +3,12 @@
 // 24h stale-while-revalidate TTL, plus one validated SVG per added agent.
 // The fs seam defaults to node:fs/promises so node --test can inject fakes.
 
-import { AGENT_ID_RE, CACHE_TTL_MS } from './registry.js';
+import { AGENT_ID_RE, CACHE_TTL_MS, validateAgent } from './registry.js';
 
 export const CACHE_FILE = 'registry-cache.json';
 export const ICONS_DIR = 'icons';
+/** Same ceiling as the host fetch cap; a bigger cache file is ignored and refetched. */
+export const MAX_CACHE_CHARS = 8 * 1024 * 1024;
 
 /**
  * @typedef {import('./registry.js').Agent} Agent
@@ -50,11 +52,38 @@ export async function readCache(fs, dataDir) {
   } catch {
     return null;
   }
+  if (typeof text !== 'string' || text.length > MAX_CACHE_CHARS) return null;
   try {
     const data = JSON.parse(text);
     if (typeof data !== 'object' || data === null || !Array.isArray(data.agents)) return null;
     if (typeof data.fetchedAt !== 'number') return null;
-    return data;
+    const agents = [];
+    let legacy = false;
+    let dropped = 0;
+    for (const raw of data.agents) {
+      if (
+        raw &&
+        typeof raw === 'object' &&
+        !Array.isArray(raw) &&
+        (!('authors' in raw) || !('license' in raw) || !('website' in raw))
+      ) {
+        legacy = true;
+      }
+      try {
+        agents.push(validateAgent(raw));
+      } catch {
+        // One corrupted entry must not hide the rest of the cached list.
+        dropped += 1;
+      }
+    }
+    if (data.agents.length > 0 && agents.length === 0) return null;
+    const payload = { ...data, agents };
+    delete payload.skipped;
+    if (legacy || dropped > 0) {
+      payload.fetchedAt = 0;
+      payload.etag = undefined;
+    }
+    return payload;
   } catch {
     return null;
   }
@@ -73,7 +102,7 @@ export async function writeCache(fs, dataDir, payload) {
 }
 
 /**
- * @param {CachePayload | null} cache
+ * @param {{ fetchedAt?: unknown } | null} cache
  * @param {number} [now]
  */
 export function isFresh(cache, now = Date.now()) {
@@ -89,6 +118,7 @@ export function isFresh(cache, now = Date.now()) {
  * @param {string} svgText already validated by lib/svg.js
  */
 export async function writeIcon(fs, dataDir, id, svgText) {
+  if (!dataDir) throw new Error('no data folder for icons');
   await fs.mkdir(`${dataDir}/${ICONS_DIR}`, { recursive: true });
   await fs.writeFile(iconPath(dataDir, id), svgText);
 }

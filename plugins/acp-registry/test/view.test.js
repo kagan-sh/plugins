@@ -113,7 +113,8 @@ test('rows carry status pills and the actions for each state', () => {
   assert.equal(available.status, 'available');
   assert.equal(available.pill, null);
   assert.equal(available.meta, 'v1.2.3 · npx');
-  assert.equal(available.line, 'npx -y @demo/agent --acp');
+  assert.deepEqual(available.runs, [{ label: 'Add runs', line: 'npx -y @demo/agent --acp' }]);
+  assert.equal(available.targetLine, 'npx -y @demo/agent --acp');
   assert.equal(available.showAdd, true);
   assert.equal(available.addLabel, 'Add');
   assert.equal(available.addName, 'Add Demo Agent');
@@ -124,7 +125,7 @@ test('rows carry status pills and the actions for each state', () => {
   assert.equal(available.showUpdate, false);
   assert.equal(available.showRemove, false);
   assert.equal(available.repository, 'https://example.com/demo');
-  assert.equal(available.repoName, 'Open Demo Agent repository');
+  assert.equal(available.repoName, 'Open Demo Agent repository on example.com');
 
   const builtIn = viewModel({
     agents: [agent({ id: 'builtin', name: 'Built In' })],
@@ -132,6 +133,10 @@ test('rows carry status pills and the actions for each state', () => {
   }).rows[0];
   assert.equal(builtIn.status, 'built-in');
   assert.deepEqual(builtIn.pill, { label: 'Built-in' });
+  assert.deepEqual(builtIn.runs, [
+    { label: 'Runs', line: 'builtin' },
+    { label: 'Add runs', line: 'npx -y @demo/agent --acp' },
+  ]);
   assert.equal(builtIn.showAdd, true);
   assert.equal(builtIn.addLabel, 'Add copy');
   assert.equal(builtIn.addName, 'Add a copy of Built In');
@@ -139,6 +144,7 @@ test('rows carry status pills and the actions for each state', () => {
   const added = viewModel({ agents: [agent()], programs: [saved()] }).rows[0];
   assert.equal(added.status, 'added');
   assert.deepEqual(added.pill, { label: 'Installed' });
+  assert.deepEqual(added.runs, [{ label: 'Runs', line: 'npx -y @demo/agent --acp' }]);
   assert.equal(added.showAdd, false);
   assert.equal(added.showUpdate, false);
   assert.equal(added.showRemove, true);
@@ -149,6 +155,11 @@ test('rows carry status pills and the actions for each state', () => {
   }).rows[0];
   assert.equal(update.status, 'update-available');
   assert.deepEqual(update.pill, { label: 'Update available' });
+  assert.deepEqual(update.runs, [
+    { label: 'Runs', line: 'npx -y @demo/agent --old' },
+    { label: 'Update to', line: 'npx -y @demo/agent --acp' },
+  ]);
+  assert.equal(update.targetLine, 'npx -y @demo/agent --acp');
   assert.equal(update.showUpdate, true);
   assert.equal(update.showRemove, true);
 
@@ -204,9 +215,16 @@ test('binary rows only offer Add when the command is already on PATH', () => {
     distribution: { binaryPlatform: true },
   });
   const archived = viewModel({ agents: [platform], programs: [] }).rows[0];
-  assert.equal(archived.line, '');
+  assert.equal(archived.targetLine, '');
+  assert.deepEqual(archived.runs, []);
   assert.equal(archived.binaryNote, 'Binary distribution — install from repository');
   assert.equal(archived.showAdd, false);
+
+  const noRepo = viewModel({
+    agents: [agent({ id: 'norepo', distribution: { binaryPlatform: true }, repository: null })],
+    programs: [],
+  }).rows[0];
+  assert.equal(noRepo.binaryNote, '');
 
   const flat = agent({
     id: 'flat',
@@ -214,7 +232,7 @@ test('binary rows only offer Add when the command is already on PATH', () => {
   });
   assert.equal(binaryOnPath(flat, []), false);
   const missing = viewModel({ agents: [flat], programs: [] }).rows[0];
-  assert.equal(missing.line, 'demo-bin --acp');
+  assert.deepEqual(missing.runs, [{ label: 'Add runs', line: 'demo-bin --acp' }]);
   assert.equal(missing.binaryNote, '');
   assert.equal(missing.showAdd, false);
 
@@ -239,4 +257,81 @@ test('rows keep untrusted text out of the model markup', () => {
   assert.equal(row.name, '<img src=x onerror=alert(1)>');
   assert.equal(row.description, '<script>alert(1)</script>');
   assert.equal(row.repository, null);
+});
+
+test('link tooltips show the real parsed host, not a look-alike', () => {
+  const disguised = viewModel({
+    agents: [agent({ repository: 'https://evil.com\\@github.com/x', website: null })],
+  }).rows[0];
+  assert.equal(disguised.repoName, 'Open Demo Agent repository on evil.com');
+  const cyrillic = viewModel({
+    agents: [agent({ repository: 'https://gіthub.com/x', website: null })],
+  }).rows[0];
+  assert.match(cyrillic.repoName, /on xn--/);
+  assert.doesNotMatch(cyrillic.repoName, /on gіthub\.com/);
+});
+
+test('rows put trust credit on the version line and omit author emails', () => {
+  const full = agent({
+    authors: ['Ada', 'Grace', 'Linus'],
+    license: 'MIT',
+    website: 'https://example.com/site',
+  });
+  const row = viewModel({ agents: [full] }).rows[0];
+  assert.equal(row.meta, 'v1.2.3 · npx · by Ada +2 · MIT');
+  assert.equal(row.website, 'https://example.com/site');
+  assert.equal(row.websiteName, 'Open Demo Agent website on example.com');
+  assert.equal('initial' in row, false);
+
+  const one = viewModel({
+    agents: [agent({ authors: ['Ada <ada@example.com>'], license: null, website: 'https://example.com/demo' })],
+  }).rows[0];
+  assert.equal(one.meta, 'v1.2.3 · npx · by Ada');
+  assert.equal(one.website, null);
+
+  const emailOnly = viewModel({
+    agents: [agent({ authors: ['enquiries@fast-agent.ai'] })],
+  }).rows[0];
+  assert.match(emailOnly.meta, /by fast-agent\.ai$/);
+
+  const none = viewModel({ agents: [agent({ name: '🎉 Agent' })] }).rows[0];
+  assert.equal(none.meta, 'v1.2.3 · npx');
+});
+
+test('a saved archive-only agent shows as installed, not updateable', () => {
+  const model = viewModel({
+    agents: [agent({ id: 'amp', name: 'Amp', distribution: { binaryPlatform: true } })],
+    programs: [{ command: 'amp-old', label: 'Amp', source: 'saved', installed: true, acp: true }],
+  });
+  assert.equal(model.rows[0].status, 'added');
+  assert.equal(model.rows[0].showUpdate, false);
+  assert.equal(model.updates, 0);
+  assert.equal(model.summary, '1 agents · 1 installed');
+});
+
+test('the summary counts updates when an installed agent changed', () => {
+  const stale = viewModel({
+    agents: [agent()],
+    programs: [saved({ command: 'npx -y @demo/agent --old' })],
+  });
+  assert.equal(stale.updates, 1);
+  assert.equal(stale.summary, '1 agents · 1 installed · 1 update');
+  const many = viewModel({
+    agents: [agent(), agent({ id: 'second', name: 'Second' })],
+    programs: [
+      saved({ command: 'npx -y @demo/agent --old' }),
+      saved({ command: 'npx -y @demo/agent --old-2', label: 'Second' }),
+    ],
+  });
+  assert.equal(many.updates, 2);
+  assert.match(many.summary, /2 updates$/);
+});
+
+test('unknown saved programs give no count, command or action', () => {
+  const agents = [agent({ id: 'one' }), agent({ id: 'two' })];
+  const model = viewModel({ agents, programs: null });
+  assert.equal(model.summary, '2 agents');
+  assert.equal(model.rows[0].showAdd, false);
+  assert.deepEqual(model.rows[0].runs, []);
+  assert.match(viewModel({ agents, programs: null, filter: 'installed' }).empty, /not known yet\. Press Refresh/);
 });

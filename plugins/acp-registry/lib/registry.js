@@ -14,25 +14,62 @@ export const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const AGENT_ID_RE = /^[a-z][a-z0-9-]*$/;
 
-// Control chars plus Unicode bidi/format chars (same set kagan's host checks).
+const MAX_VERSION_CHARS = 40;
+const MAX_DESCRIPTION_CHARS = 1000;
+const MAX_COMMAND_CHARS = 300;
+const MAX_ARG_CHARS = 1000;
+const MAX_ARGS = 64;
+
+// Control chars (C0, DEL, C1), soft hyphen, tag chars and bidi/format chars.
 const STRIP_RE =
   // eslint-disable-next-line no-control-regex, no-misleading-character-class
-  /[\x00-\x1f\x7f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+  /[\x00-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
+
+/** @param {string} value */
+function hasUnsafeChars(value) {
+  return value.replace(STRIP_RE, '') !== value;
+}
 
 /**
- * Strip control/bidi chars, trim, and truncate to SAVED_NAME_MAX chars.
+ * Strip control/format chars, trim, and truncate to SAVED_NAME_MAX chars.
  * @param {unknown} name
  * @returns {string}
  */
 export function sanitizeName(name) {
-  return Array.from(
-    String(name ?? '')
-      .replace(STRIP_RE, '')
-      .trim(),
-  )
-    .slice(0, SAVED_NAME_MAX)
-    .join('')
-    .trim();
+  return cleanField(name, SAVED_NAME_MAX);
+}
+
+/**
+ * Strip control/format chars and trim to a bounded display string.
+ * @param {unknown} value
+ * @param {number} max
+ * @returns {string}
+ */
+function cleanField(value, max) {
+  const text = String(value ?? '').replace(STRIP_RE, '').trim();
+  if (text.length <= max) return text;
+  // Each code point takes at most two UTF-16 units, so cutting here first is safe.
+  return Array.from(text.slice(0, max * 2)).slice(0, max).join('').trim();
+}
+
+/**
+ * Validate an https:// link with no embedded credentials.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function validateLink(value) {
+  if (typeof value !== 'string') throw new Error('link must be a string');
+  const text = value.trim();
+  if (!text || text.length > 2048) throw new Error('link must be a valid https:// URL');
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new Error('link must be a valid https:// URL');
+  }
+  if (url.protocol !== 'https:') throw new Error('link must be https://');
+  if (url.username || url.password) throw new Error('link must not carry credentials');
+  return text;
 }
 
 /**
@@ -43,6 +80,7 @@ export function sanitizeName(name) {
  * @typedef {{
  *   id: string, name: string, version: string, description: string,
  *   repository: string | null, icon: string | null,
+ *   authors: string[], license: string | null, website: string | null,
  *   distribution: { npx?: { package: string, args: string[] },
  *     uvx?: { package: string, args: string[] },
  *     binary?: { cmd: string, args: string[] }, binaryPlatform?: true },
@@ -71,11 +109,27 @@ function isNonEmptyString(value) {
  */
 function checkArgs(value) {
   if (value === undefined) return [];
-  if (!Array.isArray(value)) return null;
+  if (!Array.isArray(value) || value.length > MAX_ARGS) return null;
   for (const arg of value) {
-    if (typeof arg !== 'string' || /[\x00-\x1f\x7f]/.test(arg)) return null;
+    if (
+      typeof arg !== 'string' ||
+      arg.length > MAX_ARG_CHARS ||
+      hasUnsafeChars(arg)
+    ) {
+      return null;
+    }
   }
   return /** @type {string[]} */ (value);
+}
+
+/** @param {unknown} value @returns {value is string} */
+function isRunnableName(value) {
+  return (
+    isNonEmptyString(value) &&
+    value.trim() !== '' &&
+    value.length <= MAX_COMMAND_CHARS &&
+    !hasUnsafeChars(value)
+  );
 }
 
 /**
@@ -84,10 +138,7 @@ function checkArgs(value) {
  */
 function checkRunnerDist(raw) {
   if (!isObject(raw)) return null;
-  // Control chars would crash the panel render; a blank package is not runnable.
-  // eslint-disable-next-line no-control-regex
-  if (!isNonEmptyString(raw.package) || /[\x00-\x1f\x7f]/.test(raw.package)) return null;
-  if (raw.package.trim() === '') return null;
+  if (!isRunnableName(raw.package)) return null;
   const args = checkArgs(raw.args);
   if (args === null) return null;
   return { package: raw.package, args };
@@ -100,9 +151,7 @@ function checkRunnerDist(raw) {
 function checkBinaryDist(raw) {
   if (!isObject(raw)) return null;
   const cmd = raw.cmd ?? raw.command ?? raw.name;
-  // eslint-disable-next-line no-control-regex
-  if (!isNonEmptyString(cmd) || /[\x00-\x1f\x7f]/.test(cmd)) return null;
-  if (cmd.trim() === '') return null;
+  if (!isRunnableName(cmd)) return null;
   const args = checkArgs(raw.args);
   if (args === null) return null;
   return { cmd, args };
@@ -142,29 +191,45 @@ export function validateAgent(raw) {
   const name = sanitizeName(raw.name);
   if (!name) throw new Error(`agent ${raw.id} has an empty name`);
   if (!isNonEmptyString(raw.version)) throw new Error(`agent ${raw.id} has no version`);
+  const version = cleanField(raw.version, MAX_VERSION_CHARS);
+  if (!version) throw new Error(`agent ${raw.id} has no version`);
   if (typeof raw.description !== 'string') {
     throw new Error(`agent ${raw.id} has no description`);
   }
+  const description = cleanField(raw.description, MAX_DESCRIPTION_CHARS);
   let repository = null;
-  if (raw.repository !== undefined && raw.repository !== null && raw.repository !== '') {
-    if (typeof raw.repository !== 'string') throw new Error(`agent ${raw.id} has a bad repository`);
-    let url;
+  if (typeof raw.repository === 'string' && raw.repository !== '') {
     try {
-      url = new URL(raw.repository);
+      repository = validateLink(raw.repository);
     } catch {
-      throw new Error(`agent ${raw.id} has a bad repository URL`);
+      repository = null;
     }
-    if (url.protocol !== 'https:') {
-      throw new Error(`agent ${raw.id} repository must be https://`);
-    }
-    repository = raw.repository;
   }
   let icon = null;
   if (raw.icon !== undefined && raw.icon !== null && raw.icon !== '') {
     if (!isNonEmptyString(raw.icon)) throw new Error(`agent ${raw.id} has a bad icon URL`);
     icon = raw.icon;
   }
+  const authors = Array.isArray(raw.authors)
+    ? raw.authors
+        .filter((author) => typeof author === 'string')
+        .map((author) => cleanField(author, 60))
+        .filter(Boolean)
+        .filter((author, index, list) => list.indexOf(author) === index)
+        .slice(0, 8)
+    : [];
+  const license =
+    typeof raw.license === 'string' ? cleanField(raw.license, 40) || null : null;
+  let website = null;
+  if (typeof raw.website === 'string' && raw.website !== '') {
+    try {
+      website = validateLink(raw.website);
+    } catch {
+      website = null;
+    }
+  }
   if (!isObject(raw.distribution)) throw new Error(`agent ${raw.id} has no distribution`);
+  /** @type {Agent['distribution']} */
   const distribution = {};
   const npx = raw.distribution.npx === undefined ? null : checkRunnerDist(raw.distribution.npx);
   const uvx = raw.distribution.uvx === undefined ? null : checkRunnerDist(raw.distribution.uvx);
@@ -179,6 +244,8 @@ export function validateAgent(raw) {
         throw new Error(`agent ${raw.id} has a bad binary distribution`);
       }
     }
+  } else if (raw.distribution.binaryPlatform === true) {
+    binaryPlatform = true;
   }
   if (raw.distribution.npx !== undefined && npx === null) {
     throw new Error(`agent ${raw.id} has a bad npx distribution`);
@@ -196,10 +263,13 @@ export function validateAgent(raw) {
   return {
     id: raw.id,
     name,
-    version: raw.version,
-    description: raw.description,
+    version,
+    description,
     repository,
     icon,
+    authors,
+    license,
+    website,
     distribution,
   };
 }
@@ -220,7 +290,9 @@ export function parseRegistry(text) {
   }
   const list = Array.isArray(data) ? data : isObject(data) ? data.agents : null;
   if (!Array.isArray(list)) throw new Error('registry has no agents array');
+  /** @type {Agent[]} */
   const agents = [];
+  /** @type {{ index: number, error: string }[]} */
   const skipped = [];
   list.forEach((raw, index) => {
     try {
@@ -237,14 +309,13 @@ export function parseRegistry(text) {
  * split_program treats `\` as an ordinary char and never unescapes, so this
  * never backslash-escapes: args with `"` are single-quoted, args with `'`
  * are double-quoted, and args with both use adjacent quoted runs (which
- * split_program joins into one word). Rejects control chars, not quoting them.
+ * split_program joins into one word). Rejects control and format chars, not quoting them.
  * @param {string} arg
  * @returns {string}
  */
 export function quoteArg(arg) {
   if (typeof arg !== 'string') throw new Error('argument must be a string');
-  // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x1f\x7f]/.test(arg)) throw new Error('argument holds a control character');
+  if (hasUnsafeChars(arg)) throw new Error('argument holds a control character');
   if (arg === '') return '""';
   if (/^[A-Za-z0-9_@:%+=,./-]+$/.test(arg)) return arg;
   if (!arg.includes("'")) {
@@ -312,48 +383,99 @@ export function selectDistribution(agent) {
  */
 
 /**
+ * kagan ignores case in saved program names, so "cline" and "Cline" are one entry.
+ * @param {string} a
+ * @param {string} b
+ */
+export function sameProgramName(a, b) {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/**
  * Compare one agent against programs.list(). Saved matches win over built-in
  * ones: a person who added an agent on purpose keeps seeing Add/Update/Remove.
+ * `line` is the line an add or update would save; `currentLine` is what runs
+ * now (the saved or built-in command).
  * @param {Agent} agent
  * @param {ProgramEntry[]} programs
  * @returns {{ status: 'built-in' | 'added' | 'update-available' | 'available',
- *   line: string | null, runner: string, savedName: string | null }}
+ *   line: string | null, runner: string, savedName: string | null,
+ *   currentLine: string | null, savedInstalled: boolean }}
  */
 export function agentStatus(agent, programs) {
   const picked = selectDistribution(agent);
+  /** @type {ProgramEntry[]} */
   const list = Array.isArray(programs) ? programs : [];
-  const saved = list.filter((entry) => entry.source === 'saved' && entry.acp !== false);
+  const saved = list.filter(
+    (entry) => entry && typeof entry === 'object' && entry.source === 'saved' && entry.acp !== false,
+  );
+  /** @param {ProgramEntry} entry */
+  const labelOf = (entry) => (typeof entry.command === 'string' ? entry.command.trim() : '');
   const byName = saved.find(
-    (entry) => entry.label === agent.name || entry.label === agent.id,
+    (entry) => sameProgramName(entry.label, agent.name) || sameProgramName(entry.label, agent.id),
   );
   if (byName) {
-    const sameLine =
-      picked.line !== null && byName.command.trim() === picked.line.trim();
+    const savedLine = labelOf(byName);
+    const sameLine = picked.line === null || savedLine === picked.line.trim();
     return {
       status: sameLine ? 'added' : 'update-available',
       line: picked.line,
       runner: picked.runner,
       savedName: byName.label,
+      currentLine: savedLine || picked.line,
+      savedInstalled: !!byName.installed,
     };
   }
+  const targetLine = picked.line === null ? null : picked.line.trim();
   const byLine =
-    picked.line !== null &&
-    saved.find((entry) => entry.command.trim() === /** @type {string} */ (picked.line).trim());
+    targetLine === null
+      ? undefined
+      : saved.find(
+          (entry) => typeof entry.command === 'string' && entry.command.trim() === targetLine,
+        );
   if (byLine) {
-    return { status: 'added', line: picked.line, runner: picked.runner, savedName: byLine.label };
+    return {
+      status: 'added',
+      line: picked.line,
+      runner: picked.runner,
+      savedName: byLine.label,
+      currentLine: targetLine,
+      savedInstalled: !!byLine.installed,
+    };
   }
+  const name = agent.name.toLowerCase();
+  const id = agent.id.toLowerCase();
   const builtin = list.find(
     (entry) =>
+      entry &&
+      typeof entry === 'object' &&
       entry.source === 'known' &&
       entry.acp !== false &&
-      (entry.label.toLowerCase() === agent.name.toLowerCase() ||
-        entry.label.toLowerCase() === agent.id.toLowerCase() ||
-        (picked.line !== null && entry.command.trim() === picked.line.trim())),
+      (String(entry.label ?? '').toLowerCase() === name ||
+        String(entry.label ?? '').toLowerCase() === id ||
+        (targetLine !== null &&
+          typeof entry.command === 'string' &&
+          entry.command.trim() === targetLine)),
   );
   if (builtin) {
-    return { status: 'built-in', line: picked.line, runner: picked.runner, savedName: null };
+    const builtinLine = labelOf(builtin);
+    return {
+      status: 'built-in',
+      line: picked.line,
+      runner: picked.runner,
+      savedName: null,
+      currentLine: builtinLine || picked.line,
+      savedInstalled: !!builtin.installed,
+    };
   }
-  return { status: 'available', line: picked.line, runner: picked.runner, savedName: null };
+  return {
+    status: 'available',
+    line: picked.line,
+    runner: picked.runner,
+    savedName: null,
+    currentLine: null,
+    savedInstalled: false,
+  };
 }
 
 /**

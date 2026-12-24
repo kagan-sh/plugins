@@ -4,7 +4,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AGENT_ID_RE, CACHE_TTL_MS } from '../lib/registry.js';
-import { cachePath, iconPath, iconRel, isFresh, readCache, writeCache } from '../lib/store.js';
+import {
+  MAX_CACHE_CHARS,
+  cachePath,
+  iconPath,
+  iconRel,
+  isFresh,
+  readCache,
+  writeCache,
+  writeIcon,
+} from '../lib/store.js';
+
 
 test('icon paths stay one flat file inside icons/', () => {
   assert.equal(iconRel('demo-agent'), 'icons/demo-agent.svg');
@@ -61,4 +71,92 @@ test('writeCache skips an empty dataDir and makes the dir otherwise', async () =
   assert.equal(seen.mkdir, '/data');
   assert.equal(seen.write, cachePath('/data'));
   assert.equal(writes, 1);
+});
+
+test('an oversized cache file is ignored instead of parsed', async () => {
+  const good = {
+    id: 'demo',
+    name: 'Demo',
+    version: '1.0.0',
+    description: 'Demo agent',
+    repository: null,
+    icon: null,
+    authors: ['Ada'],
+    license: 'MIT',
+    website: null,
+    distribution: { npx: { package: '@demo/agent', args: ['--acp'] } },
+  };
+  const big = JSON.stringify({
+    fetchedAt: 1,
+    agents: [good],
+    pad: 'x'.repeat(MAX_CACHE_CHARS),
+  });
+  const fs = { readFile: async () => big };
+  assert.equal(await readCache(fs, '/data'), null);
+});
+
+test('corrupt cached entries are skipped and normalized agents survive', async () => {
+  const good = {
+    id: 'demo',
+    name: 'Demo',
+    version: '1.0.0',
+    description: 'Demo agent',
+    repository: null,
+    icon: null,
+    authors: ['Ada'],
+    license: 'MIT',
+    website: 'https://example.com/demo',
+    distribution: { npx: { package: '@demo/agent', args: ['--acp'] } },
+  };
+  const platform = {
+    ...good,
+    id: 'platform',
+    distribution: { binaryPlatform: true },
+  };
+  const fs = {
+    readFile: async () =>
+      JSON.stringify({ fetchedAt: 123, etag: 'abc', skipped: 1, agents: [good, { id: 'Broken' }, platform] }),
+  };
+  const cached = await readCache(fs, '/data');
+  assert.ok(cached);
+  assert.equal(cached.etag, undefined);
+  assert.equal(cached.fetchedAt, 0);
+  assert.equal(cached.skipped, undefined);
+  assert.deepEqual(cached.agents.map((a) => a.id), ['demo', 'platform']);
+  assert.deepEqual(cached.agents[0].authors, ['Ada']);
+  assert.equal(cached.agents[0].website, 'https://example.com/demo');
+});
+
+test('an old-shape cache without trust fields is stale and drops its ETag', async () => {
+  const old = {
+    id: 'demo',
+    name: 'Demo',
+    version: '1.0.0',
+    description: 'Demo agent',
+    repository: null,
+    icon: null,
+    distribution: { npx: { package: '@demo/agent', args: ['--acp'] } },
+  };
+  const fs = {
+    readFile: async () =>
+      JSON.stringify({ fetchedAt: Date.now(), etag: 'old', skipped: 0, agents: [old] }),
+  };
+  const cached = await readCache(fs, '/data');
+  assert.ok(cached);
+  assert.equal(cached.fetchedAt, 0);
+  assert.equal(cached.etag, undefined);
+  assert.equal(isFresh(cached), false);
+  assert.deepEqual(cached.agents[0].authors, []);
+});
+
+test('a cache with only corrupt agents reads as null', async () => {
+  const fs = { readFile: async () => JSON.stringify({ fetchedAt: 1, agents: [{ id: 'Broken' }] }) };
+  assert.equal(await readCache(fs, '/data'), null);
+});
+
+test('writeIcon refuses a missing data dir', async () => {
+  await assert.rejects(
+    () => writeIcon({ mkdir: async () => {}, writeFile: async () => {} }, '', 'demo', '<svg/>'),
+    /no data folder/,
+  );
 });

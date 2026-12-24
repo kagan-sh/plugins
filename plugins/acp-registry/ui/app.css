@@ -13,7 +13,7 @@ body {
   box-sizing: border-box;
   height: 100vh;
   overflow-y: auto;
-  padding: var(--space-lg) var(--space-lg);
+  padding: var(--space-lg);
 }
 
 .registry *,
@@ -38,6 +38,12 @@ body {
   gap: var(--space-md);
 }
 
+/* Wide enough for "Refreshing…", so the header keeps its shape. */
+#registry-refresh {
+  flex: none;
+  min-width: 8em;
+}
+
 .heading {
   display: flex;
   flex-direction: column;
@@ -58,8 +64,40 @@ h1 {
 }
 
 .toolbar {
-  display: flex;
   width: 100%;
+}
+
+.search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.search-wrap .kagan-field {
+  padding-right: calc(var(--space-xl) + var(--space-xs));
+}
+
+.shortcut {
+  position: absolute;
+  right: var(--space-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--space-xs);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  pointer-events: none;
+}
+
+.shortcut[hidden] {
+  display: none;
+}
+
+.toolbar:focus-within .shortcut {
+  display: none;
 }
 
 .filters {
@@ -97,13 +135,14 @@ h1 {
   background: var(--hover);
 }
 
-.kagan-button:disabled {
+.kagan-button:disabled,
+.kagan-button[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }
 
 .kagan-button[aria-busy="true"] {
-  cursor: default;
+  cursor: progress;
   opacity: 0.6;
 }
 
@@ -163,7 +202,6 @@ h1 {
 .agent-row {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
   gap: var(--space-md);
   width: 100%;
   padding: var(--space-md) 0;
@@ -227,9 +265,37 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.description {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.run-label {
+  flex: none;
+  font-size: var(--text-caption);
+  color: var(--muted);
+}
+
 .command {
+  min-width: 0;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
   font-family: var(--font-mono);
   font-size: var(--text-mono);
+  color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .hint {
@@ -251,4 +317,40 @@ h1 {
 
 .kagan-empty {
   padding: var(--space-xxl) 0;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.empty-text {
+  margin-bottom: var(--space-sm);
+}
+
+@media (max-width: 480px) {
+  .registry {
+    padding: var(--space-md);
+  }
+
+  .inner {
+    gap: var(--space-sm);
+  }
+
+  .agent-row {
+    flex-wrap: wrap;
+  }
+
+  .actions {
+    max-width: none;
+    width: 100%;
+    justify-content: flex-start;
+  }
 }

@@ -15,5 +15,6 @@ The plugin has no shell execution power (`powers.run` is absent). It never spawn
 ## Icon and catalog validation
 
 - Agent icons are fetched only when you add an agent, must come from `https://cdn.agentclientprotocol.com/`, and must be UTF-8 SVGs under 64 KiB with no `<script>`, `<foreignObject>`, `javascript:`, `data:text/html`, or inline `on*=` attributes.
+- Repository, website and page-opened links must be `https://` with no embedded credentials; the cached catalog is revalidated on read and capped at 8 MiB. Registry command parts reject control and bidi characters and have length limits; display text strips bidi characters and is bounded.
 - kagan re-validates every saved icon file before saving and before rendering.
 - Removing a saved program always prompts for your approval in kagan.

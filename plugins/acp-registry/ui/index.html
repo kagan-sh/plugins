@@ -15,22 +15,33 @@
             <h1>ACP Registry</h1>
             <div id="registry-summary" class="summary">Agent Client Protocol catalog</div>
           </div>
-          <button id="registry-refresh" class="kagan-button" type="button">Refresh</button>
+          <button
+            id="registry-refresh"
+            class="kagan-button"
+            type="button"
+            title="Refresh agent list"
+          >
+            Refresh
+          </button>
         </header>
         <div id="registry-toolbar" class="toolbar">
-          <input
-            id="registry-search"
-            class="kagan-field"
-            type="search"
-            placeholder="Search agents"
-            aria-label="Search agents"
-            autocomplete="off"
-            spellcheck="false"
-          />
+          <div class="search-wrap">
+            <input
+              id="registry-search"
+              class="kagan-field"
+              type="search"
+              placeholder="Search agents"
+              aria-label="Search agents"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <kbd id="registry-search-hint" class="shortcut" aria-hidden="true">/</kbd>
+          </div>
         </div>
         <div id="registry-filters" class="filters" role="group" aria-label="Filter agents"></div>
+        <div id="registry-live" class="sr-only" role="status" aria-live="polite"></div>
         <div id="registry-notices" class="notices"></div>
-        <div id="registry-list" class="list"></div>
+        <div id="registry-list" class="list" role="list" aria-label="Agents"></div>
       </div>
     </main>
     <script type="module" src="app.js"></script>

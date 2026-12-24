@@ -38,9 +38,10 @@ No shell execution power: the plugin never runs anything. It only saves command 
 | Step | Action |
 | --- | --- |
 | Browse agents | Run `ACP Registry: Browse agents` or open the **ACP Registry** page. |
-| Refresh the list | Run `ACP Registry: Refresh agent list` (the list also refreshes itself after 24 hours). |
-| Filter | Pick a runner chip (`npx`, `uvx`, `binary`) or type in the search field. |
-| Add an agent | Click **Add**. Its icon is cached beside the catalog; without one the letter mark shows. |
+| Refresh the list | Run `ACP Registry: Refresh agent list` or click **Refresh** (the list also revalidates itself after 24 hours). |
+| Filter | Pick a runner chip (`npx`, `uvx`, `binary`) or type in the search field (`/` focuses it; Escape clears). |
+| Check before adding | Each row shows the description, version, runner, authors, license, the command that runs now under **Runs**, what an add or update would save under **Add runs** / **Update to**, and links to the repository and website. |
+| Add an agent | Click **Add**. Its icon is cached for kagan's program list. A failure appears as a toast naming the agent. |
 | Update / remove | **Update** re-saves a changed command line; **Remove** asks you before deleting. |
 
 ## For agents
@@ -51,11 +52,11 @@ kg acp-registry add <agent-id>
 kg acp-registry remove <agent-id>
 ```
 
-`list` prints tab-aligned `id`, `name`, `version`, `runner`, and `status` (`built-in`, `added`, or `available`).
+`list` prints tab-aligned `id`, `name`, `version`, `runner`, and `status` (`built-in`, `added`, `update-available`, `available`, or `unknown` when your saved programs cannot be listed). If a refresh fails while cached rows exist, the rows still print and the warning goes to stderr.
 
 ## How it works
 
-- The catalog is `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`, cached at `${dataDir}/registry-cache.json` with a 24-hour stale-while-revalidate TTL.
+- The catalog is `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`, cached at `${dataDir}/registry-cache.json` with a 24-hour stale-while-revalidate TTL and `If-None-Match` revalidation. Offline, the cached list stays visible with a note and a next step. The cache is capped at 8 MiB and every cached entry is revalidated on read, so a corrupt file cannot break the page; a cache missing the trust fields or holding a corrupt entry is refetched fully instead of trusted as fresh. Add and Update save only the command line the page showed, or ask you to refresh if the catalog changed.
 - Distributions resolve in priority order: `npx` (`npx -y <package> …`) before `uvx` (`uvx <package> …`) before `binary` (already-on-PATH check, otherwise a repository link). Arguments are quoted so kagan reads each back as one token.
 - Icons are fetched only when you add an agent, must come from the registry CDN over HTTPS, and must be small (≤ 64 KiB), inert SVGs — no scripts, no external fetches, no event attributes. They are cached at `${dataDir}/icons/<id>.svg` and re-validated by kagan on save. A bad icon falls back to saving without one.
 - A saved agent whose runner (`npx` or `uvx`) is not installed shows a hint to install Node.js or `uv` first.
