@@ -3,6 +3,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.4.1 — 2026-12-24
+
+### Added
+- A **Kanban board** button in the thread's page header opens the board. kagan draws a limited number
+  of plugin buttons there and lists the rest in the **…** menu.
+
 ## 0.4.0 — 2026-12-24
 
 ### Added

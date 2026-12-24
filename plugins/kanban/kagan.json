@@ -1,7 +1,7 @@
 {
   "id": "dev.kagan.kanban",
   "name": "Kanban",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "kagan": ">=0.27.0",
   "entry": "main.js",
   "icon": "icons/board.svg",
@@ -29,6 +29,7 @@
     "agentMoveToDone": { "type": "boolean", "title": "Agents can move to Done, delete a ticket, or archive another thread (archives every live thread)", "default": false }
   },
   "commands": [
+    { "id": "board", "title": "Kanban board", "description": "Open the board of this thread's project", "when": "thread", "header": true, "icon": "icons/board.svg" },
     { "id": "open-board", "title": "Kanban: open board", "key": "secondary-shift-u", "when": "always", "icon": "icons/board.svg" },
     { "id": "open-ticket", "title": "Kanban: open this thread's ticket", "key": "cmd-i", "when": "thread", "menu": true, "icon": "icons/ticket.svg" }
   ],

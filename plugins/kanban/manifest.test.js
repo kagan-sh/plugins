@@ -4,11 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 test('manifest command keys are unique and open-board uses secondary-shift-u', async () => {
   const manifest = JSON.parse(await readFile(new URL('./kagan.json', import.meta.url), 'utf8'));
-  const keys = manifest.commands.map((command) => command.key);
-  for (const key of keys) {
-    assert.equal(typeof key, 'string');
-    assert.ok(key.length > 0);
-  }
+  const keys = manifest.commands.flatMap((command) => command.key ?? []);
   assert.equal(new Set(keys).size, keys.length);
   const board = manifest.commands.find((command) => command.id === 'open-board');
   assert.equal(board?.key, 'secondary-shift-u');
@@ -22,6 +18,10 @@ test('manifest panels and commands carry safe monochrome SVG icons', async () =>
     manifest.icon,
     ...manifest.commands.map((command) => command.icon),
     ...manifest.ui.panels.map((panel) => panel.icon),
+  ]);
+  const header = manifest.commands.filter((command) => command.header);
+  assert.deepEqual(header.map(({ id, when, icon }) => ({ id, when, icon })), [
+    { id: "board", when: "thread", icon: "icons/board.svg" },
   ]);
   const openTicket = manifest.commands.find((command) => command.id === "open-ticket");
   assert.equal(openTicket?.header, undefined);

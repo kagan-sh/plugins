@@ -54,6 +54,7 @@ the `openUrl` power (opens links in your browser).
 | Task | How |
 | --- | --- |
 | Move a ticket | Drag the card onto a column, or run `kg kanban move <stage> [ticket]`. |
+| Open the board | Click the board button in the thread's page header, or press Command-Shift-U (Ctrl-Shift-U on Windows and Linux). |
 | Open the ticket of the thread on screen | Press Command-I on macOS, or Control-I on Windows and Linux, or choose **Kanban: open this thread's ticket** in the thread actions menu. |
 | Add a ticket quickly | Press **C** on the board, or click **New ticket** in the toolbar. |
 | Hand off to a new thread | Open the ticket, select **Hand off**, then choose a persona. |
