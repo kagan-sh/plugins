@@ -7,6 +7,7 @@ import {
   moveWarning, needsYou, pendingMoveControls, planHandoff, planMove,
   resolveHandoffOptions, threadStartupInput,
   moveScope, pendingScopeProblem, backlogRank, linkProblem, canBlock, sidebarRows,
+  linkChoices, boardIndex, dropOnCard as dropCardIndexed,
 } from "./model.js";
 
 const story = "A change.\n\n## Acceptance criteria\n\n- [ ] It lands\n";
@@ -50,6 +51,41 @@ test("a drop on a card in another column moves, and a gated start says why", () 
   assert.equal(refused.action, "refuse");
   assert.match(refused.reason, /Can't start #4/);
   assert.equal(dropOnColumn("ticket:tkt_5", "in-progress", [ready]).action, "move");
+});
+
+test("linkChoices matches canNest and canBlock for every candidate", () => {
+  const tickets = [
+    ticket("tkt_1", 1, "backlog", { parentId: null }),
+    ticket("tkt_2", 2, "backlog", { parentId: "tkt_1" }),
+    ticket("tkt_3", 3, "backlog", { parentId: "tkt_2" }),
+    ticket("tkt_4", 4, "backlog", { blockedBy: [{ id: "tkt_1", stage: "in-progress" }] }),
+    ticket("tkt_5", 5, "backlog", { blockedBy: [{ id: "tkt_4", stage: "in-progress" }] }),
+    ticket("tkt_6", 6, "backlog", { proposed: true }),
+    ticket("tkt_7", 7, "backlog", { projectId: "prj_2" }),
+  ];
+  const byId = new Map(tickets.map(item => [item.id, item]));
+  for (const target of tickets) {
+    const choices = linkChoices(tickets, target, byId);
+    const expectedParents = target.parentId ? [] : tickets.filter(p => p.id !== target.id && canNest(tickets, target.id, p.id, byId)).map(p => p.id);
+    const expectedChildren = tickets.filter(p => !p.parentId && canNest(tickets, p.id, target.id, byId)).map(p => p.id);
+    const expectedBlockers = tickets.filter(p => canBlock(tickets, target.id, p.id, byId)).map(p => p.id);
+    assert.deepEqual(choices.parentChoices.map(p => p.id), expectedParents, `parents of ${target.id}`);
+    assert.deepEqual(choices.childChoices.map(p => p.id), expectedChildren, `children of ${target.id}`);
+    assert.deepEqual(choices.blockerChoices.map(p => p.id), expectedBlockers, `blockers of ${target.id}`);
+  }
+});
+
+test("a board index gives the same drag decisions as the linear search", () => {
+  const host = { ...epic, threads: [{ id: "thr_a", title: "Work", projectId: "prj_1" }] };
+  const loose = [{ id: "thr_b", title: "Loose", projectId: "prj_1" }];
+  const tickets = [epic, part, elsewhere, host];
+  const index = boardIndex(tickets, loose);
+  assert.deepEqual(dropCardIndexed("ticket:tkt_2", "top", epic, tickets, loose, index), dropOnCard("ticket:tkt_2", "top", epic, tickets, loose));
+  assert.deepEqual(dropCardIndexed("thread:thr_b", "middle", host, tickets, loose, index), dropOnCard("thread:thr_b", "middle", host, tickets, loose));
+  assert.equal(dropCardIndexed("ticket:tkt_2", "middle", epic, tickets, loose, index).action, "nest");
+  assert.equal(dropOnColumn("thread:thr_b", "review", tickets, index).action, "create");
+  assert.equal(dropOnColumn("ticket:tkt_2", "done", tickets, index).action, "move");
+  assert.equal(dropOnLoose("thread:thr_a", tickets, index).action, "detach");
 });
 
 test("a proposed card cannot be dragged onto the board", () => {
@@ -275,3 +311,12 @@ test("the sidebar lists a Backlog ticket only once a live thread works on it", (
   assert.deepEqual(ids.sort(), ["tkt_1", "tkt_3"]);
 });
 
+
+test("a move uses the pushed start fact instead of a missing description", () => {
+  const compactStory = { ...ready, description: undefined, startProblem: null };
+  const compactBlocked = { ...gated, description: undefined, startProblem: "no \"## Acceptance criteria\" list" };
+  assert.equal(planMove(compactStory, "in-progress").action, "move");
+  assert.equal(planMove(compactBlocked, "in-progress").action, "refuse");
+  const compactTickets = [compactStory, { ...part, description: undefined, startProblem: null }];
+  assert.equal(dropOnColumn("ticket:tkt_5", "in-progress", compactTickets).action, "move");
+});

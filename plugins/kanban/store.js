@@ -3,6 +3,7 @@ import { KINDS, BUG_TEMPLATE, isGated, startProblem, newStartProblem } from "./r
 import { migrate, query, run, transaction } from "kagan/database";
 import * as threads from "kagan/threads";
 import { stage, text, rankFor, rankOrder, failInterruptedHandoff, moveScope, pendingScopeProblem, linkProblem, backlogRank } from "./model.js";
+import { forgetFacts } from "./ticket-facts.js";
 
 function newId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
@@ -47,6 +48,9 @@ export const MIGRATIONS = [
   `CREATE TABLE stage_history (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL REFERENCES ticket(id) ON DELETE CASCADE, stage TEXT NOT NULL, resolution TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE INDEX stage_history_ticket ON stage_history (ticket_id, at)`,
   `INSERT INTO stage_history (ticket_id, stage, resolution, at) SELECT id, stage, resolution, COALESCE(stage_at, created_at) FROM ticket WHERE id NOT IN (SELECT ticket_id FROM stage_history)`,
+  `CREATE INDEX ticket_thread_ticket ON ticket_thread(ticket_id)`,
+  `CREATE INDEX handoff_source_thread ON handoff_source(thread_id)`,
+  `CREATE INDEX ticket_project_stage ON ticket(project_id, stage)`,
 ];
 
 // A released version edited these two statements in place, so a board that opened before the
@@ -256,7 +260,7 @@ export function acceptTicket(id) {
   return serial(async () => { await ticketRow(id); await run("UPDATE ticket SET proposed = 0 WHERE id = ?", [id]); touch(); });
 }
 export function dismissTicket(id) {
-  return serial(async () => { await ticketRow(id); await run("DELETE FROM ticket WHERE id = ? AND proposed = 1", [id]); touch(); });
+  return serial(async () => { await ticketRow(id); await run("DELETE FROM ticket WHERE id = ? AND proposed = 1", [id]); forgetFacts(String(id)); touch(); });
 }
 /** The ticket with the two relationships a proposed move must still match. */
 async function scopeTicket(id) {
@@ -304,23 +308,43 @@ export function moveTicket(id, wanted, resolution = "done") {
     const archive = [];
     if (wanted === "done") {
       // Read before writing anything: a failed read leaves the board as it was.
-      for (const link of links) {
-        const thread = await readThread(String(link.thread_id));
+      const read = await Promise.all(links.map((link) => readThread(String(link.thread_id))));
+      for (const thread of read) {
         if (thread && thread.archivedAt === null) archive.push(thread.id);
       }
     }
     if (t.stage === "done" && wanted !== "done") {
-      const restore = links.filter(l => l.archived_by_done);
-      for (const link of restore) {
-        const thread = await readThread(String(link.thread_id));
-        if (!thread) { await run("DELETE FROM ticket_thread WHERE thread_id = ?", [String(link.thread_id)]); continue; }
+      const restore = [];
+      for (const link of links.filter(l => l.archived_by_done)) {
+        const threadId = String(link.thread_id);
+        const thread = await readThread(threadId);
+        if (!thread) { await run("DELETE FROM ticket_thread WHERE thread_id = ?", [threadId]); continue; }
         // The mark can outlive a move that died before its archive, so a live thread is left alone.
-        if (thread.archivedAt === null) continue;
-        if (thread.environmentId) {
-          const env = await threads.environment(thread.environmentId);
-          if (env.status === "destroyed" || env.status === "error") await threads.restoreEnvironment(thread.id);
+        if (thread.archivedAt !== null) restore.push(thread);
+      }
+      const byId = new Map(restore.map(thread => [String(thread.id), thread]));
+      const ordered = [];
+      const placed = new Set();
+      const place = (thread) => {
+        const id = String(thread.id);
+        if (placed.has(id)) return;
+        const owner = thread.lifecycleOwnerThreadId ? byId.get(String(thread.lifecycleOwnerThreadId)) : null;
+        if (owner) place(owner);
+        placed.add(id);
+        ordered.push(thread);
+      };
+      for (const thread of restore) place(thread);
+      for (const thread of ordered) {
+        const threadId = String(thread.id);
+        try {
+          if (thread.environmentId) {
+            const env = await threads.environment(thread.environmentId);
+            if (env.status === "destroyed" || env.status === "error") await threads.restoreEnvironment(threadId);
+          }
+          await threads.unarchive(threadId);
+        } catch (error) {
+          throw new Error(`Couldn't restore thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
         }
-        await threads.unarchive(thread.id);
       }
       await run("UPDATE ticket_thread SET archived_by_done = 0 WHERE ticket_id = ?", [id]);
     }
@@ -339,20 +363,20 @@ export function moveTicket(id, wanted, resolution = "done") {
     statements.push({ sql: "UPDATE ticket SET stage_at = CASE WHEN stage = ? THEN stage_at ELSE ? END, stage = ?, resolution = ?, pending_stage = NULL, pending_scope = NULL, rank = CASE WHEN ? = 'backlog' AND rank IS NULL THEN (SELECT COALESCE(MAX(other.rank), 0) + 1 FROM ticket other WHERE other.project_id = ticket.project_id) ELSE rank END, updated_at = ? WHERE id = ?", params: [wanted, now, wanted, kept, wanted, now, id] });
     if (t.stage !== wanted || t.resolution !== kept) statements.push({ sql: "INSERT INTO stage_history (ticket_id, stage, resolution, at) VALUES (?, ?, ?, ?)", params: [id, wanted, kept, now] });
     await transaction(statements);
-    touch();
     const moved = await ticketRow(id);
     const notes = [];
     // Archiving happens after the move, so a failure leaves a Done ticket with its threads, not
     // live threads on a card that still says Review. A second move to Done archives them.
     const failed = [];
-    for (const threadId of archive) {
-      try {
-        await threads.archive(threadId);
-      } catch {
-        failed.push(threadId);
-        await run("UPDATE ticket_thread SET archived_by_done = 0 WHERE thread_id = ?", [threadId]);
-      }
+    const outcomes = await Promise.all(archive.map(async (threadId) => {
+      try { await threads.archive(threadId); return null; } catch { return threadId; }
+    }));
+    for (const threadId of outcomes) {
+      if (!threadId) continue;
+      failed.push(threadId);
+      await run("UPDATE ticket_thread SET archived_by_done = 0 WHERE thread_id = ?", [threadId]);
     }
+    touch();
     if (failed.length) notes.push(`Moved to Done, but these threads could not be archived: ${failed.join(", ")}. Move it to Done again to retry.`);
     if (wanted === "in-progress") {
       const names = (await query("SELECT t.number FROM ticket t JOIN ticket_block b ON b.blocker_id = t.id WHERE b.blocked_id = ? AND t.stage != 'done' ORDER BY t.number", [id])).map(row => `#${row.number}`);
@@ -424,14 +448,14 @@ export function rankTicket(id, place) {
       if (anchor.projectId !== t.projectId) throw new Error(`#${anchor.number} is in another project. Only tickets of one project are ranked against each other.`);
       if (anchor.stage !== "backlog") throw new Error(`#${anchor.number} is in ${anchor.stage}, not Backlog.`);
     }
-    const others = async () => (await query("SELECT id, rank, number FROM ticket WHERE project_id = ? AND stage = 'backlog' AND id != ?", [t.projectId, id]))
+    let list = (await query("SELECT id, rank, number FROM ticket WHERE project_id = ? AND stage = 'backlog' AND id != ?", [t.projectId, id]))
       .map(row => ({ id: String(row.id), rank: row.rank == null ? null : Number(row.rank), number: Number(row.number) }))
       .sort(rankOrder);
-    let rank = rankFor(await others(), place);
+    let rank = rankFor(list, place);
     if (rank === null) {
-      const list = await others();
-      await transaction(list.map((item, index) => ({ sql: "UPDATE ticket SET rank = ? WHERE id = ?", params: [index + 1, item.id] })));
-      rank = rankFor(await others(), place);
+      list = list.map((item, index) => ({ ...item, rank: index + 1 }));
+      await transaction(list.map(item => ({ sql: "UPDATE ticket SET rank = ? WHERE id = ?", params: [item.rank, item.id] })));
+      rank = rankFor(list, place);
     }
     await run("UPDATE ticket SET rank = ? WHERE id = ?", [rank, id]);
     touch();
@@ -444,7 +468,7 @@ export async function backlogPlace(id) {
   await ready();
   const t = await ticketRow(id);
   if (t.stage !== "backlog") return null;
-  const rows = (await query("SELECT id, project_id, stage, proposed, rank, number FROM ticket WHERE project_id = ?", [t.projectId]))
+  const rows = (await query("SELECT id, project_id, stage, proposed, rank, number FROM ticket WHERE project_id = ? AND stage = 'backlog'", [t.projectId]))
     .map(row => ({ id: String(row.id), projectId: String(row.project_id), stage: String(row.stage), proposed: Boolean(row.proposed), rank: row.rank == null ? null : Number(row.rank), number: Number(row.number) }));
   return backlogRank(rows, id);
 }
@@ -500,12 +524,13 @@ export function deleteComment(id) {
 export function deleteTicket(id) {
   return serial(async () => {
     await ticketRow(id);
-    for (const link of await query("SELECT thread_id FROM ticket_thread WHERE ticket_id = ?", [id])) {
-      const t = await readThread(String(link.thread_id));
-      if (t && t.archivedAt === null) await threads.archive(t.id);
-    }
+    const links = await query("SELECT thread_id FROM ticket_thread WHERE ticket_id = ?", [id]);
+    const read = await Promise.all(links.map((link) => readThread(String(link.thread_id))));
+    const live = read.filter((t) => t && t.archivedAt === null).map((t) => t.id);
+    await Promise.all(live.map((threadId) => threads.archive(threadId)));
     await run("DELETE FROM ticket_block WHERE blocked_id = ? OR blocker_id = ?", [id, id]);
     await run("DELETE FROM ticket WHERE id = ?", [id]);
+    forgetFacts(String(id));
     touch();
   });
 }

@@ -17,6 +17,14 @@ const ui = {
   menu: null,
   pendingMenuFocus: null,
   pendingFocusId: null,
+  rowCache: new Map(),
+  renderedNodes: [],
+  visibleRows: [],
+  busySet: new Set(),
+  scrollNode: null,
+  listNode: null,
+  errorNode: null,
+  errorText: null,
 };
 
 /** @type {any} */
@@ -51,35 +59,86 @@ function visibleRows() {
     : all;
 }
 
-function render() {
-  if (!snapshot) {
-    root.replaceChildren(el("div", "kagan-empty", bootError ? `Couldn't open the ticket list: ${bootError}` : "Loading…"));
-    return;
-  }
-  const savedFocus = captureFocus(root);
-  const scrollNode = root.querySelector(".list-scroll");
-  const scrollTop = scrollNode instanceof HTMLElement ? scrollNode.scrollTop : 0;
-  root.className = "list-root";
+function ensureSkeleton() {
+  if (ui.listNode) return;
   root.replaceChildren();
-  if (snapshot.error) {
-    const error = tiny(snapshot.error, "destructive");
-    error.classList.add("list-error");
-    root.append(error);
-  }
+  const error = el("div", "list-error");
+  const message = tiny("", "destructive");
+  error.append(message, textButton({
+    id: "retry-list",
+    label: "Retry",
+    className: "small",
+    onClick: () => void sendAction("retry", {}),
+  }), textButton({
+    id: "dismiss-list-error",
+    label: "Dismiss",
+    className: "small",
+    onClick: () => void sendAction("dismissError", {}),
+  }));
+  error.hidden = true;
   const scroll = el("div", "list-scroll");
   const listNode = el("div", "sidebar-list");
   listNode.id = "kanban-sidebar";
   listNode.setAttribute("role", "list");
   listNode.setAttribute("aria-label", "Ticket list");
-  const rows = visibleRows();
-  for (const row of rows) {
-    if (row.project) listNode.append(projectRow(row));
-    else if (row.kind === "other") listNode.append(otherRow(row));
-    else listNode.append(itemRow(row));
-  }
   scroll.append(listNode);
-  root.append(scroll);
-  scroll.scrollTop = scrollTop;
+  root.append(error, scroll);
+  ui.errorNode = error;
+  ui.errorText = message;
+  ui.scrollNode = scroll;
+  ui.listNode = listNode;
+}
+
+function rowSignature(row) {
+  const ticket = row.kind === "ticket" ? row.ticket : null;
+  const current = row.id === ui.selected
+    || (row.thread != null && isShown(row.thread.id))
+    || (ticket != null && !ui.expanded.has(row.id) && (row.threads ?? []).some((thread) => isShown(thread.id)));
+  const thread = row.thread;
+  const own = row.kind === "ticket" ? (row.threads ?? []) : thread ? [thread] : [];
+  const menuOpen = ui.menu === `row:${row.id}`;
+  return JSON.stringify([
+    row.kind, row.id, row.depth, current, menuOpen, ui.expanded.has(row.id), ui.collapsed.has(row.id), ui.onlyNeeds, row.project?.name, row.needs,
+    ticket ? [ticket.id, ticket.number, ticket.title, ticket.stage, ticket.proposed] : null,
+    thread ? [thread.id, thread.title, thread.status, thread.agent, thread.indicator, thread.indicatorLabel, thread.lastReadAt, thread.latestAttentionAt, ui.busySet.has(thread.id)] : null,
+    own.map((item) => `${item.id}:${item.pinned ? 1 : 0}`).join(","),
+  ]);
+}
+
+function cachedRow(row) {
+  const signature = rowSignature(row);
+  const cached = ui.rowCache.get(row.id);
+  if (cached && cached.signature === signature) return cached.node;
+  const node = row.project ? projectRow(row) : row.kind === "other" ? otherRow(row) : itemRow(row);
+  ui.rowCache.set(row.id, { signature, node });
+  return node;
+}
+
+function render() {
+  if (!snapshot) {
+    root.replaceChildren(el("div", "kagan-empty", bootError ? `Couldn't open the ticket list: ${bootError}` : "Loading…"));
+    return;
+  }
+  ensureSkeleton();
+  const savedFocus = captureFocus(root);
+  root.className = "list-root";
+  if (snapshot.error) {
+    ui.errorText.textContent = snapshot.error;
+    ui.errorNode.hidden = false;
+  } else {
+    ui.errorNode.hidden = true;
+    ui.errorText.textContent = "";
+  }
+  const rows = visibleRows();
+  ui.visibleRows = rows;
+  const ids = new Set(rows.map((row) => row.id));
+  for (const id of ui.rowCache.keys()) if (!ids.has(id)) ui.rowCache.delete(id);
+  const nodes = rows.map(cachedRow);
+  const same = nodes.length === ui.renderedNodes.length && nodes.every((node, index) => node === ui.renderedNodes[index]);
+  if (!same) {
+    ui.listNode.replaceChildren(...nodes);
+    ui.renderedNodes = nodes;
+  }
   restoreFocus(savedFocus);
   applyPendingFocus(ui);
 }
@@ -88,6 +147,7 @@ function applyState(next) {
   if (!next) return;
   if (snapshot && next.rev < snapshot.rev) return;
   snapshot = next;
+  ui.busySet = new Set(Array.isArray(next.busyIds) ? next.busyIds : []);
   if (!ui.hasState) {
     ui.hasState = true;
     ui.collapsed = new Set(Array.isArray(next.prefs?.collapsed) ? next.prefs.collapsed : []);
@@ -120,6 +180,7 @@ function toggleCollapsed(id) {
 
 function toggleOnlyNeeds() {
   ui.onlyNeeds = !ui.onlyNeeds;
+  ui.renderedNodes = [];
   render();
   void sendAction("setOnlyNeeds", { onlyNeeds: ui.onlyNeeds });
 }
@@ -229,7 +290,7 @@ function statusMark(thread) {
     if (!mark) return null;
     box.append(el("span", mark, mark === "failed-bang" ? "!" : undefined));
     label = thread.indicatorLabel || thread.indicator;
-  } else if (thread.status === "starting" || snapshot.busyIds.includes(thread.id)) {
+  } else if (thread.status === "starting" || ui.busySet.has(thread.id)) {
     box.append(el("span", "spinner"));
     label = statusWord(thread.status === "starting" ? "starting" : "active");
   } else if (thread.status === "error") {
@@ -253,7 +314,11 @@ function itemRow(row) {
   const item = el("div", "sidebar-row-item");
   item.id = `row:${row.id}`;
   item.setAttribute("role", "listitem");
+  if (row.thread) item.dataset.threadId = row.thread.id;
+  if (row.ticket) item.dataset.ticketId = row.ticket.id;
   const node = el("div", `sidebar-row${current ? " current" : ""}`);
+  node.dataset.current = current ? "true" : "false";
+  if (row.thread) node.dataset.threadId = row.thread.id;
   node.style.paddingLeft = `${Math.min(1 + (row.depth ?? 0), 3) * 12}px`;
   const title = ticket ? `#${ticket.number} ${ticket.title}` : row.thread.title;
   const open = el("button", "kagan-button text-action row-open");
@@ -293,10 +358,14 @@ function itemRow(row) {
   trigger.id = `row-menu:${row.id}`;
   node.append(trigger);
   item.append(node);
-  const items = [];
-  rowActions(row).forEach((action, index) => {
-    if (index > 0) items.push({ separator: true });
-    items.push({
+  const menu = menuControl({
+    key: `row:${row.id}`,
+    id: trigger.id,
+    label: "···",
+    title: "Row actions",
+    ariaLabel: `Row actions for ${title}`,
+    trigger,
+    items: () => rowActions(row).flatMap((action, index) => (index > 0 ? [{ separator: true }, {
       id: `row-action:${action.id}:${row.id}`,
       label: action.label,
       onSelect: () => {
@@ -308,16 +377,19 @@ function itemRow(row) {
           ticketId: action.ticketId,
         });
       },
-    });
-  });
-  const menu = menuControl({
-    key: `row:${row.id}`,
-    id: trigger.id,
-    label: "···",
-    title: "Row actions",
-    ariaLabel: `Row actions for ${title}`,
-    trigger,
-    items,
+    }] : [{
+      id: `row-action:${action.id}:${row.id}`,
+      label: action.label,
+      onSelect: () => {
+        void sendAction("rowAction", {
+          action: action.id,
+          threadIds: action.threadIds,
+          pinned: action.pinned,
+          projectId: action.projectId,
+          ticketId: action.ticketId,
+        });
+      },
+    }])),
     ui,
     render,
     menuClassName: "inline-row-menu",
@@ -335,7 +407,7 @@ function onKey(event) {
   const target = event.target;
   if (target instanceof Element && target.closest("input, textarea, select, [contenteditable=true]")) return;
   if (target instanceof Element && target.closest("button, a") && (event.key === "Enter" || event.key === " " || event.key === "Spacebar")) return;
-  const all = visibleRows();
+  const all = ui.visibleRows;
   const rows = all.filter((row) => row.kind !== "other");
   if (!rows.length) return;
   const found = rows.findIndex((row) => row.id === ui.selected);

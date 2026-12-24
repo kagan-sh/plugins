@@ -92,16 +92,17 @@ textarea {
   border-color: var(--failed);
 }
 
-.kagan-button:focus-visible {
+.kagan-button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+.ticket-title:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
 .text-action {
   text-align: left;
-}
-
-.text-action {
   height: auto;
   padding: 2px var(--space-xs);
   background: transparent;
@@ -141,6 +142,12 @@ textarea {
   right: 0;
   max-height: 20rem;
   overflow-y: auto;
+}
+
+.menu-filter {
+  width: calc(100% - var(--space-sm));
+  margin: var(--space-xs) var(--space-xs) 0;
+  min-height: var(--control);
 }
 
 .kagan-menu-item:focus-visible,
@@ -326,7 +333,7 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(0, 0, 0, 0.35);
+  background: color-mix(in srgb, var(--sky) 72%, var(--ink) 12%);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -335,6 +342,8 @@ textarea {
 
 .dialog {
   width: min(26rem, 100%);
+  max-height: calc(100vh - 8vh - var(--space-lg));
+  overflow-y: auto;
   padding: var(--space-lg);
   display: flex;
   flex-direction: column;
@@ -342,7 +351,7 @@ textarea {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--ink) 18%, transparent);
 }
 
 .dialog-title {

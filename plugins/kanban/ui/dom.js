@@ -78,14 +78,14 @@ export function stageGlyph(stage) {
 function enabledMenuItems(menu) {
   return [...menu.querySelectorAll(".kagan-menu-item")]
     .map((item) => /** @type {HTMLButtonElement} */ (item))
-    .filter((item) => !item.disabled && item.getAttribute("aria-disabled") !== "true");
+    .filter((item) => !item.hidden && !item.disabled && item.getAttribute("aria-disabled") !== "true");
 }
 
 /**
  * Build a `.kagan-menu` with item handling and arrow/Home/End/Escape keys.
  * @param {object} options
  * @param {string} options.key
- * @param {any[]} options.items
+ * @param {any[] | (() => any[])} options.items
  * @param {any} options.ui
  * @param {() => void} options.render
  * @param {string} [options.triggerId]
@@ -95,7 +95,9 @@ export function inlineMenu({ key, items, ui, render, triggerId, className = "" }
   const menu = el("div", `kagan-menu ${className}`.trim());
   menu.setAttribute("role", "menu");
   menu.dataset.menuKey = key;
-  for (const item of items) {
+  const entries = typeof items === "function" ? items() : items;
+  const labels = [];
+  for (const item of entries) {
     if (item.separator) {
       menu.append(el("div", "menu-separator"));
       continue;
@@ -103,7 +105,8 @@ export function inlineMenu({ key, items, ui, render, triggerId, className = "" }
     const entry = el("button", "kagan-menu-item");
     entry.type = "button";
     entry.setAttribute("role", "menuitem");
-    if (item.id) entry.id = item.id;
+    // A refresh rebuilds the menu; the id lets the focus come back to the same item.
+    entry.id = item.id ?? `${key}:item:${item.label}`;
     entry.textContent = item.label;
     if (item.disabled) {
       entry.disabled = true;
@@ -113,13 +116,51 @@ export function inlineMenu({ key, items, ui, render, triggerId, className = "" }
       event.stopPropagation();
       if (entry.disabled) return;
       ui.menu = null;
+      if (triggerId) document.getElementById(triggerId)?.focus();
       item.onSelect();
+      if (!ui.pendingFocusId && !ui.pendingMenuFocus && !ui.dialog) {
+        const target = item.focus ?? (triggerId?.startsWith("card-menu:") ? `ticket:${triggerId.slice("card-menu:".length)}` : triggerId);
+        if (target) ui.pendingFocusId = target;
+      }
       render();
     });
+    labels.push([entry, String(item.label ?? "").toLowerCase()]);
     menu.append(entry);
+  }
+  if (labels.length > 15) {
+    const filter = el("input", "kagan-field menu-filter");
+    filter.type = "search";
+    filter.id = `${key}:filter`;
+    filter.value = ui.menuFilter ?? "";
+    filter.setAttribute("aria-label", "Filter menu");
+    filter.placeholder = "Filter…";
+    const narrow = () => {
+      const needle = filter.value.trim().toLowerCase();
+      for (const [entry, label] of labels) entry.hidden = Boolean(needle) && !label.includes(needle);
+    };
+    narrow();
+    filter.addEventListener("input", () => {
+      ui.menuFilter = filter.value;
+      narrow();
+    });
+    filter.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown") {
+        const first = enabledMenuItems(menu)[0];
+        if (first) { event.preventDefault(); event.stopPropagation(); first.focus(); }
+      }
+    });
+    menu.prepend(filter);
   }
   menu.addEventListener("click", (event) => event.stopPropagation());
   menu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      ui.menu = null;
+      if (triggerId) ui.pendingFocusId = triggerId;
+      render();
+      return;
+    }
     const entries = enabledMenuItems(menu);
     if (!entries.length) return;
     const at = entries.findIndex((item) => item === document.activeElement);
@@ -133,12 +174,6 @@ export function inlineMenu({ key, items, ui, render, triggerId, className = "" }
       event.preventDefault();
       event.stopPropagation();
       entries[event.key === "Home" ? 0 : entries.length - 1].focus();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      ui.menu = null;
-      if (triggerId) ui.pendingFocusId = triggerId;
-      render();
     }
   });
   return menu;
@@ -159,20 +194,24 @@ export function menuControl(options) {
   trigger.setAttribute("aria-expanded", String(open));
   if (title) trigger.title = title;
   if (ariaLabel) trigger.setAttribute("aria-label", ariaLabel);
+  const openMenu = () => {
+    ui.menu = key;
+    ui.menuFilter = "";
+    ui.pendingMenuFocus = key;
+    render();
+  };
   trigger.addEventListener("click", (event) => {
     event.stopPropagation();
-    ui.menu = open ? null : key;
-    if (!open) ui.pendingMenuFocus = key;
-    else ui.pendingFocusId = id;
+    if (!open) return openMenu();
+    ui.menu = null;
+    ui.pendingFocusId = id;
     render();
   });
   trigger.addEventListener("keydown", (event) => {
     if (!open && event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
-      ui.menu = key;
-      ui.pendingMenuFocus = key;
-      render();
+      openMenu();
     } else if (open && event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -194,14 +233,19 @@ export function applyPendingFocus(ui) {
       .find((node) => node.dataset.menuKey === ui.pendingMenuFocus);
     ui.pendingMenuFocus = null;
     if (menu) {
+      const filter = menu.querySelector(".menu-filter");
+      if (filter instanceof HTMLElement) { filter.focus(); return; }
       const first = enabledMenuItems(/** @type {Element} */ (menu))[0];
       if (first) { first.focus(); return; }
     }
   }
   if (ui.pendingFocusId) {
-    const target = document.getElementById(ui.pendingFocusId);
+    const id = ui.pendingFocusId;
     ui.pendingFocusId = null;
+    const target = document.getElementById(id);
     if (target && typeof target.focus === "function") target.focus();
+    else if (id.startsWith("ticket:") || id.startsWith("card-menu:") || id.startsWith("loose-menu:")) document.getElementById("new-ticket")?.focus();
+    else if (id.startsWith("row-menu:")) document.querySelector(".row-open")?.focus();
   }
 }
 
@@ -209,7 +253,9 @@ export function applyPendingFocus(ui) {
 export function captureFocus(root) {
   const active = document.activeElement;
   if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
-  const saved = { id: active.id || "", selectionStart: null, selectionEnd: null };
+  const menu = active.closest("[data-menu-key]");
+  const card = active.closest("[data-ticket-id]");
+  const saved = { id: active.id || "", inForm: Boolean(active.closest(".form-card")), ticketId: card instanceof HTMLElement ? card.dataset.ticketId : null, menuKey: menu instanceof HTMLElement ? menu.dataset.menuKey : null, selectionStart: null, selectionEnd: null };
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
     saved.selectionStart = active.selectionStart;
     saved.selectionEnd = active.selectionEnd;
@@ -219,9 +265,14 @@ export function captureFocus(root) {
 
 /** @param {any} saved */
 export function restoreFocus(saved) {
-  if (!saved || !saved.id) return;
-  const target = document.getElementById(saved.id);
-  if (!target) return;
+  if (!saved) return;
+  const target = saved.id ? document.getElementById(saved.id) : null;
+  if (!target) {
+    // The item is gone but its menu is open: without focus in it, Escape would not close it.
+    const menu = [...document.querySelectorAll("[data-menu-key]")].find((node) => node instanceof HTMLElement && node.dataset.menuKey === saved.menuKey);
+    if (menu) enabledMenuItems(menu)[0]?.focus({ preventScroll: true });
+    return;
+  }
   if (typeof target.focus === "function") target.focus({ preventScroll: true });
   if (saved.selectionStart != null && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
     try { target.setSelectionRange(saved.selectionStart, saved.selectionEnd); } catch { /* some input types have no selection */ }

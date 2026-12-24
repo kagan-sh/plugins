@@ -53,3 +53,170 @@ test("a ticket with no kind or task is never held in Backlog", async () => {
   assert.equal((await boardData.detail(none.id)).startProblem, null);
   assert.equal((await boardData.detail(none.id)).titleWarning, null);
 });
+
+test("the board and one ticket's detail do not read each linked thread one by one", async () => {
+  const projectId = await project();
+  for (let i = 1; i <= 4; i++) {
+    threads.addThread(`thr_fast_${i}`, { projectId });
+    await store.createTicket({ projectId, title: `Fast ${i}`, kind: "task", threadId: `thr_fast_${i}` });
+  }
+  threads.state.calls.get = 0;
+  threads.state.calls.list = 0;
+  const board = await boardData.board([projectId]);
+  assert.equal(board.tickets.length, 4);
+  assert.equal(threads.state.calls.get, 0);
+  assert.equal(threads.state.calls.list, 1);
+  threads.state.calls.get = 0;
+  threads.state.calls.list = 0;
+  const detail = await boardData.detail(board.tickets[0].id);
+  assert.equal(detail.threads.length, 1);
+  assert.equal(threads.state.calls.get, 0);
+  assert.equal(threads.state.calls.list, 1);
+});
+
+test("a compact board omits descriptions and carries the card's criteria and preview", async () => {
+  const projectId = await project();
+  const story = await store.createTicket({ projectId, title: "Story", kind: "story", description: "Intro\n\n## Acceptance criteria\n\n- [x] One\n- [ ] Two\n" });
+  const proposed = await store.createTicket({ projectId, title: "Proposal", kind: "task", description: "A short preview", proposed: true });
+  const board = await boardData.board([projectId], { compact: true });
+  const byId = new Map(board.tickets.map(ticket => [ticket.id, ticket]));
+  assert.equal(byId.get(story.id).description, undefined);
+  assert.deepEqual(byId.get(story.id).acceptanceCriteria, { done: 1, total: 2 });
+  assert.equal(byId.get(proposed.id).preview, "A short preview");
+  const full = await boardData.board([projectId]);
+  assert.match(full.tickets.find(ticket => ticket.id === story.id).description, /Acceptance criteria/);
+});
+
+test("compact board pushes start facts and archived Done marks without loading archived threads", async () => {
+  const projectId = await project();
+  const story = await store.createTicket({ projectId, title: "Story", kind: "story", description: "## Acceptance criteria\n\n- [x] One\n- [ ] Two\n" });
+  const gated = await store.createTicket({ projectId, title: "Gated", kind: "story", description: "" });
+  const bug = await store.createTicket({ projectId, title: "Bug", kind: "bug", description: "## Steps to reproduce\nDo it\n\n## Expected\nWorks\n\n## Actual\nFails\n" });
+  const done = await store.createTicket({ projectId, title: "Done", kind: "task" });
+  threads.addThread("thr_done_archived", { projectId, title: "Archived work" });
+  await store.attach(done.id, "thr_done_archived");
+  await store.moveTicket(done.id, "done");
+  threads.state.calls.get = 0;
+  threads.state.calls.list = 0;
+  threads.state.listOptions.length = 0;
+  const board = await boardData.board([projectId], { compact: true });
+  const byId = new Map(board.tickets.map(ticket => [ticket.id, ticket]));
+  assert.equal(byId.get(story.id).description, undefined);
+  assert.equal(byId.get(story.id).startProblem, null);
+  assert.match(byId.get(gated.id).startProblem, /Acceptance criteria/);
+  assert.equal(byId.get(bug.id).startProblem, null);
+  assert.deepEqual(byId.get(done.id).archivedByDone.map(thread => thread.id), ["thr_done_archived"]);
+  assert.equal(threads.state.calls.get, 0, "a compact board does not read archived threads");
+  assert.ok(threads.state.listOptions.every(options => options.archived === false));
+  assert.equal(threads.state.calls.list, 1);
+
+  const detail = await boardData.detail(done.id);
+  assert.equal(detail.archivedByDone[0].title, "Archived work");
+  assert.ok(threads.state.listOptions.every(options => options.archived === false));
+});
+
+test("a linked thread moved to another project is read by id and shown", async () => {
+  const { planMove } = await import("./model.js");
+  const one = await project();
+  const two = await project();
+  const t = await store.createTicket({ projectId: one, title: "Moved", kind: "task" });
+  threads.addThread("thr_moved_project", { projectId: one, title: "Moved thread", status: "active" });
+  await store.attach(t.id, "thr_moved_project");
+  threads.state.threads.get("thr_moved_project").projectId = two;
+  const board = await boardData.board([one], { compact: true });
+  const found = board.tickets.find((ticket) => ticket.id === t.id);
+  assert.deepEqual(found.threads.map((thread) => thread.id), ["thr_moved_project"]);
+  assert.equal(found.threadsUnknown, false);
+  assert.equal(board.loose.some((thread) => thread.id === "thr_moved_project"), false);
+  assert.equal(planMove(found, "done").action, "confirm-done");
+  const detail = await boardData.detail(t.id);
+  assert.deepEqual(detail.threads.map((thread) => thread.id), ["thr_moved_project"]);
+});
+
+test("a failed thread lookup is unknown, not gone, and Done asks", async () => {
+  const { planMove } = await import("./model.js");
+  const one = await project();
+  const two = await project();
+  const t = await store.createTicket({ projectId: one, title: "Unknown", kind: "task" });
+  threads.addThread("thr_unknown_project", { projectId: one, title: "Unknown thread", status: "active" });
+  await store.attach(t.id, "thr_unknown_project");
+  threads.state.threads.get("thr_unknown_project").projectId = two;
+  threads.state.readError = new Error("database locked");
+  try {
+    const board = await boardData.board([one], { compact: true });
+    const found = board.tickets.find((ticket) => ticket.id === t.id);
+    assert.deepEqual(found.threads, []);
+    assert.equal(found.threadsUnknown, true);
+    assert.equal(planMove(found, "done").action, "confirm-done");
+    const detail = await boardData.detail(t.id);
+    assert.equal(detail.threadsUnknown, true);
+  } finally {
+    threads.state.readError = null;
+  }
+});
+
+test("a thread kagan says is gone counts as gone", async () => {
+  const { planMove } = await import("./model.js");
+  const one = await project();
+  const t = await store.createTicket({ projectId: one, title: "Gone", kind: "task" });
+  threads.addThread("thr_gone", { projectId: one });
+  await store.attach(t.id, "thr_gone");
+  await threads.remove("thr_gone");
+  const board = await boardData.board([one], { compact: true });
+  const found = board.tickets.find((ticket) => ticket.id === t.id);
+  assert.deepEqual(found.threads, []);
+  assert.equal(found.threadsUnknown, false);
+  assert.equal(planMove(found, "done").action, "move");
+});
+
+test("description facts are parsed once, re-read only when the text or revision changed, and dropped when gone", async () => {
+  const { factCache } = await import("./ticket-facts.js");
+  const { run } = await import("kagan/database");
+  const projectId = await project();
+  const t = await store.createTicket({ projectId, title: "Facts", kind: "story", description: "## Acceptance criteria\n\n- [ ] One\n" });
+  await boardData.board([projectId], { compact: true });
+  const first = factCache.get(t.id);
+  assert.ok(first);
+  await boardData.board([projectId], { compact: true });
+  assert.equal(factCache.get(t.id), first, "an unchanged ticket keeps its parsed facts");
+  await run("UPDATE ticket SET description = ? WHERE id = ?", ["## Acceptance criteria\n\n- [x] One\n- [ ] Two\n", t.id]);
+  const changed = await boardData.board([projectId], { compact: true });
+  assert.notEqual(factCache.get(t.id), first, "a text change with the same revision parses again");
+  assert.deepEqual(changed.tickets.find((ticket) => ticket.id === t.id).acceptanceCriteria, { done: 1, total: 2 });
+  await run("DELETE FROM ticket WHERE id = ?", [t.id]);
+  await boardData.board([projectId], { compact: true });
+  assert.equal(factCache.has(t.id), false, "facts of a ticket that is gone are dropped");
+});
+
+test("a non-backlog bug does not parse its Backlog start facts", async () => {
+  const { factCache } = await import("./ticket-facts.js");
+  const projectId = await project();
+  const bug = await store.createTicket({ projectId, title: "Review bug", kind: "bug", stage: "review", description: "## Steps to reproduce\nDo it\n\n## Expected\nWorks\n\n## Actual\nFails\n" });
+  await boardData.board([projectId], { compact: true });
+  const entry = factCache.get(bug.id);
+  assert.equal(entry.bugParsed, false);
+  await store.moveTicket(bug.id, "backlog");
+  await boardData.board([projectId], { compact: true });
+  assert.equal(factCache.get(bug.id).bugParsed, true);
+});
+
+test("a board yields with a timer before a slice grows past its budget", async () => {
+  const projectId = await project();
+  await store.createTicket({ projectId, title: "First", kind: "task" });
+  await store.createTicket({ projectId, title: "Second", kind: "task" });
+  await store.createTicket({ projectId, title: "Third", kind: "task" });
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  let clock = 0;
+  let yields = 0;
+  Date.now = () => { clock += 20; return clock; };
+  globalThis.setTimeout = (fn) => { yields += 1; fn(); return 0; };
+  try {
+    const board = await boardData.board([projectId], { compact: true });
+    assert.equal(board.tickets.length, 3);
+    assert.equal(yields, 3, "a yield before each later ticket, and one before the links");
+  } finally {
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout;
+  }
+});

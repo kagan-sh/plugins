@@ -68,8 +68,8 @@ export function renderHandoffState(ctx, t, prefix) {
   return box;
 }
 
-/** @param {any} ctx @param {any} t */
-export function ticketMenuItems(ctx, t) {
+/** @param {any} ctx @param {any} t @param {boolean} [card] */
+export function ticketMenuItems(ctx, t, card = false) {
   const items = [];
   items.push({ label: "Open", onSelect: () => ctx.openTicket(t.id) });
   if (!t.proposed) {
@@ -87,6 +87,24 @@ export function ticketMenuItems(ctx, t) {
     }
     items.push({ label: "Set parent…", onSelect: () => ctx.openParentDialog(t) });
   }
+  if (card) {
+    const parent = t.parentId ? ctx.index()?.byId.get(t.parentId) : null;
+    if (parent) items.push({ label: `Open parent #${parent.number}`, onSelect: () => ctx.openTicket(parent.id) });
+    for (const blocker of openBlockers(t)) {
+      if (t.stage !== "done") items.push({ label: `Open blocker #${blocker.number}`, onSelect: () => ctx.openTicket(blocker.id) });
+    }
+    if (t.issue) items.push({ label: `Open issue ${t.issue.repo}#${t.issue.number}`, onSelect: () => ctx.openUrl(t.issue.url) });
+    if (t.threads.length) {
+      const open = ctx.ui.openThreads.has(t.id);
+      items.push({
+        label: open ? "Hide threads" : `Show ${t.threads.length} thread${t.threads.length === 1 ? "" : "s"}`,
+        onSelect: () => {
+          if (open) ctx.ui.openThreads.delete(t.id);
+          else ctx.ui.openThreads.add(t.id);
+        },
+      });
+    }
+  }
   if (t.stage === "backlog") {
     items.push({ label: "Top of Backlog", onSelect: () => ctx.sendAction("rank", { id: t.id, place: { top: true } }) });
     items.push({ label: "Bottom of Backlog", onSelect: () => ctx.sendAction("rank", { id: t.id, place: { bottom: true } }) });
@@ -101,14 +119,23 @@ export function ticketMenuItems(ctx, t) {
 function metaRow(ctx, t, isProposed) {
   const row = el("div", "card-meta");
   row.append(tiny(`#${t.number}`));
-  if (t.stage === "backlog" && needsYou(t) && !t.proposed) {
+  if (needsYou(t) && !t.proposed) {
     const need = el("span", "needs");
-    need.append(el("span", "primary-dot"), tiny("Needs you", "strong"));
+    need.append(el("span", "needs-dot"), tiny("Needs you", "strong"));
     row.append(need);
   }
   if (t.kind) row.append(chip(t.kind));
+  const blockers = openBlockers(t);
+  if (blockers.length && t.stage !== "done") {
+    const mark = chip(blockers.length === 1 ? `Blocked #${blockers[0].number}` : `Blocked ${blockers.length}`);
+    mark.title = `Blocked by ${blockers.map((blocker) => `#${blocker.number}`).join(", ")}`;
+    row.append(mark);
+  }
   if (t.stage === "done" && t.resolution === "wont-do") row.append(chip("won't do"));
-  const count = criteriaLine(t.description, t.kind);
+  const children = ctx.index()?.children.get(t.id) ?? [];
+  const subs = subTicketLine(children);
+  if (subs) row.append(tiny(subs));
+  const count = criteriaLine(t.description, t.kind, t.acceptanceCriteria);
   if (count) row.append(tiny(count));
   const age = t.stage === "in-progress" || t.stage === "review" ? daysInStage(t.stageAt) : null;
   if (age !== null) {
@@ -123,53 +150,21 @@ function metaRow(ctx, t, isProposed) {
 }
 
 /** @param {any} ctx @param {any} t */
-function cardDetails(ctx, t) {
-  const rows = [];
-  const parent = t.parentId ? ctx.snapshot.data.tickets.find((p) => p.id === t.parentId) : null;
-  if (parent) {
-    const open = textButton({
-      id: `parent:${t.id}`,
-      label: `↳ #${parent.number} ${parent.title}`,
-      ariaLabel: `Sub-ticket of #${parent.number} ${parent.title}`,
-      className: "truncate grow",
-      onClick: () => ctx.openTicket(parent.id),
-    });
-    rows.push(open);
-  }
-  const subs = subTicketLine(ctx.snapshot.data.tickets.filter((c) => c.parentId === t.id));
-  if (subs) rows.push(tiny(subs));
-  const blockers = openBlockers(t);
-  if (blockers.length && t.stage !== "done") {
-    const row = el("div", "card-detail-row");
-    row.append(tiny("Blocked"));
-    for (const blocker of blockers) {
-      row.append(textButton({ id: `blocked:${t.id}:${blocker.id}`, label: `#${blocker.number}`, onClick: () => ctx.openTicket(blocker.id) }));
-    }
-    rows.push(row);
-  }
-  if (t.issue) {
-    rows.push(textButton({
-      id: `open-issue:${t.id}`,
-      label: `${t.issue.repo}#${t.issue.number}`,
-      onClick: () => ctx.openUrl(t.issue.url),
-    }));
-  }
-  return rows;
-}
-
-/** @param {any} ctx @param {any} t */
 function cardThreads(ctx, t) {
-  if (!t.threads.length) {
-    return textButton({
-      id: `start-card:${t.id}`,
-      label: "+ Start a thread",
-      onClick: () => ctx.prepare("start", t.id),
-    });
-  }
+  if (!t.threads.length) return null;
+  const statusLine = threadStatusLine(t.threads);
+  const runLine = statusLine
+    ? statusLine.replace("Thread status · ", "").split(" · ").filter((part) => !/^\d+ needs? you$/.test(part)).join(" · ")
+    : "";
   const open = ctx.ui.openThreads.has(t.id);
+  if (!runLine && !open) return null;
   const toggle = textButton({
     id: `threads:${t.id}`,
-    label: `${open ? "▾" : "▸"} ${t.threads.length} thread${t.threads.length === 1 ? "" : "s"}`,
+    label: open
+      ? `▾ ${t.threads.length} thread${t.threads.length === 1 ? "" : "s"}`
+      : `▸ ${runLine}`,
+    title: open ? "Hide threads" : "Show threads",
+    className: "card-thread-toggle",
     onClick: () => {
       if (open) ctx.ui.openThreads.delete(t.id);
       else ctx.ui.openThreads.add(t.id);
@@ -205,11 +200,43 @@ function hoverMenu(ctx, t) {
     label: "···",
     title: "Ticket actions",
     ariaLabel: `Ticket actions for #${t.number} ${t.title}`,
-    items: ticketMenuItems(ctx, t),
+    items: () => ticketMenuItems(ctx, t, true),
     ui: ctx.ui,
     render: ctx.render,
     className: "icon-button always-visible",
   });
+}
+
+/** @param {any} ctx @param {any} t */
+export function cardSignature(ctx, t) {
+  const s = ctx.snapshot;
+  const index = ctx.index();
+  if (t.proposed) {
+    const projectName = s.projects.find((p) => p.id === t.projectId)?.name ?? "";
+    const over = ctx.ui.over && ctx.ui.over.id === t.id ? ctx.ui.over.side : "";
+    return [t.id, t.number, t.title, t.proposed, t.projectId, projectName, s.shown.includes(t.projectId) ? "shown" : "hidden", t.preview !== undefined ? t.preview : t.description, over, ctx.ui.drag?.kind === "ticket" && ctx.ui.drag.id === t.id ? "drag" : ""].join("|");
+  }
+  const parent = t.parentId ? index.byId.get(t.parentId) : null;
+  const children = index.children.get(t.id) ?? [];
+  const threads = t.threads.map((thread) => `${thread.id}:${thread.status}:${thread.title}:${thread.indicator ?? ""}:${thread.lastReadAt ?? ""}:${thread.latestAttentionAt ?? ""}`).join(",");
+  const blockers = openBlockers(t).map((blocker) => `${blocker.id}:${blocker.number}`).join(",");
+  const criteria = criteriaLine(t.description, t.kind, t.acceptanceCriteria) ?? "";
+  const handoff = t.handoff ? `${t.handoff.status}:${t.handoff.error ?? ""}:${t.handoff.done ?? ""}:${t.handoff.total ?? ""}:${t.handoff.consolidate ?? ""}` : "";
+  const age = t.stage === "in-progress" || t.stage === "review" ? daysInStage(t.stageAt) : null;
+  const rules = s.rules[t.projectId]?.ageWarnDays ?? AGE_WARN_DAYS;
+  const project = t.projectId !== s.projectId ? (s.projects.find((p) => p.id === t.projectId)?.name ?? "") : "";
+  const over = ctx.ui.over && ctx.ui.over.id === t.id ? ctx.ui.over.side ?? "" : "";
+  const expanded = ctx.ui.openThreads.has(t.id) ? "open" : "";
+  const menu = ctx.ui.menu === `ticket-menu:${t.id}` ? "menu" : "";
+  const drag = ctx.ui.drag?.kind === "ticket" && ctx.ui.drag.id === t.id ? "drag" : "";
+  const jump = ctx.ui.jumpId === t.id ? "jump" : "";
+  const parentText = parent ? `${parent.id}:${parent.number}:${parent.title}` : "";
+  const childrenText = children.map((child) => `${child.id}:${child.stage}:${child.resolution}`).join(",");
+  const issue = t.issue ? `${t.issue.repo}#${t.issue.number}:${t.issue.url}` : "";
+  const archived = (t.archivedByDone ?? []).map((thread) => String(thread.id)).join(",");
+  const start = t.startProblem ?? "";
+  const unknown = t.threadsUnknown ? "unknown" : "";
+  return [t.id, t.number, t.title, t.stage, t.kind, t.resolution, t.pendingStage, t.projectId, project, rules, parentText, childrenText, threads, blockers, criteria, handoff, age, issue, archived, start, unknown, over, expanded, menu, drag, jump].join("|");
 }
 
 /** @param {any} ctx @param {any} t */
@@ -248,16 +275,14 @@ export function renderCard(ctx, t) {
   header.append(hoverMenu(ctx, t));
   card.append(header);
   card.append(metaRow(ctx, t, false));
-  for (const row of cardDetails(ctx, t)) card.append(row);
   const job = renderHandoffState(ctx, t, `card:${t.id}`);
   if (job) card.append(job);
   if (t.pendingStage) {
     const pending = renderPendingMove(ctx, t, `card:${t.id}`);
     if (pending) card.append(pending);
   }
-  const statusLine = threadStatusLine(t.threads);
-  if (statusLine) card.append(tiny(statusLine.replace("Thread status · ", "")));
-  card.append(cardThreads(ctx, t));
+  const threads = cardThreads(ctx, t);
+  if (threads) card.append(threads);
   return card;
 }
 
@@ -284,15 +309,17 @@ export function renderProposedCard(ctx, t) {
   });
   const shown = new Set(ctx.snapshot.shown);
   const projectName = ctx.snapshot.projects.find((p) => p.id === t.projectId)?.name ?? "";
-  card.append(tiny(`Proposed by an agent${shown.has(t.projectId) ? ` in ${projectName}` : ""}`));
+  const proposed = el("div", "row");
+  proposed.append(el("span", "needs-dot"), tiny(`Proposed by an agent${shown.has(t.projectId) ? ` in ${projectName}` : ""}`));
+  card.append(proposed);
   card.append(el("div", "card-title", t.title));
-  const preview = cardPreview(t.description);
+  const preview = t.preview !== undefined ? t.preview : cardPreview(t.description);
   if (preview) card.append(tiny(preview, "multiline"));
   const actions = el("div", "card-actions");
   actions.append(button({
     id: `accept:${t.id}`,
     label: "Accept",
-    className: "primary small",
+    className: "small",
     onClick: () => ctx.sendAction("acceptTicket", { id: t.id }),
   }));
   actions.append(textButton({

@@ -17,7 +17,9 @@ The plugin asks for these powers at install:
 | `openUrl` | Opens links in your browser: links in ticket descriptions, comments and pull requests. |
 
 The plugin reads one folder you choose, the personas folder, and never writes to it.
-It reads thread output and events to make handoffs and the briefing. The plugin makes no network
-request of its own. `gh` makes the GitHub calls.
+It reads thread output and events to make handoffs and the briefing. It reads changed files and
+pull requests only when a ticket's Reviews tab opens. The plugin makes no network request of its
+own. `gh` makes the GitHub calls. The board reads the live thread list of shown projects and reads
+a linked thread by id when it is not in that list.
 
 Turn off **Show the pull request of a ticket's branch** to stop the `gh pr list` read.

@@ -18,8 +18,8 @@ export function startWeb() {
   void (async () => {
     for (;;) {
       const value = await host.onContextChanged();
-      await boardWeb.onContextChange(value).catch((error) => host.log("warn", `Board context refresh failed: ${error}`));
       listWeb.onContextChange();
+      await boardWeb.onContextChange(value).catch((error) => host.log("warn", `Board context refresh failed: ${error}`));
     }
   })().catch((error) => host.log("warn", `Context watcher stopped: ${error}`));
   let generation = store.currentGeneration();

@@ -1,7 +1,7 @@
 // @ts-check
 // The ticket page inside the board panel.
 import { KINDS, USER_STORY_WARNING, kindWord, looksLikeUserStory, startProblem } from "../rules.js";
-import { TITLES, canBlock, canNest, commentWhen, criteriaLine, descriptionPreview, threadStatusLine } from "../model.js";
+import { TITLES, commentWhen, criteriaLine, descriptionPreview, linkChoices, threadStatusLine } from "../model.js";
 import { HANDING_OFF, STATUS_WORD, commentAuthor, stamp, statusWord } from "../view-model.js";
 import { ago, threadTree } from "../ui-model.js";
 import { button, el, menuControl, statusMark, textButton, tiny, warning } from "./dom.js";
@@ -20,12 +20,7 @@ export function renderTicketView(ctx) {
   header.append(textButton({
     id: "back-board",
     label: "← All tickets",
-    onClick: () => {
-      ui.form = null;
-      ui.pendingMove = null;
-      ui.menu = null;
-      void ctx.sendAction("closeTicket", {});
-    },
+    onClick: () => ctx.closeTicket(),
   }));
   header.append(el("span", "spacer"));
   header.append(ctx.attentionButtons(false));
@@ -60,6 +55,7 @@ export function renderTicketView(ctx) {
     tab.addEventListener("click", () => {
       if (name === "overview") ui.form = null;
       ui.section = name;
+      if (name === "reviews") void ctx.sendAction("loadReviews", { ticketId: t.id });
       ctx.render();
     });
     tabs.append(tab);
@@ -101,7 +97,7 @@ function metaRow(ctx, t) {
   row.append(kind);
   const facts = [TITLES[t.stage]];
   if (t.stage === "done" && t.resolution === "wont-do") facts.push("won't do");
-  const ac = criteriaLine(t.description, t.kind);
+  const ac = criteriaLine(t.description, t.kind, t.acceptanceCriteria);
   if (ac) facts.push(ac);
   if (t.pendingStage) facts.push(`Move to ${TITLES[t.pendingStage]} awaiting approval`);
   row.append(tiny(facts.join(" · "), "grow"));
@@ -244,9 +240,10 @@ function linkedTicket(ctx, ticket, openId, unlinkId, unlinkTip, unlink) {
 /** @param {any} ctx @param {any} t */
 function renderRelationships(ctx, t) {
   const data = ctx.snapshot.data;
-  const parentChoices = t.parent ? [] : data.tickets.filter((p) => canNest(data.tickets, t.id, p.id));
-  const childChoices = data.tickets.filter((p) => !p.parentId && canNest(data.tickets, p.id, t.id));
-  const blockerChoices = data.tickets.filter((p) => canBlock(data.tickets, t.id, p.id));
+  const choices = linkChoices(data.tickets, t, ctx.index()?.byId);
+  const parentChoices = choices.parentChoices;
+  const childChoices = choices.childChoices;
+  const blockerChoices = choices.blockerChoices;
   const subs = t.subTickets ?? [];
   const blockedBy = t.blockedBy ?? [];
   const blocks = t.blocks ?? [];
@@ -265,7 +262,7 @@ function renderRelationships(ctx, t) {
       key: `parent-ticket:${t.id}`,
       id: "parent-ticket",
       label: "+ Set parent",
-      items: parentChoices.map((choice) => ({
+      items: () => parentChoices.map((choice) => ({
         label: `#${choice.number} ${choice.title}`,
         onSelect: () => ctx.sendAction("setParent", { id: t.id, parentId: choice.id }),
       })),
@@ -284,7 +281,7 @@ function renderRelationships(ctx, t) {
       key: `add-sub:${t.id}`,
       id: "add-sub",
       label: "+ Add sub-ticket",
-      items: childChoices.map((choice) => ({
+      items: () => childChoices.map((choice) => ({
         label: `#${choice.number} ${choice.title}`,
         onSelect: () => ctx.sendAction("setParent", { id: choice.id, parentId: t.id }),
       })),
@@ -303,7 +300,7 @@ function renderRelationships(ctx, t) {
       key: `add-blocker:${t.id}`,
       id: "add-blocker",
       label: "+ Add blocker",
-      items: blockerChoices.map((choice) => ({
+      items: () => blockerChoices.map((choice) => ({
         label: `#${choice.number} ${choice.title}`,
         onSelect: () => ctx.sendAction("blockTicket", { id: t.id, blockerId: choice.id }),
       })),
@@ -343,9 +340,11 @@ function renderThreads(ctx, t) {
   const archived = (t.archivedByDone ?? []).filter((thread) => !t.threads.some((live) => live.id === thread.id));
   if (archived.length) section.append(tiny(`${archived.length} archived by Done. Moving out of Done brings them back.`));
   if (!t.threads.length) section.append(tiny(t.stage === "done" ? "Done archived the threads on this ticket." : "Nothing is working on this yet."));
+  const projectsById = new Map(ctx.snapshot.projects.map((project) => [project.id, project]));
+  const linksById = new Map((t.links ?? []).map((item) => [item.threadId, item]));
   for (const [thread, depth] of threadTree(t.threads)) {
-    const project = ctx.snapshot.projects.find((p) => p.id === thread.projectId);
-    const joined = (t.links ?? []).find((item) => item.threadId === thread.id);
+    const project = projectsById.get(thread.projectId);
+    const joined = linksById.get(thread.id);
     const row = el("div", "row ticket-thread-row");
     row.style.paddingLeft = `calc(${depth} * 0.75rem)`;
     row.append(statusMark(thread.status, statusWord(thread.status)));
@@ -491,7 +490,8 @@ function renderReviews(ctx, t) {
   const ui = ctx.ui;
   const section = el("div", "ticket-section stack reviews");
   section.append(el("div", "section-heading", "Changes"));
-  if (!ctx.snapshot.changes.length) section.append(tiny("No changed repo is readable for this ticket's threads."));
+  if (ctx.snapshot.reviewsLoading && !ctx.snapshot.changes.length) section.append(tiny("Loading changes…"));
+  else if (!ctx.snapshot.changes.length) section.append(tiny("No changed repo is readable for this ticket's threads."));
   for (const change of ctx.snapshot.changes) {
     const row = el("div", "row");
     row.append(textButton({
@@ -508,6 +508,8 @@ function renderReviews(ctx, t) {
   section.append(el("div", "section-heading spaced", "Repos"));
   if (ui.form && ui.form.kind === "link") {
     section.append(renderForm(ctx));
+  } else if (ctx.snapshot.reviewsLoading && !ctx.snapshot.ticketRepos.length) {
+    section.append(tiny("Loading repos…"));
   } else {
     const row = el("div", "row");
     row.append(ctx.snapshot.ticketRepos.length ? el("span", "spacer") : tiny("No repo is linked.", "grow"));
@@ -536,6 +538,8 @@ function renderReviews(ctx, t) {
   section.append(el("div", "section-heading spaced", "Pull requests"));
   if (ctx.snapshot.pullsError) {
     section.append(tiny(`Couldn't read pull requests: ${ctx.snapshot.pullsError}`, "destructive"));
+  } else if (ctx.snapshot.reviewsLoading && !ctx.snapshot.pulls.length) {
+    section.append(tiny("Checking pull requests…"));
   } else if (!ctx.snapshot.pulls.length) {
     section.append(tiny("No pull request for this ticket's branch."));
   }

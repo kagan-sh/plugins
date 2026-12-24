@@ -2,10 +2,10 @@
 // Board page controller: renders the board and ticket detail, sends intents to the plugin, and
 // never polls. State arrives on requests and plugin pushes.
 import { AGE_WARN_DAYS } from "../rules.js";
-import { STAGES, TITLES, canNest, parseDrag, planMove, rankOrder, dropOnCard, dropOnColumn, dropOnLoose, ticketMatches } from "../model.js";
-import { looseThreads, ticketCount, ticketsIn, waitingTickets } from "../view-model.js";
+import { STAGES, TITLES, boardIndex, linkChoices, parseDrag, planMove, rankOrder, dropOnCard, dropOnColumn, dropOnLoose, ticketMatches } from "../model.js";
+import { boardView, ticketsIn, waitingTickets } from "../view-model.js";
 import { applyPendingFocus, button, captureFocus, el, menuControl, restoreFocus, statusMark, textButton, tiny } from "./dom.js";
-import { renderCard } from "./cards-view.js";
+import { cardSignature, renderCard } from "./cards-view.js";
 import { renderForm, requestIssues } from "./forms-view.js";
 import { renderTicketView } from "./ticket-view.js";
 
@@ -46,13 +46,28 @@ const ui = {
   issuesToken: 0,
   dialog: null,
   menu: null,
+  menuFilter: "",
   pendingMenuFocus: null,
   pendingFocusId: null,
+  formOpener: null,
+  composerQueue: [],
+  composerPending: false,
+  narrow: null,
   focusDialog: false,
   drag: null,
   over: null,
   pendingMoveRequest: null,
+  cardCache: new Map(),
+  indexCache: null,
+  indexData: null,
+  openingTicketId: null,
+  dialogReturnFocusId: null,
+  returnTicketId: null,
+  view: null,
+  waiting: [],
 };
+
+const nodes = { search: null, composer: null };
 
 /** @param {string} name @param {Record<string, any>} [payload] @returns {Promise<any>} */
 async function sendAction(name, payload = {}) {
@@ -66,12 +81,324 @@ async function sendAction(name, payload = {}) {
   }
 }
 
+function dataIndex() {
+  if (ui.indexData !== snapshot?.data) {
+    ui.indexData = snapshot?.data ?? null;
+    ui.indexCache = snapshot?.data ? boardIndex(snapshot.data.tickets, snapshot.data.loose) : null;
+  }
+  return ui.indexCache;
+}
+
+function pruneCardCache() {
+  if (!snapshot?.data) { ui.cardCache.clear(); return; }
+  const ids = new Set(snapshot.data.tickets.map((ticket) => ticket.id));
+  for (const id of ui.cardCache.keys()) if (!ids.has(id)) ui.cardCache.delete(id);
+}
+
+function cachedCard(ticket) {
+  const signature = cardSignature(ctx, ticket);
+  const cached = ui.cardCache.get(ticket.id);
+  if (cached && cached.signature === signature) return cached.node;
+  const node = renderCard(ctx, ticket);
+  ui.cardCache.set(ticket.id, { signature, node });
+  return node;
+}
+
+function ensureSearch() {
+  const search = el("input", "kagan-field board-search");
+  search.id = "board-search";
+  search.type = "search";
+  search.setAttribute("aria-label", "Search tickets and threads");
+  search.placeholder = "Search tickets and threads";
+  search.value = ui.search;
+  search.addEventListener("input", () => {
+    ui.search = search.value;
+    root.classList.toggle("searching", Boolean(ui.search.trim()));
+    renderBoardContentOnly();
+  });
+  nodes.search = search;
+  return search;
+}
+
+/** @param {string} value */
+function setSearch(value) {
+  ui.search = value;
+  root.classList.toggle("searching", Boolean(ui.search.trim()));
+  if (nodes.search) nodes.search.value = value;
+}
+
+function ensureComposer() {
+  if (nodes.composer) return nodes.composer;
+  const composer = el("input", "kagan-field");
+  composer.id = "new-ticket-composer";
+  composer.type = "text";
+  composer.setAttribute("aria-label", "New ticket title");
+  composer.placeholder = "Title";
+  composer.value = ui.composer;
+  composer.addEventListener("input", () => { ui.composer = composer.value; });
+  composer.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      void submitComposer();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      ui.composerOpen = false;
+      setComposer("");
+      ui.pendingFocusId = "new-ticket";
+      render();
+    }
+  });
+  nodes.composer = composer;
+  return composer;
+}
+
+/** @param {string} value */
+function setComposer(value) {
+  ui.composer = value;
+  if (nodes.composer) nodes.composer.value = value;
+}
+
+function updateView() {
+  const shown = new Set(snapshot.shown);
+  ui.view = boardView(snapshot.data, snapshot.projectId, shown, ui.search);
+  ui.waiting = ui.search.trim() ? boardView(snapshot.data, snapshot.projectId, shown, "").waiting : ui.view.waiting;
+}
+
+const EMPTY_COLUMN = {
+  backlog: "No tickets yet. Add one above.",
+  "in-progress": "No tickets in progress.",
+  review: "Nothing to review.",
+  done: "Nothing done yet.",
+};
+
+function createColumnState(stage) {
+  const column = el("div", "column");
+  column.id = `column:${stage}`;
+  column.dataset.column = stage;
+  const heading = el("div", "column-heading");
+  heading.append(el("h2", "column-title", TITLES[stage]));
+  const count = tiny("", "");
+  count.hidden = true;
+  heading.append(count);
+  const body = el("div", "column-body");
+  body.dataset.scrollKey = `column-${stage}`;
+  const emptyNote = el("div", "column-empty-note", EMPTY_COLUMN[stage]);
+  const label = el("div", "drop-label");
+  const hint = el("div", "drop-hint-empty");
+  hint.append(el("span", "drop-hint-card", "Drop here"), el("span", "drop-hint-thread", "Drop to make a ticket"));
+  body.append(emptyNote, label, hint);
+  column.append(heading, body);
+  return { column, heading, count, body, label, hint, emptyNote, cards: [], footer: null };
+}
+
+function makeNoMatch(needle) {
+  const empty = el("div", "board-no-match stack");
+  empty.append(tiny(`Nothing matches “${needle}”`));
+  empty.append(button({
+    id: "clear-search",
+    label: "Clear search",
+    onClick: () => {
+      setSearch("");
+      ui.pendingFocusId = "board-search";
+      renderBoardContentOnly();
+    },
+  }));
+  return empty;
+}
+
+function ensureShell() {
+  if (ui.shell) return ui.shell;
+  const toolbar = el("div", "board-toolbar");
+  toolbar.append(ensureSearch());
+  const content = el("div", "board-content");
+  content.id = "board-content";
+  const formWrap = el("div", "board-form-wrap");
+  formWrap.hidden = true;
+  const boardHost = el("div", "board-host");
+  const columns = el("div", "board-columns");
+  boardHost.append(columns);
+  content.append(formWrap, boardHost);
+  const states = new Map();
+  for (const stage of STAGES) {
+    const state = createColumnState(stage);
+    states.set(stage, state);
+    columns.append(state.column);
+  }
+  const newTicketRow = el("div", "new-ticket-row");
+  const importButton = textButton({ id: "import-issue", label: "Import issue", onClick: () => openImportForm() });
+  const shell = { toolbar, content, formWrap, boardHost, columns, states, newTicketRow, importButton, looseNode: null };
+  for (const child of [...root.children]) {
+    if (!child.classList.contains("error-banner") && !child.classList.contains("note-banner")) child.remove();
+  }
+  root.append(toolbar, content);
+  ui.shell = shell;
+  return shell;
+}
+
+function syncColumnState(state, stage, view) {
+  const s = snapshot;
+  const needle = ui.search.trim();
+  const tickets = view.columns[stage];
+  const visible = stage === "done" && !needle ? tickets.slice(0, ui.doneLimit) : tickets;
+  const rules = s.rules[s.projectId] ?? { ageWarnDays: AGE_WARN_DAYS, wipLimit: null };
+  const over = stage === "in-progress" && rules.wipLimit !== null && view.wipCount > rules.wipLimit;
+  const active = Boolean(ui.over && ui.over.id === `column:${stage}`);
+  state.column.classList.toggle("drop-active", active);
+  state.column.classList.toggle("column-empty", !tickets.length);
+  const countText = over || tickets.length ? (over ? `${view.wipCount} / ${rules.wipLimit}` : String(tickets.length)) : "";
+  if (state.count.textContent !== countText) state.count.textContent = countText;
+  state.count.hidden = !countText;
+  const countClass = over ? "tiny warn" : "tiny";
+  if (state.count.className !== countClass) state.count.className = countClass;
+  const desired = visible.map((ticket) => cachedCard(ticket));
+  const previous = state.cards;
+  const same = previous.length === desired.length && previous.every((node, index) => node === desired[index]);
+  if (!same) {
+    const wanted = new Set(desired);
+    for (const old of previous) if (!wanted.has(old) && old.parentNode === state.body) old.remove();
+    const present = previous.filter((node) => wanted.has(node) && node.parentNode === state.body);
+    if (!present.length && desired.length) {
+      const fragment = document.createDocumentFragment();
+      for (const node of desired) fragment.append(node);
+      state.body.insertBefore(fragment, state.emptyNote);
+    } else {
+      let at = 0;
+      for (const node of desired) {
+        if (present[at] === node) { at += 1; continue; }
+        state.body.insertBefore(node, present[at] ?? state.emptyNote);
+        const from = present.indexOf(node);
+        if (from >= 0) present.splice(from, 1);
+        present.splice(at, 0, node);
+        at += 1;
+      }
+    }
+    state.cards = desired;
+  }
+  if (state.emptyNote.parentNode !== state.body) state.body.append(state.emptyNote);
+  if (state.label.parentNode !== state.body) state.body.append(state.label);
+  if (state.hint.parentNode !== state.body) state.body.append(state.hint);
+  const labelText = active && ui.over?.label ? String(ui.over.label) : "";
+  if (state.label.textContent !== labelText) state.label.textContent = labelText;
+  const showMore = stage === "done" && !needle && visible.length < tickets.length;
+  if (showMore) {
+    const moreText = `Show ${tickets.length - visible.length} more`;
+    if (!state.footer) {
+      state.footer = el("div", "column-footer");
+      state.footer.append(button({ id: "more-done", label: moreText, className: "small", onClick: () => { ui.doneLimit += 20; render(); } }));
+      state.column.append(state.footer);
+    } else {
+      const btn = state.footer.querySelector("button");
+      if (btn && btn.textContent !== moreText) btn.textContent = moreText;
+    }
+  } else if (state.footer) {
+    state.footer.remove();
+    state.footer = null;
+  }
+}
+
+/** @param {any} shell */
+function syncToolbar(shell) {
+  for (const child of [...shell.toolbar.children]) if (child !== nodes.search) child.remove();
+  nodes.search.placeholder = isNarrow() ? "Search" : "Search tickets and threads";
+  shell.toolbar.append(buildToolbarControls(), nodes.search, button({ id: "new-ticket", label: "+ New ticket", className: "primary small", title: "New ticket (C)", onClick: () => openComposer() }));
+}
+
+/** @param {any} shell @param {string} needle */
+function syncComposerRow(shell, needle) {
+  const backlog = shell.states.get("backlog");
+  if (needle) {
+    if (shell.newTicketRow.parentNode) shell.newTicketRow.remove();
+    return;
+  }
+  const wanted = [];
+  if (ui.composerOpen) {
+    const composer = ensureComposer();
+    composer.placeholder = snapshot.busy && ui.composerQueue.length ? `Waiting to add ${ui.composerQueue.length}…` : "Title";
+    wanted.push(composer);
+  }
+  if (snapshot.repos.length) wanted.push(shell.importButton);
+  if (!wanted.length) {
+    shell.newTicketRow.remove();
+    return;
+  }
+  for (const child of [...shell.newTicketRow.children]) if (!wanted.includes(child)) child.remove();
+  wanted.forEach((node, index) => {
+    if (shell.newTicketRow.children[index] !== node) shell.newTicketRow.insertBefore(node, shell.newTicketRow.children[index] ?? null);
+  });
+  if (shell.newTicketRow.parentNode !== backlog.column) backlog.column.insertBefore(shell.newTicketRow, backlog.body);
+}
+
+/** @param {any} shell @param {any[]} loose */
+function syncLoose(shell, loose) {
+  const node = renderLoose(loose);
+  if (shell.looseNode && shell.looseNode.parentNode === shell.columns) shell.looseNode.replaceWith(node);
+  else shell.columns.prepend(node);
+  shell.looseNode = node;
+}
+
+function syncShell(view) {
+  const shell = ensureShell();
+  syncToolbar(shell);
+  if (ui.form) {
+    shell.formWrap.hidden = false;
+    shell.formWrap.replaceChildren(renderForm(ctx));
+  } else {
+    shell.formWrap.hidden = true;
+    shell.formWrap.replaceChildren();
+  }
+  const needle = ui.search.trim();
+  if (needle && view.count === 0 && view.loose.length === 0) {
+    shell.boardHost.replaceChildren(makeNoMatch(needle));
+    return;
+  }
+  if (shell.columns.parentNode !== shell.boardHost) shell.boardHost.replaceChildren(shell.columns);
+  syncLoose(shell, view.loose);
+  for (const stage of STAGES) syncColumnState(shell.states.get(stage), stage, view);
+  syncComposerRow(shell, needle);
+}
+
+function renderDialogOverlay() {
+  if (ui.dialog) {
+    const overlay = renderDialog();
+    if (!overlay) {
+      if (ui.dialogNode) ui.dialogNode.remove();
+      ui.dialogNode = null;
+      return;
+    }
+    if (ui.dialogNode && ui.dialogNode.parentNode) ui.dialogNode.replaceWith(overlay);
+    else root.append(overlay);
+    ui.dialogNode = overlay;
+  } else if (ui.dialogNode) {
+    ui.dialogNode.remove();
+    ui.dialogNode = null;
+  }
+}
+
+function focusAfterRender() {
+  applyPendingFocus(ui);
+  if (ui.focusDialog) {
+    ui.focusDialog = false;
+    const target = root.querySelector(".dialog [data-autofocus], .dialog select, .dialog button");
+    if (target instanceof HTMLElement) target.focus();
+  }
+}
+
+/** What had the focus is gone: stay near it, on a control where the board's letter keys still work. @param {any} saved */
+function keepFocus(saved) {
+  if (!saved || document.activeElement !== document.body) return;
+  const near = (saved.inForm && root.querySelector(".form-card :is(input, textarea, select, button):not(:disabled)")) || (saved.ticketId && document.getElementById(`ticket:${saved.ticketId}`)) || document.getElementById("back-board") || document.getElementById("new-ticket");
+  near?.focus({ preventScroll: true });
+}
+
 function render() {
   if (!snapshot) {
     root.replaceChildren(el("div", "kagan-empty", bootError ? `Couldn't open the board: ${bootError}` : "Loading…"));
     return;
   }
   const savedFocus = captureFocus(root);
+  pruneCardCache();
   const scrolls = {};
   for (const node of root.querySelectorAll("[data-scroll-key]")) {
     if (node instanceof HTMLElement) scrolls[node.dataset.scrollKey] = node.scrollTop;
@@ -83,57 +410,96 @@ function render() {
     ui.drag ? `dragging-${ui.drag.kind}` : "",
     ui.search.trim() ? "searching" : "",
   ].filter(Boolean).join(" ");
-  root.replaceChildren();
-  if (snapshot.error) {
-    const banner = el("div", "error-banner");
-    banner.append(tiny(snapshot.error, "destructive grow"));
-    banner.append(button({ id: "retry-board", label: "Retry", className: "small", onClick: () => ctx.retry() }));
-    root.append(banner);
-  }
-  if (snapshot.note) {
-    const note = el("div", "note-banner");
-    note.append(tiny(snapshot.note));
-    root.append(note);
-  }
-  if (!snapshot.projectId) {
-    root.append(el("div", "board-empty-center", "Create a project to see its tickets here."));
-  } else if (snapshot.ticketId && snapshot.ticket) {
-    root.append(renderTicketView(ctx));
+  updateView();
+  const loadingTicket = !snapshot.ticket && Boolean(ui.openingTicketId || snapshot.ticketId);
+  const normalBoard = Boolean(snapshot.projectId && !snapshot.ticketId && !ui.openingTicketId && !snapshot.error && !snapshot.note);
+  if (normalBoard) {
+    for (const child of [...root.children]) {
+      if (child.classList.contains("error-banner") || child.classList.contains("note-banner")) child.remove();
+    }
+    syncShell(ui.view);
   } else {
-    root.append(buildToolbar());
-    const content = el("div", "board-content");
-    content.id = "board-content";
-    for (const node of buildBoardContent()) content.append(node);
-    root.append(content);
+    ui.shell = null;
+    ui.dialogNode = null;
+    root.replaceChildren();
+    if (snapshot.error) {
+      const banner = el("div", "error-banner");
+      banner.append(tiny(snapshot.error, "destructive grow"));
+      banner.append(button({ id: "retry-board", label: "Retry", className: "small", onClick: () => ctx.retry() }));
+      banner.append(button({ id: "dismiss-error", label: "Dismiss", className: "small", onClick: () => ctx.dismissError() }));
+      root.append(banner);
+    }
+    if (snapshot.note) {
+      const note = el("div", "note-banner");
+      note.append(tiny(snapshot.note));
+      root.append(note);
+    }
+    if (!snapshot.projectId) {
+      const empty = el("div", "board-empty-center stack");
+      empty.append(tiny("No project to show yet. Add a project in kagan, then retry."));
+      empty.append(button({ id: "retry-empty", label: "Retry", className: "small", onClick: () => ctx.retry() }));
+      root.append(empty);
+    } else if (snapshot.ticketId && snapshot.ticket) {
+      root.append(renderTicketView(ctx));
+    } else if (loadingTicket) {
+      root.append(renderTicketLoading());
+    } else {
+      syncShell(ui.view);
+    }
   }
-  if (ui.dialog) root.append(renderDialog());
+  renderDialogOverlay();
   for (const node of root.querySelectorAll("[data-scroll-key]")) {
     if (node instanceof HTMLElement && scrolls[node.dataset.scrollKey] != null) node.scrollTop = scrolls[node.dataset.scrollKey];
   }
   restoreFocus(savedFocus);
-  applyPendingFocus(ui);
-  if (ui.focusDialog) {
-    ui.focusDialog = false;
-    const target = root.querySelector(".dialog .primary, .dialog select, .dialog button");
-    if (target instanceof HTMLElement) target.focus();
-  }
+  focusAfterRender();
+  keepFocus(savedFocus);
+}
+
+function renderTicketLoading() {
+  const view = el("div", "ticket-view");
+  const chrome = el("div", "sheet ticket-chrome stack");
+  const header = el("div", "row ticket-header");
+  header.append(textButton({
+    id: "back-board",
+    label: "← All tickets",
+    onClick: () => ctx.closeTicket(),
+  }));
+  chrome.append(header);
+  const body = el("div", "sheet ticket-body ticket-loading");
+  body.setAttribute("role", "status");
+  body.setAttribute("aria-live", "polite");
+  body.append(tiny("Loading ticket…"));
+  view.append(chrome, body);
+  return view;
 }
 
 function renderBoardContentOnly() {
-  const content = document.getElementById("board-content");
-  if (!content) { render(); return; }
-  content.replaceChildren();
-  for (const node of buildBoardContent()) content.append(node);
+  if (!snapshot) return;
+  const savedFocus = captureFocus(root);
+  updateView();
+  if (ui.shell) {
+    syncShell(ui.view);
+    restoreFocus(savedFocus);
+    applyPendingFocus(ui);
+    keepFocus(savedFocus);
+    return;
+  }
+  render();
 }
 
 /** @param {any} next */
 function applyState(next) {
   if (!next) return;
   if (snapshot && next.rev < snapshot.rev) return;
-  const previousTicket = snapshot ? snapshot.ticketId : null;
   const firstState = !ui.hasState;
   snapshot = next;
   ui.hasState = true;
+  ui.indexCache = null;
+  ui.indexData = null;
+  if (ui.openingTicketId && ((next.ticketId === ui.openingTicketId && next.ticket) || next.ticketId === null || next.ticketId !== ui.openingTicketId)) {
+    ui.openingTicketId = null;
+  }
   if (next.ticketId !== ui.lastTicketId) {
     ui.form = null;
     ui.section = "overview";
@@ -150,6 +516,7 @@ function applyState(next) {
     } else {
     const prepared = next.prepared;
     ui.form = { kind: prepared.form, prompt: "" };
+    ui.pendingFocusId = "thread-prompt";
     ui.personas = Array.isArray(prepared.personas) ? prepared.personas : [];
     ui.persona = prepared.persona ?? "";
     ui.section = "overview";
@@ -175,7 +542,7 @@ function applyState(next) {
     const request = snapshot.requestedStart;
     ui.handledStartNonce = request.nonce;
     void sendAction("consumeRequest", { kind: "start", nonce: request.nonce });
-    void sendAction("prepare", { form: "start", ticketId: request.ticketId });
+    prepare("start", request.ticketId);
   }
   render();
   if (ui.pendingMoveRequest) {
@@ -183,7 +550,7 @@ function applyState(next) {
     ui.pendingMoveRequest = null;
     moveFlow(pending.ticket, pending.stage);
   }
-  void previousTicket;
+  void drainComposer();
 }
 
 /** @param {any} detail */
@@ -205,21 +572,36 @@ function handleResult(detail) {
   if (!detail || typeof detail !== "object") return;
   if (detail.action === "linkRepo" && detail.ok) {
     if (ui.form && (ui.form.kind === "link" || ui.form.kind === "repos")) {
-      if (detail.closeForm) ui.form = null;
-      else ui.form.repo = "";
+      if (detail.closeForm) { closeForm(); return; }
+      ui.form.repo = "";
     }
     render();
   } else if (detail.action === "importIssue" && detail.ok) {
-    ui.form = null;
-    render();
+    closeForm();
   } else if (!detail.ok) {
     render();
   }
 }
 
-function buildToolbar() {
+function isNarrow() {
+  const width = root.clientWidth || window.innerWidth || 1024;
+  return width <= 352;
+}
+
+function openReposForm(opener = "repos") {
+  ui.menu = null;
+  ui.form = { kind: "repos", repo: "" };
+  ui.formOpener = opener;
+  ui.issues = [];
+  ui.issuesError = "";
+  ui.issuesLoading = false;
+  render();
+  void sendAction("maybeAutoLink", {});
+}
+
+function buildToolbarControls() {
   const s = snapshot;
-  const bar = el("div", "board-toolbar");
+  const fragment = document.createDocumentFragment();
   const select = el("select", "kagan-select board-project");
   select.id = "board-project";
   select.setAttribute("aria-label", "Project");
@@ -235,50 +617,43 @@ function buildToolbar() {
     ui.jumpIndex = -1;
     void sendAction("selectProject", { projectId: select.value });
   });
-  bar.append(select);
-  bar.append(textButton({
+  fragment.append(select);
+  fragment.append(textButton({
     id: "repos",
     label: s.repos.length ? `Repos ${s.repos.length}` : "Repos",
-    onClick: () => {
-      ui.menu = null;
-      ui.form = { kind: "repos", repo: "" };
-      ui.issues = [];
-      ui.issuesError = "";
-      ui.issuesLoading = false;
-      render();
-      void sendAction("maybeAutoLink", {});
-    },
+    onClick: () => openReposForm("repos"),
   }));
-  bar.append(textButton({ id: "rules", label: "Rules", onClick: () => openRulesForm() }));
+  fragment.append(textButton({ id: "rules", label: "Rules", onClick: () => openRulesForm("rules") }));
+  const narrow = isNarrow();
+  ui.narrow = narrow;
   const shown = new Set(s.shown);
-  if (s.projects.length > 1) {
-    bar.append(menuControl({
+  const more = [];
+  if (narrow) {
+    more.push({
+      label: s.repos.length ? `Repos ${s.repos.length}` : "Repos",
+      id: "more-repos",
+      onSelect: () => openReposForm("board-more"),
+    });
+    more.push({ label: "Rules", id: "more-rules", onSelect: () => openRulesForm("board-more") });
+  }
+  for (const project of s.projects) {
+    if (project.id === s.projectId) continue;
+    more.push({ id: `more-project:${project.id}`, label: `${shown.has(project.id) ? "Hide" : "Also show"} ${project.name}`, onSelect: () => void sendAction("toggleShown", { projectId: project.id }) });
+  }
+  if (more.length) {
+    fragment.append(menuControl({
       key: "board-more",
       id: "board-more",
       label: "More",
-      items: s.projects.filter((project) => project.id !== s.projectId).map((project) => ({
-        label: `${shown.has(project.id) ? "Hide" : "Also show"} ${project.name}`,
-        onSelect: () => void sendAction("toggleShown", { projectId: project.id }),
-      })),
+      className: "text-action",
+      items: more,
       ui,
       render,
     }));
   }
-  bar.append(el("span", "spacer"));
-  bar.append(attentionButtons(true));
-  const search = el("input", "kagan-field board-search");
-  search.id = "board-search";
-  search.type = "search";
-  search.setAttribute("aria-label", "Search tickets and threads");
-  search.placeholder = "Search tickets and threads";
-  search.value = ui.search;
-  search.addEventListener("input", () => {
-    ui.search = search.value;
-    root.classList.toggle("searching", Boolean(ui.search.trim()));
-    renderBoardContentOnly();
-  });
-  bar.append(search);
-  return bar;
+  fragment.append(el("span", "spacer"));
+  fragment.append(attentionButtons(true));
+  return fragment;
 }
 
 /** @param {boolean} loose */
@@ -286,7 +661,7 @@ function attentionButtons(loose) {
   const fragment = document.createDocumentFragment();
   const s = snapshot;
   const shown = new Set(s.shown);
-  const need = waitingTickets(s.data, s.projectId, shown);
+  const need = ui.waiting && ui.waiting.length ? ui.waiting : waitingTickets(s.data, s.projectId, shown);
   if (need.length) {
     const btn = el("button", "kagan-button text-action attention-button");
     btn.type = "button";
@@ -322,12 +697,12 @@ function attentionButtons(loose) {
 function jumpNext() {
   if (!snapshot) return;
   const shown = new Set(snapshot.shown);
-  const waiting = waitingTickets(snapshot.data, snapshot.projectId, shown);
+  const waiting = boardView(snapshot.data, snapshot.projectId, shown, "").waiting;
   if (!waiting.length) return;
   ui.jumpIndex = (ui.jumpIndex + 1) % waiting.length;
   const target = waiting[ui.jumpIndex];
   ui.jumpId = target.id;
-  if (!ticketMatches(target, ui.search)) ui.search = "";
+  if (!ticketMatches(target, ui.search)) setSearch("");
   if (target.stage === "done") {
     const list = ticketsIn(snapshot.data, snapshot.projectId, shown, "done", "");
     const index = list.findIndex((ticket) => ticket.id === target.id);
@@ -340,7 +715,7 @@ function jumpNext() {
   if (card && typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-function openRulesForm() {
+function openRulesForm(opener = "rules") {
   const rules = snapshot.rules[snapshot.projectId] ?? { ageWarnDays: AGE_WARN_DAYS, wipLimit: null };
   ui.menu = null;
   ui.form = {
@@ -348,12 +723,14 @@ function openRulesForm() {
     warnDays: String(rules.ageWarnDays),
     wipLimit: rules.wipLimit == null ? "" : String(rules.wipLimit),
   };
+  ui.formOpener = opener;
   render();
 }
 
 function openImportForm() {
   ui.menu = null;
   ui.form = { kind: "import" };
+  ui.formOpener = "import-issue";
   ui.issues = [];
   ui.issuesError = "";
   ui.issuesLoading = false;
@@ -364,7 +741,21 @@ function closeForm() {
   ui.form = null;
   ui.pendingMove = null;
   ui.menu = null;
+  // A form can close after its action ends, when the person is already typing somewhere else.
+  const active = document.activeElement;
+  if (ui.formOpener && (active === document.body || active?.closest(".form-card"))) ui.pendingFocusId = ui.formOpener;
+  ui.formOpener = null;
   render();
+}
+
+function closeTicket() {
+  const id = ui.returnTicketId ?? snapshot?.ticketId ?? null;
+  ui.openingTicketId = null;
+  ui.form = null;
+  ui.pendingMove = null;
+  ui.menu = null;
+  ui.pendingFocusId = id ? `ticket:${id}` : "new-ticket";
+  void sendAction("closeTicket", {});
 }
 
 function beginEdit() {
@@ -372,6 +763,7 @@ function beginEdit() {
   if (!ticket) return;
   ui.section = "overview";
   ui.form = { kind: "edit", title: ticket.title, description: ticket.description ?? "" };
+  ui.formOpener = "edit-ticket";
   ui.pendingFocusId = "ticket-title-input";
   render();
 }
@@ -379,6 +771,7 @@ function beginEdit() {
 /** @param {string} form @param {string} ticketId @param {object} [options] */
 function prepare(form, ticketId, options = {}) {
   ui.menu = null;
+  ui.formOpener = snapshot.ticketId === ticketId ? document.activeElement?.id || null : null;
   void sendAction("prepare", { form, ticketId, ...options });
 }
 
@@ -390,8 +783,16 @@ function openTicket(id) {
   ui.commentDraft = "";
   ui.pendingMove = null;
   ui.dialog = null;
+  ui.returnTicketId = id;
+  ui.openingTicketId = id;
+  ui.pendingFocusId = "back-board";
   render();
-  void sendAction("openTicket", { ticketId: id });
+  void sendAction("openTicket", { ticketId: id }).then((response) => {
+    if (response && response.ok) return;
+    ui.openingTicketId = null;
+    if (response?.state) applyState(response.state);
+    else render();
+  });
 }
 
 function openUrl(url) {
@@ -404,6 +805,14 @@ function toast(message) {
 
 /** @param {any} dialog */
 function openDialog(dialog) {
+  const active = document.activeElement;
+  const id = active instanceof HTMLElement ? active.id : "";
+  const card = dialog.ticketId ? `ticket:${dialog.ticketId}` : "";
+  ui.dialogReturnFocusId = card && document.getElementById(card)
+    ? card
+    : id && !id.includes(":row") && !id.startsWith("row-action")
+      ? id
+      : snapshot?.ticketId ? "back-board" : "new-ticket";
   ui.menu = null;
   ui.dialog = dialog;
   ui.focusDialog = true;
@@ -412,12 +821,16 @@ function openDialog(dialog) {
 
 function closeDialog() {
   ui.dialog = null;
+  if (ui.dialogReturnFocusId) ui.pendingFocusId = ui.dialogReturnFocusId;
+  ui.dialogReturnFocusId = null;
   render();
 }
 
 /** @param {string} ticketId @param {string} stage @param {string} [resolution] */
 function finishMove(ticketId, stage, resolution) {
   ui.dialog = null;
+  if (ui.dialogReturnFocusId) ui.pendingFocusId = ui.dialogReturnFocusId;
+  ui.dialogReturnFocusId = null;
   render();
   void sendAction("finishMove", { id: ticketId, stage, resolution });
 }
@@ -481,10 +894,19 @@ function renderDialog() {
   sheet.setAttribute("aria-modal", "true");
   overlay.addEventListener("click", (event) => { if (event.target === overlay) closeDialog(); });
   overlay.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    closeDialog();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeDialog();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const controls = Array.from(sheet.querySelectorAll("button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href]"), (node) => /** @type {HTMLElement} */ (node));
+    if (!controls.length) return;
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   });
   const addTitle = (text) => {
     const title = el("div", "dialog-title", text);
@@ -494,7 +916,11 @@ function renderDialog() {
   };
   const addBody = (text) => sheet.append(el("div", "dialog-body", text));
   const actions = el("div", "dialog-actions");
-  const cancel = (id, label = "Cancel") => textButton({ id, label, onClick: () => closeDialog() });
+  const cancel = (id, label = "Cancel") => {
+    const node = textButton({ id, label, onClick: () => closeDialog() });
+    node.dataset.autofocus = "true";
+    return node;
+  };
   if (dialog.kind === "confirm-done") {
     const ticket = findTicket(dialog.ticketId);
     if (!ticket) return closeMissingDialog();
@@ -575,7 +1001,7 @@ function renderDialog() {
     const ticket = findTicket(dialog.ticketId);
     if (!ticket) return closeMissingDialog();
     addTitle(`Set the parent of #${ticket.number}.`);
-    const peers = snapshot.data.tickets.filter((p) => canNest(snapshot.data.tickets, ticket.id, p.id));
+    const peers = linkChoices(snapshot.data.tickets, ticket, ctx.index().byId).parentChoices;
     const select = el("select", "kagan-select");
     select.id = `parent-pick:${ticket.id}`;
     select.setAttribute("aria-label", "Choose a parent");
@@ -653,138 +1079,47 @@ function renderDialog() {
   return overlay;
 }
 
-function buildBoardContent() {
-  const s = snapshot;
-  const nodes = [];
-  if (ui.form) {
-    const wrap = el("div", "board-form-wrap");
-    wrap.append(renderForm(ctx));
-    nodes.push(wrap);
-  }
-  const needle = ui.search.trim();
-  const shown = new Set(s.shown);
-  const loose = looseThreads(s.data, s.projectId, shown, needle);
-  const count = ticketCount(s.data, s.projectId, shown, needle);
-  if (needle && count === 0 && loose.length === 0) {
-    const empty = el("div", "board-no-match stack");
-    empty.append(tiny(`Nothing matches “${needle}”`));
-    empty.append(button({
-      id: "clear-search",
-      label: "Clear search",
-      onClick: () => {
-        ui.search = "";
-        root.classList.remove("searching");
-        const search = document.getElementById("board-search");
-        if (search instanceof HTMLInputElement) search.value = "";
-        renderBoardContentOnly();
-      },
-    }));
-    nodes.push(empty);
-    return nodes;
-  }
-  const columns = el("div", "board-columns");
-  columns.append(renderLoose(loose));
-  for (const stage of STAGES) columns.append(renderColumn(stage));
-  nodes.push(columns);
-  return nodes;
+function openComposer() {
+  if (ui.search.trim()) setSearch("");
+  ui.menu = null;
+  ui.form = null;
+  ui.composerOpen = true;
+  setComposer("");
+  ui.pendingFocusId = "new-ticket-composer";
+  render();
 }
 
-/** @param {string} stage */
-function renderColumn(stage) {
-  const s = snapshot;
-  const needle = ui.search.trim();
-  const shown = new Set(s.shown);
-  const tickets = ticketsIn(s.data, s.projectId, shown, stage, needle);
-  const visible = stage === "done" && !needle ? tickets.slice(0, ui.doneLimit) : tickets;
-  const rules = s.rules[s.projectId] ?? { ageWarnDays: AGE_WARN_DAYS, wipLimit: null };
-  const ownWorking = s.data.tickets.filter((ticket) => ticket.projectId === s.projectId && ticket.stage === "in-progress").length;
-  const over = stage === "in-progress" && rules.wipLimit !== null && ownWorking > rules.wipLimit;
-  const active = ui.over && ui.over.id === `column:${stage}`;
-  const column = el("div", "column");
-  column.id = `column:${stage}`;
-  column.dataset.column = stage;
-  if (active) column.classList.add("drop-active");
-  if (!tickets.length) column.classList.add("column-empty");
-  const heading = el("div", "column-heading");
-  heading.append(el("div", "column-title", TITLES[stage]));
-  if (over || tickets.length) {
-    heading.append(tiny(over ? `${ownWorking} / ${rules.wipLimit}` : String(tickets.length), over ? "warn" : ""));
-  }
-  column.append(heading);
-  const body = el("div", "column-body");
-  body.dataset.scrollKey = `column-${stage}`;
-  for (const ticket of visible) body.append(renderCard(ctx, ticket));
-  const label = el("div", "drop-label");
-  if (active && ui.over.label) label.textContent = ui.over.label;
-  body.append(label);
-  const hint = el("div", "drop-hint-empty");
-  hint.append(el("span", "drop-hint-card", "Drop here"), el("span", "drop-hint-thread", "Drop to make a ticket"));
-  body.append(hint);
-  if (stage === "backlog" && !needle) {
-    const footer = el("div", "new-ticket-row");
-    if (ui.composerOpen) {
-      const composer = el("input", "kagan-field");
-      composer.id = "new-ticket-composer";
-      composer.type = "text";
-      composer.setAttribute("aria-label", "New ticket title");
-      composer.value = ui.composer;
-      composer.addEventListener("input", () => { ui.composer = composer.value; });
-      composer.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          void submitComposer();
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          ui.composerOpen = false;
-          ui.composer = "";
-          ui.pendingFocusId = "new-ticket";
-          render();
-        }
-      });
-      footer.append(composer);
-    } else {
-      footer.append(textButton({
-        id: "new-ticket",
-        label: "+ New ticket",
-        onClick: () => {
-          ui.composerOpen = true;
-          ui.composer = "";
-          ui.pendingFocusId = "new-ticket-composer";
-          render();
-        },
-      }));
-    }
-    if (s.repos.length) {
-      footer.append(textButton({ id: "import-issue", label: "Import issue", onClick: () => openImportForm() }));
-    }
-    body.append(footer);
-  }
-  column.append(body);
-  if (stage === "done" && !needle && visible.length < tickets.length) {
-    const more = el("div", "column-footer");
-    more.append(button({
-      id: "more-done",
-      label: `Show ${tickets.length - visible.length} more`,
-      className: "small",
-      onClick: () => { ui.doneLimit += 20; render(); },
-    }));
-    column.append(more);
-  }
-  return column;
-}
-
-async function submitComposer() {
+function submitComposer() {
   const title = ui.composer.trim();
   if (!title) return;
-  ui.pendingFocusId = "new-ticket-composer";
-  const result = await sendAction("createTicket", { title });
-  if (result && result.ok) {
-    ui.composer = "";
-    ui.composerOpen = true;
-    ui.pendingFocusId = "new-ticket-composer";
-    render();
+  setComposer("");
+  // The board can show another project, or an error, by the time a waiting title is added.
+  ui.composerQueue.push({ title, projectId: snapshot.projectId, waited: ui.composerPending || snapshot.busy });
+  void drainComposer();
+}
+
+async function drainComposer() {
+  // Another action is running: the state that ends it comes back here.
+  if (ui.composerPending || snapshot.busy) { if (ui.composerQueue.length) render(); return; }
+  ui.composerPending = true;
+  try {
+    while (ui.composerQueue.length && !snapshot.busy) {
+      const next = ui.composerQueue[0];
+      const { title } = next;
+      const result = await sendAction("createTicket", next);
+      if (result?.busy) { next.waited = true; continue; }
+      ui.composerQueue.shift();
+      if (!result || !result.ok) {
+        const current = ui.composer;
+        setComposer(current ? `${title} ${current}` : title);
+        if (!ui.composerOpen) {
+          ui.composerOpen = true;
+          render();
+        }
+      }
+    }
+  } finally {
+    ui.composerPending = false;
   }
 }
 
@@ -864,7 +1199,7 @@ function applyDrop(decision) {
   if (!decision || decision.action === "ignore") return;
   if (decision.action === "refuse") { toast(decision.reason); return; }
   if (decision.action === "move") {
-    const ticket = snapshot.data.tickets.find((item) => item.id === decision.id);
+    const ticket = ctx.index()?.byId.get(decision.id);
     if (ticket) moveFlow(ticket, decision.stage);
     return;
   }
@@ -906,20 +1241,21 @@ function decisionAt(event, target) {
   if (!ui.drag) return null;
   const payload = `${ui.drag.kind}:${ui.drag.id}`;
   const tickets = snapshot.data.tickets;
+  const index = ctx.index();
   if (target.hasAttribute("data-ticket-id")) {
-    const ticket = tickets.find((item) => item.id === target.getAttribute("data-ticket-id"));
+    const ticket = index?.byId.get(target.getAttribute("data-ticket-id"));
     if (!ticket) return null;
     const rect = target.getBoundingClientRect();
     const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
     const side = ratio < 0.25 ? "top" : ratio > 0.75 ? "bottom" : "middle";
-    return { decision: dropOnCard(payload, side, ticket, tickets, snapshot.data.loose), id: ticket.id, side };
+    return { decision: dropOnCard(payload, side, ticket, tickets, snapshot.data.loose, index), id: ticket.id, side };
   }
   if (target.hasAttribute("data-column")) {
     const stage = target.getAttribute("data-column") ?? "";
-    return { decision: dropOnColumn(payload, stage, tickets), id: `column:${stage}`, side: null };
+    return { decision: dropOnColumn(payload, stage, tickets, index), id: `column:${stage}`, side: null };
   }
   if (target.hasAttribute("data-loose")) {
-    return { decision: dropOnLoose(payload, tickets), id: "loose", side: null };
+    return { decision: dropOnLoose(payload, tickets, index), id: "loose", side: null };
   }
   return null;
 }
@@ -941,6 +1277,7 @@ function onDragStart(event) {
   }
   root.classList.add("dragging", `dragging-${parsed.kind}`);
   target.classList.add("dimmed");
+  target.addEventListener("dragend", onDragEnd, { once: true });
 }
 
 /** @param {DragEvent} event */
@@ -991,6 +1328,7 @@ function cancelDrag() {
 const ctx = {
   ui,
   get snapshot() { return snapshot; },
+  index: () => dataIndex(),
   render,
   sendAction,
   attentionButtons,
@@ -1001,12 +1339,14 @@ const ctx = {
   toast,
   prepare,
   closeForm,
+  closeTicket,
   beginEdit,
   openParentDialog,
   openRankDialog,
   confirmDeleteTicket,
   confirmDeleteComment,
   retry: () => { void sendAction("retry", {}); },
+  dismissError: () => { void sendAction("dismissError", {}); },
 };
 
 // Persistent listeners.
@@ -1037,7 +1377,22 @@ document.addEventListener("keydown", (event) => {
     if (snapshot.ticketId) void sendAction("closeTicket", {}).then(() => jumpNext());
     else jumpNext();
   }
+  if ((event.key === "c" || event.key === "C") && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (!snapshot || !snapshot.projectId || snapshot.ticketId) return;
+    event.preventDefault();
+    openComposer();
+  }
 });
+
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => {
+    const narrow = isNarrow();
+    if (narrow !== ui.narrow) {
+      ui.narrow = narrow;
+      if (snapshot) render();
+    }
+  }).observe(root);
+}
 
 window.addEventListener("kagan", (event) => {
   const detail = /** @type {any} */ (/** @type {CustomEvent} */ (event).detail);

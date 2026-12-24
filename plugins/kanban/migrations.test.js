@@ -22,4 +22,8 @@ test("a board that recorded the edited statements opens and records the current 
   assert.deepEqual(rows.map(row => String(row.sql)), store.MIGRATIONS);
   assert.equal(Number((await query("SELECT COUNT(*) AS n FROM ticket", []))[0].n), 0);
   assert.equal(await store.kvGet("seen:tkt_1"), "1700000000000", "the repair keeps the board's data");
+  const indexes = (await query("SELECT name FROM sqlite_master WHERE type = 'index'", [])).map(row => String(row.name));
+  for (const name of ["ticket_thread_ticket", "handoff_source_thread", "ticket_project_stage"]) {
+    assert.ok(indexes.includes(name), `${name} is present`);
+  }
 });

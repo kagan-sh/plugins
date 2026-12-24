@@ -40,9 +40,9 @@ function settleFail(id, message) {
   }
 }
 
-async function handleEvent(job) {
+export async function handleEvent(job) {
   try {
-    busy.record(job.type, job.threadId);
+    const changed = busy.record(job.type, job.threadId);
     if (job.type === "thread.deleted") await store.detach(job.threadId);
     if (job.type === "thread.waiting") {
       await handoff.collectHandoff(job.threadId);
@@ -50,13 +50,14 @@ async function handleEvent(job) {
     }
     if (job.type === "thread.idle") await handoff.expireHandoffs();
     if (job.type === "thread.created") await joinParentTicket(job.threadId);
-    store.touch();
+    const turn = job.type === "thread.turn.started" || job.type === "thread.turn.ended";
+    if (!turn || changed) store.touch();
   } catch (error) {
     log("error", String(error));
   }
 }
 
-async function handleCommand(job) {
+export async function handleCommand(job) {
   try {
     const threadId = typeof job.threadId === "string" ? job.threadId : null;
     const projectId = typeof job.projectId === "string" ? job.projectId : null;
@@ -97,8 +98,6 @@ async function run() {
   try {
     await store.ready();
     await handoff.expireHandoffs(true);
-    const sidebar = threads.sidebar();
-    await busy.seed(sidebar.threads.filter((thread) => thread.status === "active"));
     store.touch();
   } catch (error) {
     // ready() is retryable; each job will surface the real error until the cause clears.

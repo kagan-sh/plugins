@@ -1,19 +1,72 @@
 // @ts-check
-import { acceptanceCriteria, daysInStage, looksLikeUserStory, startProblem, USER_STORY_WARNING } from "./rules.js";
+import { daysInStage, looksLikeUserStory, USER_STORY_WARNING } from "./rules.js";
 import { query } from "kagan/database";
 import * as threads from "kagan/threads";
 import { log } from "kagan/host";
-import { backlogRank, handoffSources } from "./model.js";
+import { backlogRank, descriptionPreview, handoffSources } from "./model.js";
 import { boardRules, handoffRecord, readThread, ready, ticket, ticketRow } from "./store.js";
+import { pruneFacts, ticketFacts } from "./ticket-facts.js";
 
-export async function board(projectIds) {
+const THREAD_FIELDS = ["id", "projectId", "title", "status", "pinned", "lastReadAt", "latestAttentionAt", "updatedAt", "agent", "indicator", "indicatorLabel"];
+
+function threadView(thread) {
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const field of THREAD_FIELDS) if (thread[field] !== undefined) out[field] = thread[field];
+  return out;
+}
+
+function marks(count) {
+  return count > 0 ? new Array(count).fill("?").join(", ") : "";
+}
+
+/** Live threads of the projects, in one list call each. A failed list fails the read: an empty one would say no thread needs you. */
+async function liveThreads(projectIds) {
+  const lists = await Promise.all(projectIds.map((projectId) => threads.list({ projectId, archived: false })));
+  const byId = new Map();
+  for (const list of lists) for (const thread of list) byId.set(String(thread.id), thread);
+  return byId;
+}
+
+/** Linked threads missing from the live lists, read by id. A missing thread is gone; another failure is unknown. */
+async function readLinked(ids) {
+  const byId = new Map();
+  const unknown = new Set();
+  await Promise.all(ids.map(async (id) => {
+    try {
+      const thread = await readThread(id);
+      if (thread) byId.set(id, thread);
+    } catch (error) {
+      log("warn", `Couldn't read thread ${id}: ${error}`);
+      unknown.add(id);
+    }
+  }));
+  return { byId, unknown };
+}
+
+/** A large board yields with a timer so no synchronous slice passes kagan's 50 ms limit. */
+function yieldTimer() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function handoffOf(job, sources, compact = false) {
+  if (!job) return null;
+  let done = 0;
+  for (const source of sources) if (source.comment_id != null) done += 1;
+  const record = handoffRecord(job);
+  if (compact) return { status: record.status, error: record.error, consolidate: record.consolidate, done, total: sources.length };
+  return { ...record, done, total: sources.length };
+}
+
+/** @param {string[]} projectIds @param {{ compact?: boolean, links?: boolean }} [options] */
+export async function board(projectIds, options = {}) {
   await ready();
-  if (!projectIds.length) return { tickets: [], loose: [] };
-  const projectMarks = projectIds.map(() => "?").join(", ");
-  const rows = await query(`SELECT * FROM ticket WHERE project_id IN (${projectMarks})`, projectIds);
+  const unique = [...new Set(projectIds.filter(Boolean))];
+  if (!unique.length) return { tickets: [], loose: [] };
+  const rows = await query(`SELECT * FROM ticket WHERE project_id IN (${marks(unique.length)})`, unique);
   const ids = rows.map(row => String(row.id));
-  const ticketMarks = ids.map(() => "?").join(", ");
-  const [links, handoffs, handoffRows, blocks] = ids.length
+  const ticketMarks = marks(ids.length);
+  const [links, handoffs, sourceRows, blocks] = ids.length
     ? await Promise.all([
       query(`SELECT * FROM ticket_thread WHERE ticket_id IN (${ticketMarks})`, ids),
       query(`SELECT * FROM handoff WHERE ticket_id IN (${ticketMarks})`, ids),
@@ -21,26 +74,94 @@ export async function board(projectIds) {
       query(`SELECT blocked_id, blocker_id FROM ticket_block WHERE blocked_id IN (${ticketMarks})`, ids),
     ])
     : [[], [], [], []];
-  const byId = new Map();
-  for (const id of new Set(links.map(link => String(link.thread_id)))) {
-    // A deleted thread is unlinked by its event; a host failure is logged but does not fail the board.
-    const thread = await readThread(id).catch((error) => { log("warn", `Couldn't read thread ${id}: ${error}`); return null; });
-    if (thread) byId.set(id, thread);
+  const linkedIds = new Set(links.map((link) => String(link.thread_id)));
+  pruneFacts(unique, new Set(ids));
+  const threadById = await liveThreads(unique);
+  const compact = Boolean(options.compact);
+  const markedByDone = new Set(links.filter((link) => Number(link.archived_by_done) === 1).map((link) => String(link.thread_id)));
+  const missing = [...linkedIds].filter((id) => !threadById.has(id) && (compact ? !markedByDone.has(id) : true));
+  let unknownIds = new Set();
+  if (missing.length) {
+    const loaded = await readLinked(missing);
+    for (const [id, thread] of loaded.byId) threadById.set(id, thread);
+    unknownIds = loaded.unknown;
   }
-  const tickets = rows.map(row => {
+  const linksByTicket = new Map();
+  for (const link of links) {
+    const key = String(link.ticket_id);
+    const own = linksByTicket.get(key);
+    if (own) own.push(link); else linksByTicket.set(key, [link]);
+  }
+  const handoffByTicket = new Map(handoffs.map((job) => [String(job.ticket_id), job]));
+  const sourcesByTicket = new Map();
+  for (const source of sourceRows) {
+    const key = String(source.ticket_id);
+    const own = sourcesByTicket.get(key);
+    if (own) own.push(source); else sourcesByTicket.set(key, [source]);
+  }
+  const tickets = [];
+  let sliceAt = Date.now();
+  for (const row of rows) {
+    if (tickets.length && Date.now() - sliceAt >= 12) {
+      await yieldTimer();
+      sliceAt = Date.now();
+    }
     const t = ticket(row);
-    const own = links.filter(link => link.ticket_id === t.id);
-    const live = own.map(link => byId.get(link.thread_id)).filter(thread => thread && thread.archivedAt === null && thread.visibility !== "hidden");
-    // Threads a Done move archived come back when the ticket leaves Done; they are shown, not counted as live.
-    const archivedByDone = own.filter(link => Number(link.archived_by_done) === 1).map(link => byId.get(link.thread_id)).filter(thread => thread && thread.visibility !== "hidden");
-    const job = handoffs.find(item => item.ticket_id === t.id);
-    const jobSources = handoffRows.filter(item => item.ticket_id === t.id);
-    return { ...t, threads: live, archivedByDone, links: own.map(link => ({ threadId: String(link.thread_id), persona: link.persona })), handoff: job ? { ...handoffRecord(job), done: jobSources.filter(item => item.comment_id != null).length, total: jobSources.length } : null, updatedAt: Math.max(t.updatedAt, ...live.map(thread => thread.updatedAt)), blockedBy: [], blocks: [] };
-  });
-  const ticketById = new Map(tickets.map(t => [t.id, t]));
+    const own = linksByTicket.get(t.id) ?? [];
+    const live = [];
+    const archivedByDone = [];
+    let updatedAt = t.updatedAt;
+    for (const link of own) {
+      const thread = threadById.get(String(link.thread_id));
+      if (!thread || thread.visibility === "hidden") continue;
+      if (thread.archivedAt === null) {
+        live.push(compact ? threadView(thread) : thread);
+        const at = Number(thread.updatedAt);
+        if (at > updatedAt) updatedAt = at;
+      } else if (Number(link.archived_by_done) === 1) {
+        archivedByDone.push(compact ? threadView(thread) : thread);
+      }
+    }
+    const job = handoffByTicket.get(t.id);
+    const threadsUnknown = own.some((link) => unknownIds.has(String(link.thread_id)));
+    const facts = ticketFacts(row, { criteria: compact && !t.proposed, start: !t.proposed && t.stage === "backlog" });
+    if (compact) {
+      const archivedMarks = own
+        .filter((link) => Number(link.archived_by_done) === 1 && !threadById.has(String(link.thread_id)))
+        .map((link) => ({ id: String(link.thread_id) }));
+      const item = {
+        id: t.id, projectId: t.projectId, number: t.number, title: t.title, stage: t.stage,
+        proposed: t.proposed, pendingStage: t.pendingStage, parentId: t.parentId, issue: t.issue,
+        kind: t.kind, resolution: t.resolution, stageAt: t.stageAt, rank: t.rank, updatedAt,
+        threads: live, archivedByDone: archivedMarks, threadsUnknown,
+        handoff: handoffOf(job, sourcesByTicket.get(t.id) ?? [], true),
+        acceptanceCriteria: facts.acceptanceCriteria,
+        startProblem: facts.startProblem,
+        preview: t.proposed ? descriptionPreview(t.description) : null,
+        blockedBy: [], blocks: [],
+      };
+      if (options.links !== false) item.links = own.map((link) => ({ threadId: String(link.thread_id), persona: link.persona }));
+      tickets.push(item);
+      continue;
+    }
+    const item = {
+      ...t, threads: live, archivedByDone, threadsUnknown,
+      links: own.map((link) => ({ threadId: String(link.thread_id), persona: link.persona })),
+      handoff: handoffOf(job, sourcesByTicket.get(t.id) ?? []),
+      startProblem: facts.startProblem,
+      updatedAt, blockedBy: [], blocks: [],
+    };
+    tickets.push(item);
+  }
+  if (tickets.length && Date.now() - sliceAt >= 12) {
+    await yieldTimer();
+    sliceAt = Date.now();
+  }
+  const ticketById = new Map(tickets.map((t) => [t.id, t]));
   const refOf = (id) => {
     const t = ticketById.get(String(id));
-    return t ? { id: t.id, number: t.number, title: t.title, stage: t.stage, projectId: t.projectId } : null;
+    if (!t) return null;
+    return compact ? { id: t.id, number: t.number, stage: t.stage } : { id: t.id, number: t.number, title: t.title, stage: t.stage, projectId: t.projectId };
   };
   for (const block of blocks) {
     const blocked = ticketById.get(String(block.blocked_id));
@@ -50,40 +171,99 @@ export async function board(projectIds) {
     const blockerTicket = ticketById.get(String(block.blocker_id));
     if (blockerTicket && waiting) blockerTicket.blocks.push(waiting);
   }
-  const linked = new Set(links.map(link => link.thread_id));
+  const wanted = new Set(unique);
   const loose = [];
-  for (const projectId of projectIds) for (const thread of await threads.list({ projectId, archived: false })) {
-    if (thread.visibility !== "hidden" && !linked.has(thread.id)) loose.push(thread);
+  for (const thread of threadById.values()) {
+    if (wanted.has(String(thread.projectId)) && thread.archivedAt === null && thread.visibility !== "hidden" && !linkedIds.has(String(thread.id))) {
+      loose.push(compact ? threadView(thread) : thread);
+    }
   }
   return { tickets, loose };
 }
 
+/** @param {string} id */
 export async function detail(id) {
   const own = await ticketRow(id);
-  const data = await board([own.projectId]);
-  const found = data.tickets.find(t => t.id === id);
-  if (!found) throw new Error(`No ticket ${id}`);
-  const rules = await boardRules(found.projectId);
+  const [links, handoffs, sourceRows, blockRows, blockedRows, parentRow, childRows, rules] = await Promise.all([
+    query("SELECT thread_id, persona, archived_by_done FROM ticket_thread WHERE ticket_id = ?", [id]),
+    query("SELECT * FROM handoff WHERE ticket_id = ?", [id]),
+    query("SELECT thread_id, comment_id FROM handoff_source WHERE ticket_id = ?", [id]),
+    query("SELECT t.id, t.number, t.title, t.stage FROM ticket_block b JOIN ticket t ON t.id = b.blocker_id WHERE b.blocked_id = ?", [id]),
+    query("SELECT t.id, t.number, t.title, t.stage FROM ticket_block b JOIN ticket t ON t.id = b.blocked_id WHERE b.blocker_id = ?", [id]),
+    own.parentId ? query("SELECT id, number, title, stage FROM ticket WHERE id = ?", [own.parentId]) : Promise.resolve([]),
+    query("SELECT * FROM ticket WHERE parent_id = ? AND project_id = ? ORDER BY number", [id, own.projectId]),
+    boardRules(own.projectId),
+  ]);
+  const threadById = await liveThreads([own.projectId]);
+  const missing = links.map((link) => String(link.thread_id)).filter((id) => !threadById.has(id));
+  let unknownIds = new Set();
+  if (missing.length) {
+    const loaded = await readLinked(missing);
+    for (const [id, thread] of loaded.byId) threadById.set(id, thread);
+    unknownIds = loaded.unknown;
+  }
+  const live = [];
+  const archivedByDone = [];
+  let updatedAt = own.updatedAt;
+  for (const link of links) {
+    const thread = threadById.get(String(link.thread_id));
+    if (!thread || thread.visibility === "hidden") continue;
+    if (thread.archivedAt === null) {
+      live.push(thread);
+      if (Number(thread.updatedAt) > updatedAt) updatedAt = Number(thread.updatedAt);
+    } else if (Number(link.archived_by_done) === 1) archivedByDone.push(thread);
+  }
+  const childIds = childRows.map((row) => String(row.id));
+  const childBlocks = childIds.length
+    ? await query(`SELECT b.blocked_id, t.id AS blocker_id, t.stage FROM ticket_block b JOIN ticket t ON t.id = b.blocker_id WHERE b.blocked_id IN (${marks(childIds.length)})`, childIds)
+    : [];
+  const childById = new Map(childRows.map((row) => [String(row.id), ticket(row)]));
+  for (const block of childBlocks) {
+    const child = childById.get(String(block.blocked_id));
+    if (child) child.blockedBy = [...(child.blockedBy ?? []), { id: String(block.blocker_id), stage: String(block.stage) }];
+  }
+  const subTickets = childRows.map((row) => childById.get(String(row.id)));
+  const [comments, stageHistory, backlogRows, wipRows] = await Promise.all([
+    query("SELECT * FROM comment WHERE ticket_id = ? ORDER BY created_at, id", [id]),
+    query("SELECT stage, resolution, at FROM stage_history WHERE ticket_id = ? ORDER BY at, id", [id]),
+    own.stage === "backlog"
+      ? query("SELECT id, project_id, stage, proposed, rank, number FROM ticket WHERE project_id = ? AND stage = 'backlog'", [own.projectId])
+      : Promise.resolve([]),
+    rules.wipLimit !== null
+      ? query("SELECT COUNT(*) AS n FROM ticket WHERE project_id = ? AND stage = 'in-progress'", [own.projectId])
+      : Promise.resolve([]),
+  ]);
+  const found = {
+    ...own, threads: live, archivedByDone,
+    threadsUnknown: links.some((link) => unknownIds.has(String(link.thread_id))),
+    links: links.map((link) => ({ threadId: String(link.thread_id), persona: link.persona })),
+    handoff: handoffOf(handoffs[0], sourceRows),
+    updatedAt,
+    blockedBy: blockRows.map((row) => ({ id: String(row.id), number: Number(row.number), title: String(row.title), stage: String(row.stage) })),
+    blocks: blockedRows.map((row) => ({ id: String(row.id), number: Number(row.number), title: String(row.title), stage: String(row.stage) })),
+  };
+  const parent = parentRow[0] ?? null;
   const days = found.stage === "in-progress" || found.stage === "review" ? daysInStage(found.stageAt) : null;
-  const parent = found.parentId ? data.tickets.find(t => t.id === found.parentId) : null;
+  const facts = ticketFacts(own, { criteria: true, start: found.stage === "backlog" });
   return {
     ...found,
-    comments: (await query("SELECT * FROM comment WHERE ticket_id = ? ORDER BY created_at, id", [id])).map(row => ({
+    comments: comments.map(row => ({
       id: String(row.id), body: String(row.body), threadId: row.thread_id == null ? null : String(row.thread_id),
       persona: row.persona == null ? null : String(row.persona), githubLogin: row.github_login == null ? null : String(row.github_login),
       createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
     })),
-    subTickets: data.tickets.filter(t => t.parentId === id).sort((a, b) => a.number - b.number),
-    parent: parent ? { id: parent.id, number: parent.number, title: parent.title, stage: parent.stage } : null,
-    acceptanceCriteria: acceptanceCriteria(found.description),
-    startProblem: found.stage === "backlog" ? startProblem(found) : null,
+    subTickets,
+    parent: parent ? { id: String(parent.id), number: Number(parent.number), title: String(parent.title), stage: String(parent.stage) } : null,
+    acceptanceCriteria: facts.acceptanceCriteria,
+    startProblem: facts.startProblem,
     daysInStage: days,
     ageWarnDays: rules.ageWarnDays,
     titleWarning: looksLikeUserStory(found.title) ? USER_STORY_WARNING : null,
-    wip: rules.wipLimit !== null ? { count: data.tickets.filter(t => t.stage === "in-progress").length, limit: rules.wipLimit } : null,
-    backlogRank: backlogRank(data.tickets, id),
-    stageHistory: (await query("SELECT stage, resolution, at FROM stage_history WHERE ticket_id = ? ORDER BY at, id", [id]))
-      .map(row => ({ stage: String(row.stage), resolution: String(row.resolution), at: Number(row.at) })),
+    wip: rules.wipLimit !== null ? { count: Number(wipRows[0]?.n ?? 0), limit: rules.wipLimit } : null,
+    backlogRank: own.stage === "backlog"
+      ? backlogRank(backlogRows.map((row) => ({ id: String(row.id), projectId: String(row.project_id), stage: String(row.stage), proposed: Boolean(row.proposed), rank: row.rank == null ? null : Number(row.rank), number: Number(row.number) })), id)
+      : null,
+    stageHistory: stageHistory.map(row => ({ stage: String(row.stage), resolution: String(row.resolution), at: Number(row.at) })),
     handoffSources: handoffSources(found),
   };
 }

@@ -23,6 +23,12 @@ test('manifest panels and commands carry safe monochrome SVG icons', async () =>
     ...manifest.commands.map((command) => command.icon),
     ...manifest.ui.panels.map((panel) => panel.icon),
   ]);
+  const openTicket = manifest.commands.find((command) => command.id === "open-ticket");
+  assert.equal(openTicket?.header, undefined);
+  assert.equal(openTicket?.menu, true);
+  assert.equal(openTicket?.when, "thread");
+  assert.equal(manifest.ui.status, undefined, "the plugin asks for no activity strip item");
+  assert.equal(manifest.commands.find((command) => command.id === "open-board")?.when, "always");
   for (const rel of icons) {
     assert.match(rel, /^icons\/[a-z-]+\.svg$/);
     const svg = await readFile(new URL(`./${rel}`, import.meta.url), 'utf8');

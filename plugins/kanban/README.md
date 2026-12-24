@@ -45,6 +45,7 @@ the `openUrl` power (opens links in your browser).
 | Ranking | Drop a card on the top or bottom edge of a Backlog card. The order is the priority. |
 | Sub-tickets | Drop a card on the middle of another card. |
 | Threads | Drag a thread onto a card to attach it. A thread on no ticket is loose. |
+| New ticket | Use **New ticket** in the toolbar or press **C**, type a title, then press Enter. |
 | Start gates | A story needs acceptance criteria. A bug needs steps to reproduce, Expected and Actual. |
 | Handoff | Ask a thread for a handoff. Start the next thread from the handoff. |
 | GitHub | Link a repository. Import open issues once. Read the pull request of a branch. |
@@ -53,7 +54,8 @@ the `openUrl` power (opens links in your browser).
 | Task | How |
 | --- | --- |
 | Move a ticket | Drag the card onto a column, or run `kg kanban move <stage> [ticket]`. |
-| Open the ticket of the thread on screen | Press Command-I on macOS, or Control-I on Windows and Linux. |
+| Open the ticket of the thread on screen | Press Command-I on macOS, or Control-I on Windows and Linux, or choose **Kanban: open this thread's ticket** in the thread actions menu. |
+| Add a ticket quickly | Press **C** on the board, or click **New ticket** in the toolbar. |
 | Hand off to a new thread | Open the ticket, select **Hand off**, then choose a persona. |
 | Assign a persona | Set **Default persona** for a stage. Start a thread in that stage. |
 | Work with a personas repository | Set **Personas folder**. The plugin reads this folder and never writes to it. |
@@ -72,6 +74,7 @@ kg kanban repos import owner/name 123
 - `#N` is a ticket number in the project. A ticket id and a thread id also work.
 - Add `--json` for one JSON document.
 - Run `kg kanban --help` for every command.
+- Opening **Reviews** on a ticket reads changed files and `gh pr list`; the board does not run `gh` for a ticket you do not open.
 
 Settings:
 
@@ -81,7 +84,7 @@ Settings:
 | Personas folder | One markdown file for each persona. The plugin ships no personas. |
 | Default persona | The persona for a thread started in Backlog, In progress or Review. |
 | Auto-link GitHub remote | Link the remote of the project. |
-| Show the pull request of a ticket's branch | Turn this off to stop the `gh pr list` read. |
+| Show the pull request of a ticket's branch | Turn this off to stop the `gh pr list` read when Reviews opens. |
 | Agents add tickets | Turn this off to make an agent ticket a proposal. |
 | Agents move tickets | Turn this off to make an agent move a proposal. |
 | Agents can move to Done | Allow an agent to move to Done, delete a ticket or archive a thread. Done archives every live thread. |

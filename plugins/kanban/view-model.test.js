@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  HANDING_OFF, STATUS_WORD, cardPreview, commentAuthor, looseThreads, onBoard, rowActions,
+  HANDING_OFF, STATUS_WORD, boardView, cardPreview, commentAuthor, looseThreads, onBoard, rowActions,
   stamp, statusWord, ticketCount, ticketsIn, waitingTickets, withOtherThreads,
 } from "./view-model.js";
 
@@ -35,6 +35,25 @@ test("waiting tickets collect proposed-free needs-you tickets in stage order", (
   const proposed = ticket({ id: "tkt_3", number: 3, proposed: true });
   const waiting = waitingTickets({ tickets: [a, b, proposed], loose: [] }, "prj_1", new Set());
   assert.deepEqual(waiting.map((t) => t.id), ["tkt_1", "tkt_2"]);
+});
+
+test("boardView matches the separate column and waiting scans", () => {
+  const one = ticket({ id: "tkt_1", number: 1, title: "First", rank: 1 });
+  const two = ticket({ id: "tkt_2", projectId: "prj_2", number: 2, title: "Other", rank: 1, stage: "review" });
+  const three = ticket({ id: "tkt_3", number: 3, title: "Needs", rank: 2, stage: "review", pendingStage: "done" });
+  const loose = thread({ id: "thr_x", projectId: "prj_2", title: "Loose other" });
+  const data = { tickets: [one, two, three], loose: [loose] };
+  const shown = new Set(["prj_2"]);
+  const view = boardView(data, "prj_1", shown, "");
+  for (const stage of ["backlog", "in-progress", "review", "done"]) {
+    assert.deepEqual(view.columns[stage].map(item => item.id), ticketsIn(data, "prj_1", shown, stage, "").map(item => item.id));
+  }
+  assert.deepEqual(view.waiting.map(item => item.id), waitingTickets(data, "prj_1", shown).map(item => item.id));
+  assert.deepEqual(view.loose.map(item => item.id), looseThreads(data, "prj_1", shown, "").map(item => item.id));
+  assert.equal(view.count, ticketCount(data, "prj_1", shown, ""));
+  const searched = boardView(data, "prj_1", shown, "needs");
+  assert.deepEqual(searched.columns.review.map(item => item.id), ["tkt_3"]);
+  assert.equal(searched.count, 1);
 });
 
 test("a card preview keeps at most three lines", () => {

@@ -34,6 +34,35 @@ export function waitingTickets(data, projectId, shown) {
   return STAGES.flatMap(stage => ticketsIn(data, projectId, shown, stage, "").filter(ticket => !ticket.proposed && needsYou(ticket)));
 }
 
+/**
+ * One pass over the board for a render: sorted columns, waiting tickets, loose threads and counts.
+ * @param {{tickets: any[], loose: any[]}} data @param {string | null} projectId @param {Set<string>} shown @param {string} [search]
+ */
+export function boardView(data, projectId, shown, search = "") {
+  const shownSet = shown instanceof Set ? shown : new Set(shown);
+  const shownList = [...shownSet];
+  const needle = search.trim().toLowerCase();
+  const buckets = new Map(STAGES.map(stage => [stage, []]));
+  let count = 0;
+  for (const ticket of data.tickets) {
+    if (!onBoard(ticket, projectId, shownSet)) continue;
+    if (needle) {
+      const words = `#${ticket.number} ${ticket.title} ${ticket.threads.map(item => item.title).join(" ")}`.toLowerCase();
+      if (!words.includes(needle)) continue;
+    }
+    const bucket = buckets.get(ticket.stage);
+    if (!bucket) continue;
+    bucket.push(ticket);
+    count += 1;
+  }
+  const columns = {};
+  for (const stage of STAGES) columns[stage] = sortColumn(buckets.get(stage), stage, projectId, shownList);
+  const waiting = STAGES.flatMap(stage => columns[stage].filter(ticket => !ticket.proposed && needsYou(ticket)));
+  const loose = looseThreads(data, projectId, shownSet, search);
+  const wipCount = data.tickets.filter(ticket => ticket.projectId === projectId && ticket.stage === "in-progress").length;
+  return { columns, waiting, loose, count, wipCount };
+}
+
 /** @param {{tickets: any[], loose: any[]}} data @param {string | null} projectId @param {Set<string>} shown @param {string} [search] */
 export function looseThreads(data, projectId, shown, search = "") {
   return data.loose.filter(thread => (thread.projectId === projectId || shown.has(thread.projectId)) && threadMatches(thread, search));

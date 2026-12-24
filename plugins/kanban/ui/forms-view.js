@@ -84,11 +84,13 @@ function editFields(shell, ctx) {
     className: "primary small",
     onClick: async () => {
       const result = await ctx.sendAction("editTicket", { id: ticket.id, fields: { title: form.title, description: form.description } });
-      if (result && result.ok) {
-        ctx.ui.form = null;
-        ctx.render();
-      }
+      if (result && result.ok) ctx.closeForm();
     },
+  });
+  titleInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (!save.disabled) save.click();
   });
   const reason = el("div", "tiny form-reason");
   reason.id = "save-ticket-reason";
@@ -128,6 +130,7 @@ function threadFields(shell, ctx) {
   shell.append(textarea("Prompt for the new thread", form.prompt ?? "", (value) => { form.prompt = value; }, { id: "thread-prompt" }));
   const row = el("div", "row");
   const label = el("label", "tiny", "Persona");
+  label.htmlFor = "persona";
   const select = el("select", "kagan-select");
   select.id = "persona";
   select.setAttribute("aria-label", "Persona");
@@ -214,10 +217,9 @@ async function submitThread(ctx, take) {
       pendingMove: ui.pendingMove ?? null,
     };
   }
-  await ctx.sendAction(!take ? "startThread" : "startHandoff", payload);
-  ui.form = null;
-  ui.pendingMove = null;
-  ctx.render();
+  const result = await ctx.sendAction(!take ? "startThread" : "startHandoff", payload);
+  // A failed start keeps its prompt, and a form opened meanwhile is not this one's to close.
+  if (result?.ok && ui.form === form) ctx.closeForm();
 }
 
 /** @param {Element} shell @param {any} ctx */
@@ -231,10 +233,7 @@ function attachFields(shell, ctx) {
       className: "source-button",
       onClick: async () => {
         const result = await ctx.sendAction("attach", { ticketId: ticket.id, threadId: thread.id });
-        if (result && result.ok) {
-          ctx.ui.form = null;
-          ctx.render();
-        }
+        if (result && result.ok) ctx.closeForm();
       },
     }));
   }
@@ -251,11 +250,11 @@ function rulesFields(shell, ctx) {
   shell.append(tiny("For this project's tickets only."));
   const row1 = el("div", "form-row");
   row1.append(tiny("Days in a column before a warning"));
-  row1.append(input("Warning days", form.warnDays, (value) => { form.warnDays = value; }, { maxWidth: "5rem" }));
+  row1.append(input("Warning days", form.warnDays, (value) => { form.warnDays = value; }, { id: "rule-warn-days", maxWidth: "5rem" }));
   shell.append(row1);
   const row2 = el("div", "form-row");
   row2.append(tiny("Most tickets in In progress"));
-  row2.append(input("Work in progress limit", form.wipLimit, (value) => { form.wipLimit = value; }, { maxWidth: "5rem", placeholder: "Off" }));
+  row2.append(input("Work in progress limit", form.wipLimit, (value) => { form.wipLimit = value; }, { id: "rule-wip-limit", maxWidth: "5rem", placeholder: "Off" }));
   shell.append(row2);
   const actions = el("div", "form-actions");
   actions.append(closeButton(ctx));
@@ -268,10 +267,7 @@ function rulesFields(shell, ctx) {
       const raw = String(form.wipLimit ?? "").trim();
       const limit = raw === "" || raw.toLowerCase() === "off" ? null : Number(raw);
       const result = await ctx.sendAction("setBoardRules", { projectId: ctx.snapshot.projectId, ageWarnDays: days, wipLimit: limit });
-      if (result && result.ok) {
-        ctx.ui.form = null;
-        ctx.render();
-      }
+      if (result && result.ok) ctx.closeForm();
     },
   }));
   shell.append(actions);

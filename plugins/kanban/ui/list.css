@@ -9,10 +9,18 @@ body {
   flex-direction: column;
   padding: var(--space-xs) 0;
   outline: none;
+  container-type: inline-size;
+}
+
+.list-error[hidden] {
+  display: none;
 }
 
 .list-error {
-  display: block;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
   padding: 0 var(--space-sm) var(--space-xs);
 }
 
@@ -327,5 +335,16 @@ body {
   position: static;
   width: 200px;
   max-width: 100%;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--ink) 16%, transparent);
+}
+
+@container (max-width: 18rem) {
+  .project-row,
+  .other-row {
+    height: auto;
+    min-height: var(--row);
+    flex-wrap: wrap;
+    padding-top: var(--space-xs);
+    padding-bottom: var(--space-xs);
+  }
 }

@@ -19,52 +19,93 @@ export function parseKind(value, allowNone = false) {
   return value;
 }
 
+const HEADING = /^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/gm;
+const CRITERIA_ITEM = /^\s*[-*+]\s+\[([ xX])\]\s+\S/;
+
+/** @param {string} text @param {string[]} names */
+function sectionBodies(text, names) {
+  const wanted = new Map(names.map(name => [name.toLocaleLowerCase(), name]));
+  const found = new Map();
+  const heading = new RegExp(HEADING.source, "gm");
+  let match;
+  while ((match = heading.exec(text))) {
+    const name = wanted.get(match[2].toLocaleLowerCase());
+    if (name === undefined || found.has(name)) continue;
+    const level = match[1].length;
+    let start = heading.lastIndex;
+    if (text[start] === "\r") start += 1;
+    if (text[start] === "\n") start += 1;
+    let end = text.length;
+    heading.lastIndex = start;
+    let next;
+    while ((next = heading.exec(text))) {
+      if (next[1].length <= level) { end = next.index; break; }
+    }
+    if (end < text.length) {
+      if (end > start && text[end - 1] === "\n") end -= 1;
+      if (end > start && text[end - 1] === "\r") end -= 1;
+    }
+    let body = text.slice(start, end);
+    if (body.includes("\r")) body = body.replace(/\r\n?/g, "\n");
+    found.set(name, body);
+    if (end >= text.length) break;
+    heading.lastIndex = end;
+  }
+  return found;
+}
+
 /** @param {string} description @param {string} name */
 export function section(description, name) {
-  const lines = String(description ?? "").split(/\r?\n/);
-  const wanted = name.toLocaleLowerCase();
-  for (let index = 0; index < lines.length; index++) {
-    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(lines[index]);
-    if (!heading || heading[2].toLocaleLowerCase() !== wanted) continue;
-    const level = heading[1].length;
-    const body = [];
-    for (const line of lines.slice(index + 1)) {
-      const next = /^(#{1,6})\s/.exec(line);
-      if (next && next[1].length <= level) break;
-      body.push(line);
+  return sectionBodies(String(description ?? ""), [name]).get(name) ?? null;
+}
+
+/** @param {string} body */
+function countCriteria(body) {
+  let done = 0;
+  let total = 0;
+  let start = 0;
+  for (;;) {
+    const at = body.indexOf("\n", start);
+    const line = at < 0 ? body.slice(start) : body.slice(start, at);
+    const item = CRITERIA_ITEM.exec(line);
+    if (item) {
+      total += 1;
+      if (item[1] !== " ") done += 1;
     }
-    return body.join("\n");
+    if (at < 0) break;
+    start = at + 1;
   }
-  return null;
+  return { done, total };
 }
 
 /** @param {string} description */
 export function acceptanceCriteria(description) {
   const body = section(description, "Acceptance criteria");
-  if (body === null) return null;
-  let done = 0;
-  let total = 0;
-  for (const line of body.split("\n")) {
-    const item = /^\s*[-*+]\s+\[([ xX])\]\s+\S/.exec(line);
-    if (!item) continue;
-    total += 1;
-    if (item[1] !== " ") done += 1;
-  }
-  return { done, total };
+  return body === null ? null : countCriteria(body);
+}
+
+/** @param {string} description @param {{ bug?: boolean }} [options] */
+export function descriptionFacts(description, options = {}) {
+  const names = options.bug ? ["Acceptance criteria", ...BUG_SECTIONS] : ["Acceptance criteria"];
+  const bodies = sectionBodies(String(description ?? ""), names);
+  const body = bodies.get("Acceptance criteria");
+  const criteria = body === undefined ? null : countCriteria(body);
+  if (!options.bug) return { criteria, bugStart: undefined };
+  const missing = BUG_SECTIONS.filter(name => !bodies.get(name)?.replace(/^\s*\d+\.\s*$/gm, "").trim());
+  return { criteria, bugStart: missing.length ? `a bug needs "## ${missing.join("\", \"## ")}" filled in` : null };
+}
+
+/** @param {{ done: number, total: number } | null} criteria */
+export function criteriaProblem(criteria) {
+  if (!criteria) return "no \"## Acceptance criteria\" list";
+  if (criteria.total === 0) return "its \"## Acceptance criteria\" section has no \"- [ ]\" items";
+  return null;
 }
 
 /** @param {{kind: string | null, description: string}} ticket */
 export function startProblem(ticket) {
-  if (ticket.kind === "story") {
-    const criteria = acceptanceCriteria(ticket.description);
-    if (!criteria) return "no \"## Acceptance criteria\" list";
-    if (criteria.total === 0) return "its \"## Acceptance criteria\" section has no \"- [ ]\" items";
-    return null;
-  }
-  if (ticket.kind === "bug") {
-    const missing = BUG_SECTIONS.filter(name => !section(ticket.description, name)?.replace(/^\s*\d+\.\s*$/gm, "").trim());
-    return missing.length ? `a bug needs "## ${missing.join("\", \"## ")}" filled in` : null;
-  }
+  if (ticket.kind === "story") return criteriaProblem(descriptionFacts(ticket.description).criteria);
+  if (ticket.kind === "bug") return descriptionFacts(ticket.description, { bug: true }).bugStart ?? null;
   return null;
 }
 

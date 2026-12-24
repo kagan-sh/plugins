@@ -46,6 +46,11 @@ export function ticketMatches(ticket, search) {
 
 const WORKING = new Set(["starting", "active", "stopping"]);
 
+/** The start gate computed by board data, or the shared rule for a ticket that carries its description. */
+function startIssue(ticket) {
+  return Object.hasOwn(ticket, "startProblem") ? ticket.startProblem : startProblem(ticket);
+}
+
 /** A Done ticket's threads are archived; these are the ones leaving Done brings back. */
 export function handoffSources(ticket) {
   return ticket.stage === "done" ? (ticket.archivedByDone ?? []) : (ticket.threads ?? []);
@@ -88,9 +93,9 @@ export function planMove(ticket, stage, resolution = "done") {
   if (resolution !== "done" && resolution !== "wont-do") return { action: "refuse", reason: "Unknown resolution" };
   if (resolution === "wont-do" && stage !== "done") return { action: "refuse", reason: "Won't do only applies to a move to Done" };
   if (ticket.stage === stage && (stage !== "done" || (ticket.resolution ?? "done") === resolution)) return { action: "ignore" };
-  const problem = isGated(ticket.stage, stage, resolution) ? startProblem(ticket) : null;
+  const problem = isGated(ticket.stage, stage, resolution) ? startIssue(ticket) : null;
   if (problem) return { action: "refuse", reason: `Can't start #${ticket.number}: ${problem}.` };
-  const live = handoffSources(ticket).length > 0;
+  const live = handoffSources(ticket).length > 0 || Boolean(ticket.threadsUnknown);
   if (stage === "done" && ticket.stage !== "done" && live) return { action: "confirm-done", stage, resolution };
   if (resolution !== "wont-do" && (stage === "in-progress" || stage === "review") && live) return { action: "handoff", stage, resolution };
   return { action: "move", stage, resolution };
@@ -250,9 +255,8 @@ export function linkProblem(ticket, other, verb = "nest") {
   return null;
 }
 
-/** @param {readonly any[]} tickets @param {string} ticketId @param {string} blockerId */
-export function canBlock(tickets, ticketId, blockerId) {
-  const byId = new Map(tickets.map(ticket => [ticket.id, ticket]));
+/** @param {readonly any[]} tickets @param {string} ticketId @param {string} blockerId @param {Map<string, any>} [byId] */
+export function canBlock(tickets, ticketId, blockerId, byId = new Map(tickets.map(ticket => [ticket.id, ticket]))) {
   const ticket = byId.get(ticketId);
   const blocker = byId.get(blockerId);
   if (!ticket || !blocker || linkProblem(ticket, blocker, "block") !== null) return false;
@@ -293,9 +297,8 @@ export function threadStatusLine(threads) {
   return parts.length ? `Thread status · ${parts.join(" · ")}` : null;
 }
 
-/** @param {string} description @param {string | null} kind */
-export function criteriaLine(description, kind) {
-  const counted = acceptanceCriteria(description);
+/** @param {string} description @param {string | null} kind @param {{done: number, total: number} | null} [counted] */
+export function criteriaLine(description, kind, counted = acceptanceCriteria(description)) {
   if (!counted || (counted.total === 0 && kind !== "story")) return null;
   return `AC ${counted.done}/${counted.total}`;
 }
@@ -325,9 +328,8 @@ function refuse(reason) {
   return { action: "refuse", reason, label: reason };
 }
 
-/** @param {readonly {id: string, projectId: string, proposed?: boolean, parentId?: string | null}[]} tickets @param {string} childId @param {string} parentId */
-export function canNest(tickets, childId, parentId) {
-  const byId = new Map(tickets.map(ticket => [ticket.id, ticket]));
+/** @param {readonly {id: string, projectId: string, proposed?: boolean, parentId?: string | null}[]} tickets @param {string} childId @param {string} parentId @param {Map<string, any>} [byId] */
+export function canNest(tickets, childId, parentId, byId = new Map(tickets.map(ticket => [ticket.id, ticket]))) {
   const child = byId.get(childId);
   const parent = byId.get(parentId);
   if (!child || !parent || linkProblem(child, parent) !== null) return false;
@@ -337,8 +339,88 @@ export function canNest(tickets, childId, parentId) {
   return true;
 }
 
-/** @param {string} threadId @param {readonly any[]} tickets @param {readonly any[]} loose */
-function projectOfThread(threadId, tickets, loose) {
+/**
+ * All parent, child and blocker candidates for one ticket in one pass.
+ * @param {readonly any[]} tickets
+ * @param {any} ticket
+ * @param {Map<string, any>} [byId]
+ */
+export function linkChoices(tickets, ticket, byId = new Map(tickets.map(item => [item.id, item]))) {
+  const children = new Map();
+  const blocksBy = new Map();
+  for (const item of tickets) {
+    if (item.parentId) {
+      const list = children.get(item.parentId);
+      if (list) list.push(item); else children.set(item.parentId, [item]);
+    }
+    for (const blocker of item.blockedBy ?? []) {
+      const list = blocksBy.get(blocker.id);
+      if (list) list.push(item); else blocksBy.set(blocker.id, [item]);
+    }
+  }
+  const descendants = new Set();
+  const childStack = [ticket.id];
+  for (let id = childStack.pop(); id !== undefined; id = childStack.pop()) {
+    for (const child of children.get(id) ?? []) {
+      if (descendants.has(child.id)) continue;
+      descendants.add(child.id);
+      childStack.push(child.id);
+    }
+  }
+  const ancestors = new Set();
+  for (let at = ticket.parentId ? byId.get(ticket.parentId) : null; at; at = at.parentId ? byId.get(at.parentId) : null) {
+    if (ancestors.has(at.id)) break;
+    ancestors.add(at.id);
+  }
+  const covered = new Set();
+  const blockStack = [ticket.id];
+  for (let id = blockStack.pop(); id !== undefined; id = blockStack.pop()) {
+    for (const blocked of blocksBy.get(id) ?? []) {
+      if (covered.has(blocked.id)) continue;
+      covered.add(blocked.id);
+      blockStack.push(blocked.id);
+    }
+  }
+  const parentChoices = [];
+  const childChoices = [];
+  const blockerChoices = [];
+  for (const item of tickets) {
+    if (item.id === ticket.id) continue;
+    if (!ticket.parentId && linkProblem(ticket, item) === null && !descendants.has(item.id)) parentChoices.push(item);
+    if (!item.parentId && linkProblem(item, ticket) === null && !ancestors.has(item.id)) childChoices.push(item);
+    if (linkProblem(ticket, item, "block") === null && !covered.has(item.id)) blockerChoices.push(item);
+  }
+  return { parentChoices, childChoices, blockerChoices };
+}
+
+/** Lookup maps shared by one board snapshot's drag and detail checks. */
+export function boardIndex(tickets, loose = []) {
+  const byId = new Map();
+  const children = new Map();
+  const threadHome = new Map();
+  const threadProject = new Map();
+  for (const ticket of tickets) {
+    byId.set(ticket.id, ticket);
+    if (ticket.parentId) {
+      const list = children.get(ticket.parentId);
+      if (list) list.push(ticket); else children.set(ticket.parentId, [ticket]);
+    }
+    for (const thread of ticket.threads ?? []) {
+      threadHome.set(thread.id, ticket);
+      threadProject.set(thread.id, thread.projectId ?? ticket.projectId);
+    }
+  }
+  const looseById = new Map();
+  for (const thread of loose) {
+    looseById.set(thread.id, thread);
+    threadProject.set(thread.id, thread.projectId);
+  }
+  return { byId, children, threadHome, threadProject, looseById };
+}
+
+/** @param {string} threadId @param {readonly any[]} tickets @param {readonly any[]} loose @param {ReturnType<typeof boardIndex>} [index] */
+function projectOfThread(threadId, tickets, loose, index) {
+  if (index) return index.threadProject.get(threadId) ?? null;
   for (const ticket of tickets) {
     const thread = (ticket.threads ?? []).find(item => item.id === threadId);
     if (thread) return thread.projectId ?? ticket.projectId;
@@ -350,16 +432,16 @@ function projectOfThread(threadId, tickets, loose) {
 function moveDecision(ticket, stage) {
   if (ticket.proposed) return refuse("Accept the proposed ticket first");
   if (ticket.stage === stage) return IGNORE;
-  const problem = isGated(ticket.stage, stage, "done") ? startProblem(ticket) : null;
+  const problem = isGated(ticket.stage, stage, "done") ? startIssue(ticket) : null;
   if (problem) return refuse(`Can't start #${ticket.number}: ${problem}.`);
   return { action: "move", id: ticket.id, stage, label: `Drop to move to ${TITLES[stage]}` };
 }
 
-/** @param {string} threadId @param {any} card @param {readonly any[]} tickets @param {readonly any[]} loose */
-function dropThreadOnCard(threadId, card, tickets, loose) {
+/** @param {string} threadId @param {any} card @param {readonly any[]} tickets @param {readonly any[]} loose @param {any} [index] */
+function dropThreadOnCard(threadId, card, tickets, loose, index) {
   if ((card.threads ?? []).some(thread => thread.id === threadId)) return IGNORE;
   if (card.proposed || card.stage === "done") return refuse("Accept or reopen the ticket before attaching a thread");
-  const projectId = projectOfThread(threadId, tickets, loose);
+  const projectId = projectOfThread(threadId, tickets, loose, index);
   if (projectId && projectId !== card.projectId) return refuse("Attach a thread from the same project as the ticket");
   return { action: "attach", ticketId: card.id, threadId, label: "Drop to add the thread" };
 }
@@ -367,14 +449,14 @@ function dropThreadOnCard(threadId, card, tickets, loose) {
 /**
  * Card is the innermost drop target: other ticket drops still move to its stage.
  * Top and bottom of a Backlog card rank; middle nests when allowed.
- * @param {string} payload @param {"top"|"middle"|"bottom"|null} side @param {any} card @param {readonly any[]} tickets @param {readonly any[]} [loose]
+ * @param {string} payload @param {"top"|"middle"|"bottom"|null} side @param {any} card @param {readonly any[]} tickets @param {readonly any[]} [loose] @param {any} [index]
  */
-export function dropOnCard(payload, side, card, tickets, loose = []) {
+export function dropOnCard(payload, side, card, tickets, loose = [], index = null) {
   if (!side) return IGNORE;
   const parsed = parseDrag(payload);
   if (!parsed || !card) return IGNORE;
-  if (parsed.kind === "thread") return dropThreadOnCard(parsed.id, card, tickets, loose);
-  const dragged = tickets.find(ticket => ticket.id === parsed.id);
+  if (parsed.kind === "thread") return dropThreadOnCard(parsed.id, card, tickets, loose, index);
+  const dragged = index ? index.byId.get(parsed.id) : tickets.find(ticket => ticket.id === parsed.id);
   if (!dragged || dragged.id === card.id) return IGNORE;
   if (dragged.proposed) return refuse("Accept the proposed ticket first");
   if (side !== "middle" && dragged.stage === "backlog" && card.stage === "backlog" && dragged.projectId === card.projectId && !card.proposed) {
@@ -386,54 +468,85 @@ export function dropOnCard(payload, side, card, tickets, loose = []) {
       label: `Drop to rank it ${above ? "above" : "below"} #${card.number}`,
     };
   }
-  if (side === "middle" && canNest(tickets, dragged.id, card.id)) {
+  if (side === "middle" && canNest(tickets, dragged.id, card.id, index?.byId)) {
     return { action: "nest", id: dragged.id, parentId: card.id, label: "Drop to make it a sub-ticket" };
   }
   return moveDecision(dragged, card.stage);
 }
 
-/** @param {string} payload @param {string} stage @param {readonly any[]} tickets */
-export function dropOnColumn(payload, stage, tickets) {
+/** @param {string} payload @param {string} stage @param {readonly any[]} tickets @param {any} [index] */
+export function dropOnColumn(payload, stage, tickets, index = null) {
   const parsed = parseDrag(payload);
   if (!parsed || !STAGES.includes(stage)) return IGNORE;
   if (parsed.kind === "thread") {
     if (stage === "done") return refuse("Create a ticket before moving it to Done");
-    const home = tickets.find(ticket => (ticket.threads ?? []).some(thread => thread.id === parsed.id));
+    const home = index ? index.threadHome.get(parsed.id) : tickets.find(ticket => (ticket.threads ?? []).some(thread => thread.id === parsed.id));
     if (home?.stage === stage) return IGNORE;
     const label = stage === "backlog" ? "Drop to make a ticket" : `Drop to make a ticket in ${TITLES[stage]}`;
     return { action: "create", threadId: parsed.id, stage, label };
   }
-  const dragged = tickets.find(ticket => ticket.id === parsed.id);
+  const dragged = index ? index.byId.get(parsed.id) : tickets.find(ticket => ticket.id === parsed.id);
   if (!dragged) return IGNORE;
   return moveDecision(dragged, stage);
 }
 
-/** @param {string} payload @param {readonly any[]} tickets */
-export function dropOnLoose(payload, tickets) {
+/** @param {string} payload @param {readonly any[]} tickets @param {any} [index] */
+export function dropOnLoose(payload, tickets, index = null) {
   const parsed = parseDrag(payload);
   if (!parsed || parsed.kind !== "thread") return IGNORE;
-  const home = tickets.find(ticket => (ticket.threads ?? []).some(thread => thread.id === parsed.id));
+  const home = index ? index.threadHome.get(parsed.id) : tickets.find(ticket => (ticket.threads ?? []).some(thread => thread.id === parsed.id));
   if (!home) return IGNORE;
   return { action: "detach", threadId: parsed.id, label: "Drop to take it off its ticket" };
 }
 
 export function sidebarRows(projects, tickets, live, activeProject, expanded, collapsed, frozen = []) {
-  const byId = new Map(live.filter(t => !t.archivedAt && t.visibility !== "hidden").map(t => [t.id, t]));
-  const linked = new Set(tickets.flatMap(t => t.links.map(l => l.threadId)));
+  const byId = new Map();
+  for (const t of live) if (!t.archivedAt && t.visibility !== "hidden") byId.set(t.id, t);
+  const linked = new Set();
+  const ticketsByProject = new Map();
+  for (const t of tickets) {
+    for (const link of t.links) linked.add(link.threadId);
+    const list = ticketsByProject.get(t.projectId);
+    if (list) list.push(t); else ticketsByProject.set(t.projectId, [t]);
+  }
+  const looseByProject = new Map();
+  for (const t of byId.values()) {
+    if (linked.has(t.id)) continue;
+    const list = looseByProject.get(t.projectId);
+    if (list) list.push(t); else looseByProject.set(t.projectId, [t]);
+  }
   const previous = new Map(frozen.map((id, ix) => [id, ix]));
   const rows = [];
   const place = { review: 0, "in-progress": 1, backlog: 2, thread: 3 };
+  const rank = r => r.needs ? 0 : r.pinned ? 1 : 2 + r.place;
+  const ordered = list => {
+    const natural = [...list].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+    const known = natural.filter(r => previous.has(r.id)).sort((a, b) => previous.get(a.id) - previous.get(b.id));
+    let ix = 0;
+    return natural.map(r => previous.has(r.id) ? known[ix++] : r);
+  };
   for (const project of projects) {
-    const items = tickets.filter(t => t.projectId === project.id && t.stage !== "done").map(t => {
-      const threads = t.links.map(l => byId.get(l.threadId)).filter(Boolean);
-      return { kind: "ticket", id: t.id, ticket: { ...t, threads }, threads, thread: target(threads), depth: 0, place: place[t.stage], needs: needsYou({ ...t, threads }), pinned: threads.some(t => t.pinned), updatedAt: Math.max(t.updatedAt, ...threads.map(t => t.updatedAt)) };
+    const items = [];
+    for (const t of ticketsByProject.get(project.id) ?? []) {
+      if (t.stage === "done") continue;
+      const threads = [];
+      for (const link of t.links) {
+        const thread = byId.get(link.threadId);
+        if (thread) threads.push(thread);
+      }
       // A Backlog ticket waits there until a thread works on it, so the list only shows it once one does.
-    }).filter(row => row.ticket.stage !== "backlog" || row.threads.length > 0);
+      if (t.stage === "backlog" && !threads.length) continue;
+      let updatedAt = t.updatedAt;
+      for (const thread of threads) if (thread.updatedAt > updatedAt) updatedAt = thread.updatedAt;
+      items.push({ kind: "ticket", id: t.id, ticket: { ...t, threads }, threads, thread: target(threads), depth: 0, place: place[t.stage], needs: needsYou({ ...t, threads }), pinned: threads.some(item => item.pinned), updatedAt });
+    }
     const listed = new Map(items.map(r => [r.id, r]));
     const children = new Map();
     for (const item of items) {
       const parent = listed.get(item.ticket.parentId);
-      if (parent) children.set(parent.id, [...(children.get(parent.id) ?? []), item]);
+      if (!parent) continue;
+      const list = children.get(parent.id);
+      if (list) list.push(item); else children.set(parent.id, [item]);
     }
     const family = item => {
       for (const child of children.get(item.id) ?? []) {
@@ -443,25 +556,19 @@ export function sidebarRows(projects, tickets, live, activeProject, expanded, co
         item.updatedAt = Math.max(item.updatedAt, child.updatedAt);
       }
     };
-    const roots = items.filter(r => !listed.has(r.ticket.parentId));
-    roots.forEach(family);
-    const loose = [...byId.values()].filter(t => t.projectId === project.id && !linked.has(t.id)).map(t => ({ kind: "thread", id: t.id, thread: t, ticket: null, needs: Boolean(attention(t)), pinned: t.pinned, updatedAt: t.updatedAt, place: place.thread, depth: 0 }));
+    for (const item of items) if (!listed.has(item.ticket.parentId)) family(item);
+    const loose = (looseByProject.get(project.id) ?? []).map(t => ({ kind: "thread", id: t.id, thread: t, ticket: null, needs: Boolean(attention(t)), pinned: t.pinned, updatedAt: t.updatedAt, place: place.thread, depth: 0 }));
     if (!items.length && !loose.length && project.id !== activeProject) continue;
     rows.push({ kind: "project", id: project.id, project, needs: [...items, ...loose].filter(r => r.needs).length });
     if (collapsed.has(project.id)) continue;
-    const ordered = list => {
-      const rank = r => r.needs ? 0 : r.pinned ? 1 : 2 + r.place;
-      const natural = [...list].sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
-      const known = natural.filter(r => previous.has(r.id)).sort((a, b) => previous.get(a.id) - previous.get(b.id));
-      let ix = 0;
-      return natural.map(r => previous.has(r.id) ? known[ix++] : r);
-    };
     const emit = (item, depth) => {
       rows.push({ ...item, depth });
       if (!item.ticket) return;
       if (expanded.has(item.id)) for (const thread of item.threads) rows.push({ kind: "ticket-thread", id: `child:${thread.id}`, ticket: item.ticket, thread, depth: depth + 1, needs: Boolean(attention(thread)) });
       for (const child of ordered(children.get(item.id) ?? [])) emit(child, depth + 1);
     };
+    const roots = [];
+    for (const item of items) if (!listed.has(item.ticket.parentId)) roots.push(item);
     for (const item of ordered([...roots, ...loose])) emit(item, 0);
   }
   return rows;

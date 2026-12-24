@@ -47,3 +47,32 @@ test("a Done or proposed parent does not take a new child", async () => {
   await joinParentTicket("thr_c3");
   assert.equal(await store.ticketOfThread("thr_c3"), null);
 });
+
+test("opening the board opens the shown project's board, not a ticket that needs you", async () => {
+  const host = await import("./test/support/kagan-host.js");
+  const { handleCommand } = await import("./main.js");
+  const own = await project();
+  const other = await project();
+  const ticket = await store.createTicket({ projectId: own, title: "Needs a look", kind: "task" });
+  await store.proposeMove(ticket.id, "in-progress");
+  const elsewhere = await store.createTicket({ projectId: other, title: "Elsewhere needs you", kind: "task" });
+  await store.proposeMove(elsewhere.id, "review");
+  host.reset();
+  await handleCommand({ command: "open-board", projectId: other });
+  assert.deepEqual(host.state.openedPanels.at(-1), {
+    id: "board",
+    props: { projectId: other, ticketId: undefined },
+  });
+});
+
+test("a repeated busy mark does not wake watchers", async () => {
+  const { handleEvent } = await import("./main.js");
+  const threadId = `thr_busy_${Math.random().toString(36).slice(2, 8)}`;
+  const start = store.currentGeneration();
+  await handleEvent({ type: "thread.turn.started", threadId });
+  assert.equal(store.currentGeneration(), start + 1);
+  await handleEvent({ type: "thread.turn.started", threadId });
+  assert.equal(store.currentGeneration(), start + 1);
+  await handleEvent({ type: "thread.turn.ended", threadId });
+  assert.equal(store.currentGeneration(), start + 2);
+});

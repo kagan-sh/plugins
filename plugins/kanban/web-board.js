@@ -16,6 +16,7 @@ const BOARD_PANEL = "board";
 
 const board = {
   initialized: false,
+  attached: false,
   initPromise: null,
   busy: false,
   error: "",
@@ -39,6 +40,10 @@ const board = {
   pullsError: null,
   ticketRepos: [],
   changes: [],
+  reviewsWanted: false,
+  reviewsKey: null,
+  reviewsLoading: false,
+  reviewsToken: 0,
   personas: [],
   prepared: null,
   preparedNonce: 0,
@@ -72,6 +77,7 @@ function boardSnapshot() {
     pullsError: board.pullsError,
     ticketRepos: board.ticketRepos,
     changes: board.changes,
+    reviewsLoading: board.reviewsLoading,
     prepared: board.prepared,
     requestedMove: board.requestedMove,
     requestedStart: board.requestedStart,
@@ -86,7 +92,7 @@ const panel = panelController({
   refresh: refreshBoard,
   before: () => { board.note = ""; },
 });
-const { send, schedulePush: scheduleBoardPush, scheduleRefresh: scheduleBoardRefresh, act, actBackground } = panel;
+const { send, schedulePush: scheduleBoardPush, scheduleRefresh: scheduleBoardRefresh, refreshNow: refreshBoardNow, act, actBackground, clearError, dismissError } = panel;
 
 function rememberBoard() {
   return store.kvSet("board", JSON.stringify({
@@ -96,74 +102,110 @@ function rememberBoard() {
   }));
 }
 
-async function loadExtras(ticket) {
-  const key = `seen:${ticket.id}`;
-  const since = Number(await store.kvGet(key)) || 0;
-  let briefing = null;
-  let seenAt = 0;
-  if (!since) {
-    await store.kvSet(key, String(Date.now()));
-  } else {
-    const comments = (ticket.comments ?? []).filter((comment) => Number(comment.createdAt) > since)
-      .map((comment) => ({ body: String(comment.body), createdAt: Number(comment.createdAt), persona: comment.persona ?? null }));
-    const events = [];
-    for (const thread of ticket.threads.slice(0, 6)) {
-      const found = await threads.events(thread.id, { limit: 24, order: "desc" }).catch(() => []);
-      for (const event of found) {
-        const data = /** @type {any} */ (event.data ?? {});
-        if (data.role === "user" && typeof data.text === "string" && Number(event.at) > since) {
-          events.push({ text: data.text, at: Number(event.at), role: "user" });
-        }
-      }
-    }
-    briefing = briefingOf({
-      comments,
-      events,
-      threads: ticket.threads.filter((thread) => (thread.lastReadAt ?? 0) < thread.latestAttentionAt || thread.status === "error")
-        .map((thread) => ({ id: thread.id, title: thread.title, attention: thread.status === "error" ? "error" : "unread", at: thread.updatedAt })),
-    });
-    seenAt = since;
-  }
-  const pulse = host.settings().showPullRequests === false
-    ? { pulls: [], error: null }
-    : await github.pullRequests(ticket).catch((error) => ({ pulls: [], error: errorText(error) }));
-  const ticketRepos = await store.listRepos(ticket.projectId);
-  const changes = [];
-  for (const thread of ticket.threads) {
-    const changed = await threads.changes(thread.id, "branch").catch(() => null);
-    if (changed?.repository) changes.push({ threadId: thread.id, title: thread.title, added: changed.added, removed: changed.removed, base: changed.base });
-  }
-  return { briefing, seenAt, pulls: pulse.pulls, pullsError: pulse.error, ticketRepos, changes };
+function clearTicketExtras() {
+  board.ticket = null;
+  board.extrasKey = null;
+  board.extrasTicketId = null;
+  board.extrasToken += 1;
+  board.reviewsToken += 1;
+  board.reviewsKey = null;
+  board.reviewsWanted = false;
+  board.reviewsLoading = false;
+  board.briefing = null;
+  board.seenAt = 0;
+  board.pulls = [];
+  board.pullsError = null;
+  board.ticketRepos = [];
+  board.changes = [];
 }
 
-function startExtras(ticket, key) {
+async function loadBriefing(ticket) {
+  const key = `seen:${ticket.id}`;
+  const since = Number(await store.kvGet(key)) || 0;
+  if (!since) {
+    await store.kvSet(key, String(Date.now()));
+    return { briefing: null, seenAt: 0 };
+  }
+  const comments = (ticket.comments ?? []).filter((comment) => Number(comment.createdAt) > since)
+    .map((comment) => ({ body: String(comment.body), createdAt: Number(comment.createdAt), persona: comment.persona ?? null }));
+  const changed = ticket.threads
+    .filter((thread) => Number(thread.updatedAt) > since || thread.status === "error")
+    .slice(0, 6);
+  const foundLists = await Promise.all(changed.map((thread) => threads.events(thread.id, { limit: 24, order: "desc" }).catch(() => [])));
+  const events = [];
+  for (const found of foundLists) {
+    for (const event of found) {
+      const data = /** @type {any} */ (event.data ?? {});
+      if (data.role === "user" && typeof data.text === "string" && Number(event.at) > since) {
+        events.push({ text: data.text, at: Number(event.at), role: "user" });
+      }
+    }
+  }
+  const briefing = briefingOf({
+    comments,
+    events,
+    threads: ticket.threads.filter((thread) => (thread.lastReadAt ?? 0) < thread.latestAttentionAt || thread.status === "error")
+      .map((thread) => ({ id: thread.id, title: thread.title, attention: thread.status === "error" ? "error" : "unread", at: thread.updatedAt })),
+  });
+  return { briefing, seenAt: since };
+}
+
+function startBriefing(ticket, key) {
   if (board.extrasKey === key) return;
   board.extrasKey = key;
   if (board.extrasTicketId !== ticket.id) {
     board.extrasTicketId = ticket.id;
     board.briefing = null;
     board.seenAt = 0;
-    board.pulls = [];
-    board.pullsError = null;
-    board.ticketRepos = [];
-    board.changes = [];
   }
   const token = ++board.extrasToken;
   board.extrasLoading = true;
-  void loadExtras(ticket).then((extras) => {
+  void loadBriefing(ticket).then((extras) => {
     if (token !== board.extrasToken || board.ticket?.id !== ticket.id) return;
     board.briefing = extras.briefing;
     board.seenAt = extras.seenAt;
-    board.pulls = extras.pulls;
-    board.pullsError = extras.pullsError;
-    board.ticketRepos = extras.ticketRepos;
-    board.changes = extras.changes;
     board.extrasLoading = false;
     scheduleBoardPush();
   }, (error) => {
     if (token !== board.extrasToken) return;
     board.extrasLoading = false;
-    host.log("warn", `Couldn't load ticket extras: ${error}`);
+    host.log("warn", `Couldn't load the ticket briefing: ${error}`);
+    scheduleBoardPush();
+  });
+}
+
+async function loadReviews(ticket) {
+  const pulse = host.settings().showPullRequests === false
+    ? { pulls: [], error: null }
+    : await github.pullRequests(ticket).catch((error) => ({ pulls: [], error: errorText(error) }));
+  const ticketRepos = await store.listRepos(ticket.projectId);
+  const changedLists = await Promise.all(ticket.threads.map((thread) => threads.changes(thread.id, "branch").catch(() => null)));
+  const changes = [];
+  ticket.threads.forEach((thread, index) => {
+    const changed = changedLists[index];
+    if (changed?.repository) changes.push({ threadId: thread.id, title: thread.title, added: changed.added, removed: changed.removed, base: changed.base });
+  });
+  return { pulls: pulse.pulls, pullsError: pulse.error, ticketRepos, changes };
+}
+
+function startReviews(ticket, key) {
+  if (board.reviewsKey === key) return;
+  board.reviewsKey = key;
+  board.reviewsLoading = true;
+  const token = ++board.reviewsToken;
+  void loadReviews(ticket).then((reviews) => {
+    if (token !== board.reviewsToken || board.ticket?.id !== ticket.id) return;
+    board.pulls = reviews.pulls;
+    board.pullsError = reviews.pullsError;
+    board.ticketRepos = reviews.ticketRepos;
+    board.changes = reviews.changes;
+    board.reviewsLoading = false;
+    scheduleBoardPush();
+  }, (error) => {
+    if (token !== board.reviewsToken) return;
+    board.reviewsLoading = false;
+    board.pullsError = errorText(error);
+    host.log("warn", `Couldn't load ticket reviews: ${error}`);
     scheduleBoardPush();
   });
 }
@@ -173,38 +215,42 @@ async function refreshBoard() {
     const projects = await threads.projects();
     if (!projects.some((project) => project.id === board.projectId)) board.projectId = projects[0]?.id ?? null;
     board.projects = projects;
-    const data = await boardData.board(projects.map((project) => project.id));
+    const visible = [...new Set([board.projectId, ...board.shown].filter(Boolean))];
+    const ids = visible.length ? visible : projects.slice(0, 1).map((project) => project.id);
+    const [data, repos, rules] = await Promise.all([
+      boardData.board(ids, { compact: true, links: false }),
+      board.projectId ? store.listRepos(board.projectId) : Promise.resolve([]),
+      Promise.all(ids.map(async (id) => [id, await store.boardRules(id)])),
+    ]);
     board.data = data;
-    board.repos = board.projectId ? await store.listRepos(board.projectId) : [];
-    const ids = [...new Set([board.projectId, ...board.shown, ...data.tickets.map((ticket) => ticket.projectId)].filter(Boolean))];
-    const rules = {};
-    for (const id of ids) rules[id] = await store.boardRules(id);
-    board.rules = rules;
+    board.repos = repos;
+    board.rules = Object.fromEntries(rules);
     board.error = "";
   } catch (error) {
     board.error = errorText(error);
   }
   if (board.ticketId) {
-    const before = board.ticket?.updatedAt;
+    const previousId = board.ticket?.id ?? null;
     try {
       const ticket = await boardData.detail(board.ticketId);
       board.ticket = ticket;
       const key = `${ticket.id}:${ticket.updatedAt}`;
-      if (before !== ticket.updatedAt || board.extrasKey !== key) startExtras(ticket, key);
+      if (previousId !== ticket.id) {
+        board.reviewsKey = null;
+        board.reviewsLoading = false;
+        board.reviewsToken += 1;
+        board.pulls = [];
+        board.pullsError = null;
+        board.ticketRepos = [];
+        board.changes = [];
+      }
+      if (board.extrasKey !== key) startBriefing(ticket, key);
+      if (board.reviewsWanted && board.reviewsKey !== key) startReviews(ticket, key);
     } catch (error) {
       board.error = `Couldn't read #${board.ticketId}: ${errorText(error)}`;
     }
-  } else {
-    board.ticket = null;
-    board.extrasKey = null;
-    board.extrasTicketId = null;
-    board.extrasToken += 1;
-    board.briefing = null;
-    board.seenAt = 0;
-    board.pulls = [];
-    board.pullsError = null;
-    board.ticketRepos = [];
-    board.changes = [];
+  } else if (board.ticket || board.extrasKey || board.pulls.length || board.changes.length) {
+    clearTicketExtras();
   }
   try {
     await handoff.expireHandoffs();
@@ -249,7 +295,6 @@ async function ensureBoardInit() {
     applyContext(host.context());
     await refreshBoard();
     board.initialized = true;
-    scheduleBoardPush();
   })().catch((error) => {
     board.initPromise = null;
     throw error;
@@ -259,7 +304,8 @@ async function ensureBoardInit() {
 
 async function boardOnContext(value) {
   applyContext(value);
-  await refreshBoard();
+  if (!board.initialized || !board.attached) return;
+  await refreshBoardNow(false);
   scheduleBoardPush();
 }
 
@@ -269,7 +315,7 @@ async function prepareBoard(payload) {
   const form = String(payload.form ?? "");
   const ticketId = payload.ticketId ? String(payload.ticketId) : null;
   let personaError = "";
-  const result = await act(async () => {
+  return act(async () => {
     if (ticketId) {
       if (board.ticketId !== ticketId) {
         board.ticketId = ticketId;
@@ -288,14 +334,8 @@ async function prepareBoard(payload) {
     board.personas = personas;
     board.preparedNonce += 1;
     board.prepared = { nonce: board.preparedNonce, form, personas, persona };
+    if (personaError) throw new Error(personaError);
   });
-  if (personaError) {
-    board.error = personaError;
-    const state = boardSnapshot();
-    scheduleBoardPush();
-    return { ok: false, error: personaError, state };
-  }
-  return result;
 }
 
 function threadRecord(id) {
@@ -310,10 +350,14 @@ function threadRecord(id) {
 async function handleBoardAction(message) {
   const name = String(message.name ?? "");
   const payload = message.payload && typeof message.payload === "object" ? message.payload : {};
+  board.attached = true;
   if (!board.initialized) await ensureBoardInit();
   switch (name) {
     case "retry":
       return act(async () => {});
+    case "dismissError":
+      dismissError();
+      return { ok: true, state: boardSnapshot() };
     case "toast":
       try { await host.toast(String(payload.message ?? "")); } catch (error) { host.log("warn", `Couldn't show a toast: ${error}`); }
       return { ok: true, state: boardSnapshot() };
@@ -353,12 +397,24 @@ async function handleBoardAction(message) {
         board.ticketId = id;
         board.ticket = null;
         board.extrasKey = null;
+        board.reviewsKey = null;
+        board.reviewsLoading = false;
+        board.reviewsWanted = false;
       });
     case "closeTicket":
       return act(async () => {
         board.ticketId = null;
-        board.ticket = null;
+        clearTicketExtras();
       });
+    case "loadReviews": {
+      const id = String(payload.ticketId ?? board.ticketId ?? "");
+      if (board.ticket && board.ticket.id === id) {
+        board.reviewsWanted = true;
+        const key = `${board.ticket.id}:${board.ticket.updatedAt}`;
+        if (board.reviewsKey !== key) startReviews(board.ticket, key);
+      }
+      return { ok: true, state: boardSnapshot() };
+    }
     case "prepare":
       return prepareBoard(payload);
     case "finishMove":
@@ -380,7 +436,7 @@ async function handleBoardAction(message) {
     case "detachThread":
       return act(() => store.detach(String(payload.threadId)));
     case "createTicket":
-      return act(() => store.createTicket({ projectId: board.projectId, title: String(payload.title ?? ""), kind: "story" }));
+      return act(() => store.createTicket({ projectId: String(payload.projectId ?? board.projectId), title: String(payload.title ?? ""), kind: "story" }), { keepMessages: Boolean(payload.waited) });
     case "createThreadTicket":
       return act(async () => {
         const thread = threadRecord(String(payload.threadId ?? ""));
@@ -404,7 +460,7 @@ async function handleBoardAction(message) {
         await store.dismissTicket(id);
         if (payload.close && board.ticketId === id) {
           board.ticketId = null;
-          board.ticket = null;
+          clearTicketExtras();
         }
       });
     case "dismissMove":
@@ -419,7 +475,7 @@ async function handleBoardAction(message) {
       return act(async () => {
         await store.deleteTicket(String(payload.id));
         board.ticketId = null;
-        board.ticket = null;
+        clearTicketExtras();
       });
     case "dismissBriefing":
       return act(async () => {
@@ -499,6 +555,8 @@ async function handleBoardAction(message) {
         board.ticketId = ticket.id;
         board.ticket = null;
         board.extrasKey = null;
+        board.reviewsKey = null;
+        board.reviewsWanted = false;
       }, { action: "importIssue", closeForm: true });
       return { ok: true, state: boardSnapshot() };
     }
@@ -511,24 +569,17 @@ async function handleBoardAction(message) {
 /** @param {any} message */
 export async function handleBoardPage(message) {
   if (message.type === "boot" || message.type === "state") {
-    await ensureBoardInit();
+    board.attached = true;
     if (message.type === "boot") {
       board.ticketId = null;
-      board.ticket = null;
-      board.extrasKey = null;
-      board.extrasTicketId = null;
-      board.briefing = null;
-      board.seenAt = 0;
-      board.pulls = [];
-      board.pullsError = null;
-      board.ticketRepos = [];
-      board.changes = [];
+      clearTicketExtras();
       board.prepared = null;
-      board.error = "";
+      clearError();
       board.note = "";
       applyContext(host.context());
     }
-    await refreshBoard();
+    if (!board.initialized) await ensureBoardInit();
+    else await refreshBoardNow(false);
     return { state: boardSnapshot() };
   }
   if (message.type === "action") return handleBoardAction(message);
@@ -545,5 +596,5 @@ export async function onContextChange(value) {
 }
 
 export function onStoreChange() {
-  if (board.initialized) scheduleBoardRefresh();
+  if (board.initialized && board.attached) scheduleBoardRefresh();
 }

@@ -8,8 +8,12 @@ export const state = {
   pasted: [],
   spawned: [],
   unarchived: [],
+  restored: [],
+  listOptions: [],
+  calls: { get: 0, list: 0, events: 0, changes: 0 },
   output: "",
   readError: null,
+  listError: null,
   archiveError: null,
 };
 
@@ -20,8 +24,12 @@ export function reset() {
   state.pasted.length = 0;
   state.spawned.length = 0;
   state.unarchived.length = 0;
+  state.restored.length = 0;
+  state.listOptions.length = 0;
+  state.calls = { get: 0, list: 0, events: 0, changes: 0 };
   state.output = "";
   state.readError = null;
+  state.listError = null;
   state.archiveError = null;
 }
 
@@ -35,14 +43,19 @@ export function addThread(id, extra = {}) {
 }
 
 export async function get(id) {
+  state.calls.get += 1;
   if (state.readError) throw state.readError;
   const thread = state.threads.get(id);
   if (!thread) throw new Error(`No thread ${id}`);
   return thread;
 }
-export async function list({ projectId, archived = false } = {}) {
+export async function list(options = {}) {
+  const { projectId, archived } = options;
+  state.calls.list += 1;
+  if (state.listError) throw state.listError;
+  state.listOptions.push(options);
   return [...state.threads.values()].filter(thread => (!projectId || thread.projectId === projectId)
-    && (archived || thread.archivedAt === null));
+    && (archived === undefined || (thread.archivedAt !== null) === archived));
 }
 export async function spawn(options) {
   const id = `thr_${state.spawned.length + 1}`;
@@ -57,18 +70,24 @@ export async function archive(id) {
   if (state.archiveError) throw state.archiveError;
   (await get(id)).archivedAt = 1;
 }
-export async function unarchive(id) { state.unarchived.push(id); (await get(id)).archivedAt = null; }
+export async function unarchive(id) {
+  const thread = await get(id);
+  const ownerId = thread.lifecycleOwnerThreadId;
+  if (ownerId && state.threads.get(ownerId)?.archivedAt != null) throw new Error("unarchive the lifecycle owner first");
+  state.unarchived.push(id);
+  thread.archivedAt = null;
+}
 export async function remove(id) { state.threads.delete(id); }
 export async function setPinned(id, pinned) { (await get(id)).pinned = Boolean(pinned); }
 export async function rename(id, title) { (await get(id)).title = title; return get(id); }
 export async function metadata() { return null; }
 export async function setMetadata() {}
-export async function events() { return []; }
+export async function events() { state.calls.events += 1; return []; }
 export async function waitEvent() { return null; }
 export async function wait() { return "waiting"; }
 export async function ask() { return "ask_1"; }
-export async function sidebar() { return { projects: state.projects, sections: [], threads: [...state.threads.values()] }; }
-export async function changes() { return { files: [], added: 0, removed: 0, base: "main", repository: true }; }
+export function sidebar() { return { projects: state.projects, sections: [], threads: [...state.threads.values()] }; }
+export async function changes() { state.calls.changes += 1; return { files: [], added: 0, removed: 0, base: "main", repository: true }; }
 export async function diff() { return { path: "", revision: "", binary: false, truncated: false, tooLarge: false, hunks: [], file: null, added: 0, removed: 0 }; }
 export async function projects() { return state.projects; }
 export async function project(id) {
@@ -81,4 +100,10 @@ export async function environment(id) {
   if (!found) throw new Error(`No environment ${id}`);
   return found;
 }
-export async function restoreEnvironment() { return { id: "env_1", projectId: "prj_1", path: "/tmp/one", status: "ready", provider: "worktree" }; }
+export async function restoreEnvironment(threadId) {
+  state.restored.push(threadId);
+  const thread = await get(threadId);
+  const env = state.environments.get(thread.environmentId);
+  if (env) env.status = "ready";
+  return { id: thread.environmentId ?? "env_1", projectId: thread.projectId, path: "/tmp/one", status: "ready", provider: "worktree" };
+}

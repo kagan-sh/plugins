@@ -54,3 +54,8 @@ test("whole days in a column are counted and unknown times stay unknown", () => 
   assert.equal(daysInStage(Date.now() - 3 * day, Date.now()), 3);
   assert.equal(daysInStage(Date.now() + day), 0);
 });
+
+test("an empty heading does not hide the heading after it", () => {
+  assert.deepEqual(acceptanceCriteria("##\n\n## Acceptance criteria\n\n- [ ] One\n"), { done: 0, total: 1 });
+  assert.equal(startProblem({ kind: "story", description: "## \n\n## Acceptance criteria\n\n- [ ] One\n" }), null);
+});

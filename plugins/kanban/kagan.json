@@ -1,7 +1,7 @@
 {
   "id": "dev.kagan.kanban",
   "name": "Kanban",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kagan": ">=0.27.0",
   "entry": "main.js",
   "icon": "icons/board.svg",
@@ -30,7 +30,7 @@
   },
   "commands": [
     { "id": "open-board", "title": "Kanban: open board", "key": "secondary-shift-u", "when": "always", "icon": "icons/board.svg" },
-    { "id": "open-ticket", "title": "Kanban: open this thread's ticket", "key": "cmd-i", "when": "thread", "icon": "icons/ticket.svg" }
+    { "id": "open-ticket", "title": "Kanban: open this thread's ticket", "key": "cmd-i", "when": "thread", "menu": true, "icon": "icons/ticket.svg" }
   ],
   "ui": {
     "panels": [
