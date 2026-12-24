@@ -1,6 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,30 +52,40 @@ export function fail(id, message) { state.failed.push({ id, message }); }
   "kagan-threads.mjs": `
 export const state = {
   threads: new Map(),
+  projectName: "auto-name",
   files: [],
   events: [],
   renamed: [],
   spawned: [],
   workerReply: "{}",
+  workerReplies: [],
+  eventsError: null,
   renameError: null,
   sidebarError: null,
   getGate: null,
+  changeGate: null,
+  calls: {},
 };
+const bump = (name) => { state.calls[name] = (state.calls[name] || 0) + 1; };
 export async function get(id) {
+  bump("get");
   if (state.getGate) await state.getGate;
   const thread = state.threads.get(id);
   if (!thread) throw new Error("thread not found: " + id);
   return { ...thread };
 }
-export async function list() { return [...state.threads.values()]; }
+export async function list() { bump("list"); return [...state.threads.values()]; }
 export async function spawn(opts) {
+  bump("spawn");
   state.spawned.push(opts);
   return { id: "thr_model_worker" };
 }
-export async function wait() { return "waiting"; }
-export async function stop() {}
-export async function remove() {}
+export async function wait() { bump("wait"); return "waiting"; }
+export async function stop() { bump("stop"); }
+export async function remove() { bump("remove"); }
+export async function archive() { bump("archive"); }
 export async function rename(id, title) {
+  bump("rename");
   if (state.renameError) throw new Error(state.renameError);
   const thread = state.threads.get(id);
   if (!thread) throw new Error("thread not found: " + id);
@@ -84,22 +94,29 @@ export async function rename(id, title) {
   return { ...thread };
 }
 export function sidebar() {
+  bump("sidebar");
   if (state.sidebarError) throw new Error(state.sidebarError);
-  return { threads: [...state.threads.values()] };
+  return { threads: [...state.threads.values()].map((item) => ({ ...item })) };
 }
-export async function changes() { return { files: state.files }; }
+export async function changes() {
+  bump("changes");
+  if (state.changeGate) await state.changeGate;
+  return { files: state.files };
+}
 export async function events(id, opts) {
+  bump("events");
+  if (state.eventsError) throw new Error(state.eventsError);
   if (id === "thr_model_worker") {
-    return [{ seq: 1, type: "message", data: { role: "assistant", text: state.workerReply } }];
+    return [{ seq: 1, type: "message", data: { role: "assistant", text: state.workerReplies.shift() ?? state.workerReply } }];
   }
   return opts && opts.order === "desc" ? [...state.events].reverse() : [...state.events];
 }
-export async function environment() { return { branch: null, path: null }; }
-export async function project() { return { name: "auto-name" }; }
+export async function environment() { bump("environment"); return { branch: null, path: null }; }
+export async function project() { bump("project"); return { name: state.projectName }; }
 `,
   "kagan-database.mjs": `
 import { DatabaseSync } from "node:sqlite";
-export const state = { db: null, applied: 0 };
+export const state = { db: null, applied: 0, queries: 0, runs: 0, queryError: null };
 export async function migrate(statements) {
   if (!state.db) state.db = new DatabaseSync(":memory:");
   for (const sql of statements.slice(state.applied)) {
@@ -108,9 +125,16 @@ export async function migrate(statements) {
   }
 }
 export async function query(sql, params) {
+  state.queries += 1;
+  if (state.queryError) {
+    const message = state.queryError;
+    state.queryError = null;
+    throw new Error(message);
+  }
   return state.db.prepare(sql).all(...params);
 }
 export async function run(sql, params) {
+  state.runs += 1;
   const result = state.db.prepare(sql).run(...params);
   return { changes: Number(result.changes), lastId: Number(result.lastInsertRowid) };
 }
@@ -151,17 +175,39 @@ before(async () => {
 
   // The plugin's interval waits are long; hold them so tests can fire them on demand.
   const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  let nextTimerId = 1;
+  const longTimers = new Map();
   globalThis.setTimeout = (fn, ms, ...args) => {
     if (ms >= 5000) {
+      const id = nextTimerId++;
+      const fire = () => {
+        longTimers.delete(id);
+        fn(...args);
+      };
+      longTimers.set(id, { fire, ms });
       sleeps.push(ms);
-      sweepTimers.push(() => fn(...args));
-      return null;
+      sweepTimers.push(fire);
+      return id;
     }
     return realSetTimeout(fn, ms, ...args);
+  };
+  globalThis.clearTimeout = (id) => {
+    const timer = longTimers.get(id);
+    if (timer) {
+      longTimers.delete(id);
+      const index = sweepTimers.indexOf(timer.fire);
+      if (index >= 0) sweepTimers.splice(index, 1);
+      const sleepIndex = sleeps.lastIndexOf(timer.ms);
+      if (sleepIndex >= 0) sleeps.splice(sleepIndex, 1);
+      return;
+    }
+    realClearTimeout(id);
   };
   await import("./main.js");
   stop = () => {
     globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
   };
 });
 
@@ -179,10 +225,18 @@ async function reset() {
   threads.state.renamed.length = 0;
   threads.state.spawned.length = 0;
   threads.state.workerReply = "{}";
+  threads.state.workerReplies = [];
+  threads.state.eventsError = null;
   threads.state.renameError = null;
   threads.state.sidebarError = null;
+  threads.state.projectName = "auto-name";
   threads.state.getGate = null;
+  threads.state.changeGate = null;
+  threads.state.calls = {};
   if (db.state.db) db.state.db.exec("DELETE FROM names; DELETE FROM meta;");
+  db.state.queries = 0;
+  db.state.runs = 0;
+  db.state.queryError = null;
   jobs.state.replied.length = 0;
   jobs.state.failed.length = 0;
   host.state.toasts.length = 0;
@@ -508,9 +562,14 @@ test("serializes concurrent event and name-now without double-renaming", async (
   await reset();
   threads.state.threads.set("thr_race", thread("thr_race", "Antigravity CLI"));
   threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  const gate = deferred();
+  threads.state.changeGate = gate.promise;
 
   jobs.push({ id: "job_ev_race", kind: "event", threadId: "thr_race", type: "thread.idle" });
   jobs.push({ id: "job_cmd_race", kind: "command", command: "name-now", threadId: "thr_race" });
+  await waitFor(() => (threads.state.calls.changes ?? 0) >= 1, "the first gather to wait");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  gate.resolve();
   await waitFor(
     () =>
       jobs.state.replied.some((r) => r.id === "job_ev_race") &&
@@ -559,6 +618,65 @@ test("model mode batches unnamed threads on name-all-now and skips per-event run
   assert.equal((await named("thr_m1")).reason, "model");
 });
 
+test("name-all-now and run-now in model mode share one worker", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "3",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_model_dupe", thread("thr_model_dupe", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReply = JSON.stringify({ t1: "auto name worker" });
+  const gate = deferred();
+  threads.state.changeGate = gate.promise;
+
+  jobs.push({ id: "job_dupe_all", kind: "command", command: "name-all-now" });
+  jobs.push({ id: "job_dupe_run", kind: "command", command: "run-now" });
+  await waitFor(() => (threads.state.calls.changes ?? 0) >= 1, "the first model gather");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  gate.resolve();
+  await waitFor(() => threads.state.renamed.length === 1, "the model name");
+  await waitFor(() => jobs.state.replied.some((r) => r.id === "job_dupe_run"), "run-now reply");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  assert.equal(threads.state.spawned.length, 1, "the pair paid for one worker");
+  assert.deepEqual(threads.state.renamed, [
+    { id: "thr_model_dupe", title: "auto name worker" },
+  ]);
+});
+
+test("model name-now tells the person when a thread keeps its title", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "3",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_model_kept", thread("thr_model_kept", "canvas panel crash"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+
+  jobs.push({
+    id: "job_model_kept",
+    kind: "command",
+    command: "name-now",
+    threadId: "thr_model_kept",
+  });
+  await waitFor(() => host.state.toasts.length === 1, "the kept toast");
+
+  assert.deepEqual(host.state.toasts, ["This thread keeps its title."]);
+  assert.equal(threads.state.spawned.length, 0);
+  assert.equal((await named("thr_model_kept")).reason, "kept");
+});
+
 test("run-now names the placeholders and reports a toast", async () => {
   await reset();
   threads.state.threads.set("thr_run", thread("thr_run", "agent"));
@@ -577,7 +695,7 @@ test("run-now replies before the sweep ends and toasts on completion", async () 
   threads.state.threads.set("thr_run_slow", thread("thr_run_slow", "agent"));
   threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
   const gate = deferred();
-  threads.state.getGate = gate.promise;
+  threads.state.changeGate = gate.promise;
 
   jobs.push({ id: "job_run_slow", kind: "command", command: "run-now" });
   await waitFor(() => jobs.state.replied.some((r) => r.id === "job_run_slow"), "run-now reply");
@@ -598,7 +716,7 @@ test("a second run-now during a sweep does not start another", async () => {
   threads.state.threads.set("thr_run_once", thread("thr_run_once", "agent"));
   threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
   const gate = deferred();
-  threads.state.getGate = gate.promise;
+  threads.state.changeGate = gate.promise;
 
   jobs.push({ id: "job_run_one", kind: "command", command: "run-now" });
   await waitFor(() => jobs.state.replied.some((r) => r.id === "job_run_one"), "first reply");
@@ -610,7 +728,7 @@ test("a second run-now during a sweep does not start another", async () => {
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.equal(threads.state.renamed.length, 1);
-  assert.deepEqual(host.state.toasts, ["Checked 1 thread, named 1."]);
+  assert.deepEqual(host.state.toasts, ["Auto Name is already running.", "Checked 1 thread, named 1."]);
 });
 
 test("a toast failure is not retried as a sweep failure", async () => {
@@ -626,7 +744,7 @@ test("a toast failure is not retried as a sweep failure", async () => {
   assert.deepEqual(host.state.toasts, ["Checked 1 thread, named 1."]);
   assert.match(
     host.state.logs.map((entry) => entry.message).join("\n"),
-    /run now toast: .*no kagan window is open/,
+    /toast: .*no kagan window is open/,
   );
 });
 
@@ -694,4 +812,649 @@ test("the sweep loop waits while automatic renaming is off", async () => {
 
   assert.equal(nextWait, 30_000);
   assert.equal(threads.state.renamed.length, 0);
+});
+
+test("a burst of events on one placeholder gathers once", async () => {
+  await reset();
+  await db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_sweep_at', ?)", [
+    String(Date.now()),
+  ]);
+  threads.state.threads.set("thr_block", thread("thr_block", "agent"));
+  threads.state.threads.set("thr_burst", thread("thr_burst", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  const gate = deferred();
+  threads.state.changeGate = gate.promise;
+
+  jobs.push({ id: "block_event", kind: "event", threadId: "thr_block", type: "thread.idle" });
+  await waitFor(
+    () => (threads.state.calls.changes ?? 0) >= 1 && (threads.state.calls.events ?? 0) >= 1,
+    "the blocking gather",
+  );
+  threads.state.events = [{ type: "message", data: { role: "user", text: "continue" } }];
+  jobs.push({ id: "burst_1", kind: "event", threadId: "thr_burst", type: "thread.turn.ended" });
+  jobs.push({ id: "burst_2", kind: "event", threadId: "thr_burst", type: "thread.waiting" });
+  jobs.push({ id: "burst_3", kind: "event", threadId: "thr_burst", type: "thread.idle" });
+  await waitFor(() => jobs.state.replied.some((r) => r.id === "burst_3"), "burst replies");
+  threads.state.calls = {};
+  gate.resolve();
+  await waitFor(() => (threads.state.calls.events ?? 0) >= 1, "the burst gather");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  assert.equal(threads.state.calls.events, 1);
+  assert.equal(threads.state.calls.changes, 2);
+  assert.equal(threads.state.renamed.some((r) => r.id === "thr_burst"), false);
+});
+
+test("a titled thread is settled without gathering evidence", async () => {
+  await reset();
+  threads.state.threads.set("thr_titled", thread("thr_titled", "polish auto-name"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+
+  await event("thr_titled");
+  const queries = db.state.queries;
+
+  assert.equal((await named("thr_titled")).reason, "kept");
+  assert.equal((await named("thr_titled")).settled, 1);
+  assert.equal(threads.state.calls.changes ?? 0, 0);
+  assert.equal(threads.state.calls.events ?? 0, 0);
+  assert.equal(threads.state.calls.get ?? 0, 0);
+  assert.ok(queries <= 2, `expected few queries, saw ${queries}`);
+});
+
+test("an already named thread costs one state read and no sidebar", async () => {
+  await reset();
+  threads.state.threads.set("thr_named_once", thread("thr_named_once", "polish auto-name"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+
+  await event("thr_named_once");
+  await waitFor(async () => (await named("thr_named_once"))?.settled === 1, "kept state");
+  threads.state.calls = {};
+  db.state.queries = 0;
+  db.state.runs = 0;
+
+  await event("thr_named_once");
+
+  assert.equal(threads.state.calls.sidebar ?? 0, 0);
+  assert.equal(threads.state.calls.get ?? 0, 0);
+  assert.equal(threads.state.calls.changes ?? 0, 0);
+  assert.equal(threads.state.calls.events ?? 0, 0);
+  assert.equal(db.state.runs, 0);
+  assert.ok(db.state.queries <= 2, `expected one state read and a sweep check, saw ${db.state.queries}`);
+});
+
+test("every word of a name is a whole word of a long real message", async () => {
+  await reset();
+  const doc = await readFile(new URL("./docs/design.md", import.meta.url), "utf8");
+  const start = doc.indexOf("`threads.rename` stores");
+  const end = doc.indexOf("The rows survive an upgrade");
+  const message = doc.slice(start, end).trim();
+  assert.ok(message.length > 1000, `expected a long message, got ${message.length}`);
+  threads.state.projectName = "Personal";
+  threads.state.threads.set("thr_real_long", thread("thr_real_long", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: message } }];
+
+  await event("thr_real_long");
+  await waitFor(() => threads.state.renamed.length === 1, "the long message name");
+
+  for (const word of threads.state.renamed[0].title.split(/\s+/).filter(Boolean)) {
+    assert.ok(
+      new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`, "i").test(message),
+      `“${word}” is not a whole word of the message`,
+    );
+  }
+});
+
+test("keeps the task at the end of a long message", async () => {
+  await reset();
+  const filler = "the and of to in a is for with on that this it by from at as ".repeat(25);
+  threads.state.threads.set("thr_long_intro", thread("thr_long_intro", "agent"));
+  threads.state.events = [
+    {
+      type: "message",
+      data: {
+        role: "user",
+        text: `We are in a large monorepo. ${filler}\nPlease add an audit log viewer for workspace activity.`,
+      },
+    },
+  ];
+
+  await event("thr_long_intro");
+
+  assert.deepEqual(threads.state.renamed, [
+    { id: "thr_long_intro", title: "audit log viewer" },
+  ]);
+});
+
+test("keeps the question at the end of a pasted log", async () => {
+  await reset();
+  const filler = "the of and to in a is for with on that this it ".repeat(30);
+  threads.state.threads.set("thr_long_log", thread("thr_long_log", "agent"));
+  threads.state.events = [
+    {
+      type: "message",
+      data: {
+        role: "user",
+        text: `2026-01-01 10:00:00 INFO heartbeat queue depth 42\n${filler}\nWhy does the payment webhook retry forever?`,
+      },
+    },
+  ];
+
+  await event("thr_long_log");
+
+  assert.deepEqual(threads.state.renamed, [
+    { id: "thr_long_log", title: "payment webhook retry forever" },
+  ]);
+});
+
+test("names the first turn from its own words when the project name is also evidence", async () => {
+  await reset();
+  threads.state.projectName = "shop web";
+  threads.state.threads.set("thr_project", thread("thr_project", "agent"));
+  threads.state.events = [
+    { type: "message", data: { role: "user", text: "add dark mode to the settings page" } },
+  ];
+
+  await event("thr_project");
+  await waitFor(() => threads.state.renamed.length === 1, "the first name");
+  assert.equal((await named("thr_project")).settled, 1);
+
+  threads.state.files = [{ path: "settings/page.js" }];
+  await event("thr_project");
+  assert.equal(threads.state.renamed.length, 1, "the settled thread is not renamed again");
+});
+
+test("names a one-turn thread whose only phrase is the project name", async () => {
+  await reset();
+  threads.state.projectName = "shop web";
+  threads.state.threads.set("thr_project_only", thread("thr_project_only", "agent"));
+  threads.state.events = [
+    { type: "message", data: { role: "user", text: "shop web shop web shop web" } },
+  ];
+
+  await event("thr_project_only");
+  await waitFor(() => threads.state.renamed.length === 1, "the project name");
+  assert.deepEqual(threads.state.renamed, [
+    { id: "thr_project_only", title: "shop web" },
+  ]);
+  assert.equal((await named("thr_project_only")).settled, 1);
+});
+
+test("a hidden thread is skipped before any host read", async () => {
+  await reset();
+  const hidden = thread("thr_hidden", "agent");
+  hidden.visibility = "hidden";
+  threads.state.threads.set("thr_hidden", hidden);
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+
+  await event("thr_hidden");
+
+  assert.equal(threads.state.renamed.length, 0);
+  assert.equal(threads.state.calls.changes ?? 0, 0);
+  assert.equal(threads.state.calls.events ?? 0, 0);
+  assert.equal(threads.state.calls.get ?? 0, 0);
+  assert.ok(db.state.queries <= 2, `expected state and sweep check, saw ${db.state.queries}`);
+});
+
+test("a disabled event does not open the database", async () => {
+  await reset();
+  host.state.settings = { enabled: false, intervalSec: "15", maxWords: "4" };
+  threads.state.threads.set("thr_off", thread("thr_off", "agent"));
+
+  await event("thr_off");
+
+  assert.equal(db.state.queries, 0);
+  assert.equal(db.state.runs, 0);
+});
+
+test("a sweep shares one state query and one project read across threads", async () => {
+  await reset();
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  for (let i = 0; i < 5; i++) {
+    threads.state.threads.set(`thr_sw_${i}`, thread(`thr_sw_${i}`, "agent"));
+  }
+
+  const fire = sweepTimers.shift();
+  fire();
+  await waitFor(() => threads.state.renamed.length === 5, "all five named");
+
+  assert.equal(threads.state.calls.get ?? 0, 0);
+  assert.equal(threads.state.calls.project, 1);
+  assert.ok(db.state.queries <= 4, `expected one state query, saw ${db.state.queries} queries`);
+});
+
+test("name-now tells the person when a thread keeps its title", async () => {
+  await reset();
+  threads.state.threads.set("thr_keep", thread("thr_keep", "canvas panel crash"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+
+  await command("thr_keep");
+  await waitFor(() => host.state.toasts.length === 1, "the keep toast");
+
+  assert.deepEqual(host.state.toasts, ["This thread keeps its title."]);
+  assert.equal(threads.state.renamed.length, 0);
+});
+
+test("name-now tells the person when there is not enough evidence", async () => {
+  await reset();
+  threads.state.threads.set("thr_bare", thread("thr_bare", "agent"));
+
+  await command("thr_bare");
+  await waitFor(() => host.state.toasts.length === 1, "the evidence toast");
+
+  assert.deepEqual(host.state.toasts, ["Not enough evidence to name this thread yet."]);
+  assert.equal(threads.state.renamed.length, 0);
+});
+
+test("model naming archives its hidden worker and toasts a manual name-now", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "3",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_model_now", thread("thr_model_now", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReply = JSON.stringify({ t1: "auto name title" });
+
+  jobs.push({ id: "job_model_now", kind: "command", command: "name-now", threadId: "thr_model_now" });
+  await waitFor(() => jobs.state.replied.some((r) => r.id === "job_model_now"), "name-now reply");
+  await waitFor(() => threads.state.renamed.length === 1, "the model name");
+  await waitFor(() => host.state.toasts.length === 1, "the model toast");
+
+  assert.deepEqual(threads.state.renamed, [{ id: "thr_model_now", title: "auto name title" }]);
+  assert.deepEqual(host.state.toasts, ["Named this thread."]);
+  assert.equal(threads.state.calls.archive ?? 0, 1);
+  assert.equal(threads.state.calls.remove ?? 0, 0);
+});
+
+test("a failed model sweep toasts once and backs off", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "1",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_model_bad", thread("thr_model_bad", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReply = "not json";
+
+  await fireSweepTimer();
+  await waitFor(() => threads.state.spawned.length === 1, "the first worker");
+  await waitFor(() => host.state.toasts.length === 1, "the failure toast");
+  assert.match(
+    host.state.toasts[0],
+    /Could not name threads with the model: no titles came back\. Check the provider and model in Settings; kagan tries again later\./,
+  );
+  assert.equal(threads.state.calls.archive ?? 0, 1);
+
+  await fireSweepTimer();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(threads.state.spawned.length, 1, "the next check waits for the backoff");
+
+  threads.state.workerReply = JSON.stringify({ t1: "auto name recovery" });
+  jobs.push({ id: "job_fail_recover", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.renamed.length === 1, "the recovery pass");
+  await waitFor(() => host.state.toasts.length === 2, "the recovery toast");
+});
+
+test("a model failure stays silent until a pass succeeds again", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "1",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_model_once", thread("thr_model_once", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReply = "not json";
+
+  await fireSweepTimer();
+  await waitFor(() => host.state.toasts.length === 1, "the first failure toast");
+
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 10 * 60 * 1000;
+    await fireSweepTimer();
+    await waitFor(() => threads.state.spawned.length === 2, "a second scheduled failure");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(host.state.toasts.length, 1, "later scheduled failures are only logged");
+
+    Date.now = () => realNow() + 20 * 60 * 1000;
+    threads.state.workerReply = JSON.stringify({ t1: "auto name recovery" });
+    await fireSweepTimer();
+    await waitFor(() => threads.state.renamed.length === 1, "the scheduled pass that worked");
+    await waitFor(async () => (await named("thr_model_once"))?.settled === 1, "the settled row");
+
+    threads.state.threads.set("thr_model_after", thread("thr_model_after", "agent"));
+    threads.state.workerReply = "not json";
+    Date.now = () => realNow() + 90 * 60 * 1000;
+    await fireSweepTimer();
+    await waitFor(() => threads.state.spawned.length === 4, "the next scheduled failure");
+    await waitFor(() => host.state.toasts.length === 2, "a new failure toast after success");
+    assert.match(host.state.toasts[1], /Could not name threads with the model/);
+  } finally {
+    Date.now = realNow;
+  }
+
+  threads.state.threads.set("thr_model_cleanup", thread("thr_model_cleanup", "agent"));
+  threads.state.workerReply = JSON.stringify({ t1: "cleanup pass" });
+  jobs.push({ id: "job_model_clean", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.renamed.length >= 2, "the cleanup pass");
+  await waitFor(() => host.state.toasts.length === 3, "the cleanup toast");
+});
+
+test("run-now reports a model failure instead of a zero count", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "3",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_model_run_bad", thread("thr_model_run_bad", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReply = "not json";
+
+  jobs.push({ id: "job_run_bad", kind: "command", command: "run-now" });
+  await waitFor(() => jobs.state.replied.some((r) => r.id === "job_run_bad"), "run-now reply");
+  await waitFor(() => host.state.toasts.length === 1, "the failure toast");
+
+  assert.equal(
+    host.state.toasts[0],
+    "Could not name threads with the model: no titles came back. Check the provider and model in Settings.",
+  );
+
+  threads.state.workerReply = JSON.stringify({ t1: "cleanup run" });
+  jobs.push({ id: "job_run_cleanup", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.renamed.length === 1, "the cleanup pass");
+  await waitFor(() => host.state.toasts.length === 2, "the cleanup toast");
+});
+
+test("keeps a useful file after many icons", async () => {
+  await reset();
+  threads.state.projectName = "Personal";
+  threads.state.threads.set("thr_icons", thread("thr_icons", "agent"));
+  threads.state.files = [
+    ...Array.from({ length: 22 }, (_, i) => ({ path: `src/icons/icon-${i}.svg` })),
+    { path: "src/tax/rounding.ts" },
+  ];
+  threads.state.events = [
+    { type: "message", data: { role: "user", text: "clean up how we round tax and discounts together" } },
+  ];
+
+  await event("thr_icons");
+  await waitFor(() => threads.state.renamed.length === 1, "the tax name");
+
+  assert.deepEqual(threads.state.renamed, [{ id: "thr_icons", title: "round tax" }]);
+});
+
+test("keeps a useful file after many ignored files", async () => {
+  await reset();
+  threads.state.projectName = "Personal";
+  threads.state.threads.set("thr_ignored", thread("thr_ignored", "agent"));
+  threads.state.files = [
+    ...Array.from({ length: 24 }, (_, i) =>
+      i % 2 ? { path: `node_modules/pkg-${i}/index.js` } : { path: "package-lock.json" },
+    ),
+    { path: "src/exchange/rate-cache.go" },
+  ];
+  threads.state.events = [{ type: "message", data: { role: "user", text: "hi" } }];
+
+  await event("thr_ignored");
+  await waitFor(() => threads.state.renamed.length === 1, "the cache name");
+
+  assert.deepEqual(threads.state.renamed, [{ id: "thr_ignored", title: "rate cache" }]);
+});
+
+test("name-now names an archived or hidden thread", async () => {
+  await reset();
+  const hidden = thread("thr_hidden_cmd", "agent");
+  hidden.visibility = "hidden";
+  const archived = thread("thr_archived_cmd", "agent");
+  archived.archivedAt = 1;
+  threads.state.threads.set("thr_hidden_cmd", hidden);
+  threads.state.threads.set("thr_archived_cmd", archived);
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+
+  await command("thr_hidden_cmd");
+  await waitFor(() => threads.state.renamed.length === 1, "the hidden rename");
+  await command("thr_archived_cmd");
+  await waitFor(() => threads.state.renamed.length === 2, "the archived rename");
+
+  assert.deepEqual(
+    threads.state.renamed.map((entry) => entry.id),
+    ["thr_hidden_cmd", "thr_archived_cmd"],
+  );
+  await waitFor(() => host.state.toasts.length === 2, "both name-now toasts");
+  assert.deepEqual(host.state.toasts, ["Named this thread.", "Named this thread."]);
+});
+
+test("does not rename when automatic renaming is switched off mid-check", async () => {
+  await reset();
+  threads.state.threads.set("thr_toggle", thread("thr_toggle", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  const gate = deferred();
+  threads.state.changeGate = gate.promise;
+
+  jobs.push({ id: "job_toggle", kind: "event", threadId: "thr_toggle", type: "thread.idle" });
+  await waitFor(() => (threads.state.calls.changes ?? 0) >= 1, "the gather to start");
+  host.state.settings.enabled = false;
+  gate.resolve();
+  await waitFor(() => jobs.state.replied.some((r) => r.id === "job_toggle"), "the event reply");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  assert.equal(threads.state.renamed.length, 0);
+  assert.equal(await named("thr_toggle"), undefined);
+});
+
+test("a pass that calls no model keeps the model retry wait", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "1",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_wait_bad", thread("thr_wait_bad", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReply = "not json";
+
+  await fireSweepTimer();
+  await waitFor(() => threads.state.spawned.length === 1, "the first worker");
+  await waitFor(() => host.state.toasts.length === 1, "the first failure toast");
+
+  threads.state.threads.set("thr_wait_named", thread("thr_wait_named", "canvas panel crash"));
+  jobs.push({
+    id: "job_wait_named",
+    kind: "command",
+    command: "name-now",
+    threadId: "thr_wait_named",
+  });
+  await waitFor(() => host.state.toasts.length === 2, "the kept toast");
+  assert.equal(host.state.toasts[1], "This thread keeps its title.");
+  assert.equal(threads.state.spawned.length, 1);
+
+  await fireSweepTimer();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(threads.state.spawned.length, 1, "the retry wait stays");
+  assert.equal(host.state.toasts.length, 2, "no second failure toast");
+
+  threads.state.workerReply = JSON.stringify({ t1: "cleanup wait" });
+  jobs.push({ id: "job_wait_cleanup", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.renamed.length === 1, "the cleanup pass");
+  await waitFor(() => host.state.toasts.length === 3, "the cleanup toast");
+});
+
+test("a model pass with no unnamed threads keeps the retry wait", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "1",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_none_bad", thread("thr_none_bad", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReply = "not json";
+
+  await fireSweepTimer();
+  await waitFor(() => threads.state.spawned.length === 1, "the first worker");
+  await waitFor(() => host.state.toasts.length === 1, "the first failure toast");
+
+  threads.state.threads.get("thr_none_bad").title = "canvas panel crash";
+  jobs.push({ id: "job_none_all", kind: "command", command: "name-all-now" });
+  await waitFor(() => host.state.toasts.length === 2, "the no-threads toast");
+  assert.equal(host.state.toasts[1], "No unnamed placeholder threads found.");
+
+  threads.state.threads.set("thr_none_new", thread("thr_none_new", "agent"));
+  await db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_model_sweep_at', ?)", ["0"]);
+  await fireSweepTimer();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(threads.state.spawned.length, 1, "the retry wait stays");
+
+  threads.state.workerReply = JSON.stringify({ t1: "cleanup none" });
+  jobs.push({ id: "job_none_cleanup", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.renamed.length === 1, "the cleanup pass");
+  await waitFor(() => host.state.toasts.length === 3, "the cleanup toast");
+});
+
+test("name-all-now reports failure every time and success in model mode", async () => {
+  await reset();
+  host.state.settings = {
+    enabled: true,
+    mode: "model",
+    provider: "opencode",
+    model: "default",
+    scheduleHours: "1",
+    intervalSec: "15",
+    maxWords: "4",
+  };
+  threads.state.threads.set("thr_all_bad", thread("thr_all_bad", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReply = "not json";
+
+  jobs.push({ id: "job_all_fail_1", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.spawned.length === 1, "the first worker");
+  await waitFor(() => host.state.toasts.length === 1, "the first failure toast");
+  assert.match(host.state.toasts[0], /Could not name threads with the model: no titles came back/);
+
+  jobs.push({ id: "job_all_fail_2", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.spawned.length === 2, "the second worker");
+  await waitFor(() => host.state.toasts.length === 2, "the second failure toast");
+  assert.equal(host.state.toasts[1], host.state.toasts[0]);
+
+  threads.state.workerReply = JSON.stringify({ t1: "auto name batch" });
+  jobs.push({ id: "job_all_ok", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.renamed.length === 1, "the successful batch");
+  await waitFor(() => host.state.toasts.length === 3, "the success toast");
+  assert.equal(host.state.toasts[2], "Named 1 of 1 placeholder thread.");
+});
+
+test("name-all-now reports its outcome in deterministic mode", async () => {
+  await reset();
+  threads.state.threads.set("thr_all_det", thread("thr_all_det", "agent"));
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+
+  jobs.push({ id: "job_all_det", kind: "command", command: "name-all-now" });
+  await waitFor(() => threads.state.renamed.length === 1, "the deterministic batch");
+  await waitFor(() => host.state.toasts.length === 1, "the deterministic toast");
+
+  assert.deepEqual(host.state.toasts, ["Checked 1 thread, named 1."]);
+});
+
+test("a check that fails tells the person who asked for it", async () => {
+  await reset();
+  threads.state.threads.set("thr_db", thread("thr_db", "agent"));
+  db.state.queryError = "database is locked";
+  jobs.push({ id: "job_db_all", kind: "command", command: "name-all-now" });
+  await waitFor(() => host.state.toasts.length === 1, "the failed check toast");
+
+  host.state.settings.mode = "model";
+  db.state.queryError = "database is locked";
+  jobs.push({ id: "job_db_model", kind: "command", command: "name-now", threadId: "thr_db" });
+  await waitFor(() => host.state.toasts.length === 2, "the failed model toast");
+
+  assert.deepEqual(host.state.toasts, Array(2).fill("Naming failed: database is locked"));
+});
+
+test("a failed later batch still counts the threads named before it", async () => {
+  const { MAX_BATCH_SIZE } = await import("./model.js");
+  await reset();
+  host.state.settings.mode = "model";
+  for (let i = 0; i < MAX_BATCH_SIZE + 1; i++) {
+    threads.state.threads.set(`thr_part_${i}`, thread(`thr_part_${i}`, "agent"));
+  }
+  threads.state.events = [{ type: "message", data: { role: "user", text: said } }];
+  threads.state.workerReplies = [JSON.stringify({ t1: "auto name one", t2: "auto name two" }), "not json"];
+
+  jobs.push({ id: "job_part", kind: "command", command: "name-all-now" });
+  await waitFor(() => host.state.toasts.length === 1, "the partial toast");
+
+  assert.equal(threads.state.renamed.length, 2);
+  assert.match(host.state.toasts[0], /^Named 2 threads, then the model failed: no titles came back/);
+
+  threads.state.workerReply = "{}";
+  jobs.push({ id: "job_part_cleanup", kind: "command", command: "name-all-now" });
+  await waitFor(() => host.state.toasts.length === 2, "the cleanup pass");
+});
+
+test("model name-now says when the thread cannot be read", async () => {
+  await reset();
+  host.state.settings.mode = "model";
+
+  await command("thr_gone");
+  await waitFor(() => host.state.toasts.length === 1, "the unread toast");
+
+  threads.state.threads.set("thr_mute", thread("thr_mute", "agent"));
+  threads.state.eventsError = "host is down";
+  await command("thr_mute");
+  await waitFor(() => host.state.toasts.length === 2, "the unread events toast");
+
+  assert.deepEqual(host.state.toasts, Array(2).fill("Could not read this thread. Try again later."));
+});
+
+test("a thread whose messages cannot be read is not named after its project", async () => {
+  await reset();
+  threads.state.projectName = "Acme Web";
+  threads.state.threads.set("thr_unread", thread("thr_unread", "agent"));
+  threads.state.eventsError = "host is down";
+
+  jobs.push({ id: "job_unread", kind: "command", command: "name-now", threadId: "thr_unread" });
+  await waitFor(() => jobs.state.failed.some((f) => f.id === "job_unread"), "the failed command");
+
+  assert.equal(threads.state.renamed.length, 0);
+  assert.equal(await named("thr_unread"), undefined, "a later try may still name it");
+});
+
+test("a thread whose messages cannot be read is still named from its changed files", async () => {
+  await reset();
+  threads.state.threads.set("thr_files", thread("thr_files", "agent"));
+  threads.state.eventsError = "host is down";
+  threads.state.files = [{ path: "src/rate-limiter.ts" }];
+
+  jobs.push({ id: "job_files", kind: "command", command: "name-now", threadId: "thr_files" });
+  await waitFor(() => threads.state.renamed.length === 1, "the name from the files");
+
+  assert.match(threads.state.renamed[0].title, /rate limiter/);
 });

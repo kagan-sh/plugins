@@ -10,12 +10,16 @@ const THREADS_STUB = `
 export const state = {
   spawned: [],
   stopped: [],
-  removed: [],
+  archived: [],
   waitStatus: "waiting",
   replyText: "{}",
+  spawnHangs: false,
+  spawnGate: null,
 };
 export async function spawn(opts) {
   state.spawned.push(opts);
+  if (state.spawnHangs) return new Promise(() => {});
+  if (state.spawnGate) await state.spawnGate;
   return { id: "thr_worker_1" };
 }
 export async function wait() { return state.waitStatus; }
@@ -26,7 +30,7 @@ export async function events() {
   ];
 }
 export async function stop(id) { state.stopped.push(id); }
-export async function remove(id) { state.removed.push(id); }
+export async function archive(id) { state.archived.push(id); }
 `;
 
 const HOST_STUB = `
@@ -70,9 +74,11 @@ after(async () => {
 function reset() {
   threads.state.spawned.length = 0;
   threads.state.stopped.length = 0;
-  threads.state.removed.length = 0;
+  threads.state.archived.length = 0;
   threads.state.waitStatus = "waiting";
   threads.state.replyText = "{}";
+  threads.state.spawnHangs = false;
+  threads.state.spawnGate = null;
 }
 
 test("builds a compact, redacted JSON prompt with opaque aliases instead of real thread IDs", () => {
@@ -130,7 +136,7 @@ test("spawns a hidden ACP worker with provider and model and maps opaque aliases
   assert.equal(threads.state.spawned[0].visibility, "hidden");
   assert.deepEqual(threads.state.spawned[0].options, { model: "opencode-go/deepseek-v4.1-flash" });
   assert.deepEqual(threads.state.stopped, ["thr_worker_1"]);
-  assert.deepEqual(threads.state.removed, ["thr_worker_1"]);
+  assert.deepEqual(threads.state.archived, ["thr_worker_1"]);
 });
 
 test("cleans up the hidden worker even when waiting times out", async () => {
@@ -142,8 +148,92 @@ test("cleans up the hidden worker even when waiting times out", async () => {
       [{ threadId: "thr_1", prompt: "review auto name plugin", recent: [], paths: [] }],
       { provider: "opencode", model: "opencode-go/deepseek-v4.1-flash", maxWords: 4 },
     ),
-    /timeout/,
+    /timed out/,
   );
   assert.deepEqual(threads.state.stopped, ["thr_worker_1"]);
-  assert.deepEqual(threads.state.removed, ["thr_worker_1"]);
+  assert.deepEqual(threads.state.archived, ["thr_worker_1"]);
+});
+
+test("rejects a reply that is not a JSON object and still archives the worker", async () => {
+  reset();
+  threads.state.replyText = "I could not name these threads.";
+
+  await assert.rejects(
+    model.proposeTitlesWithModel(
+      [{ threadId: "thr_1", prompt: "review auto name plugin", recent: [], paths: [] }],
+      { provider: "opencode", model: "default", maxWords: 4 },
+    ),
+    /no titles came back/,
+  );
+  assert.deepEqual(threads.state.stopped, ["thr_worker_1"]);
+  assert.deepEqual(threads.state.archived, ["thr_worker_1"]);
+});
+
+test("rejects a worker that exited without replying", async () => {
+  reset();
+  threads.state.waitStatus = "exited";
+  threads.state.replyText = "";
+
+  await assert.rejects(
+    model.proposeTitlesWithModel(
+      [{ threadId: "thr_1", prompt: "review auto name plugin", recent: [], paths: [] }],
+      { provider: "opencode", model: "default", maxWords: 4 },
+    ),
+    /no titles came back/,
+  );
+  assert.deepEqual(threads.state.archived, ["thr_worker_1"]);
+});
+
+test("accepts an empty JSON object as a valid reply", async () => {
+  reset();
+  threads.state.replyText = "{}";
+
+  const titles = await model.proposeTitlesWithModel(
+    [{ threadId: "thr_1", prompt: "review auto name plugin", recent: [], paths: [] }],
+    { provider: "opencode", model: "default", maxWords: 4 },
+  );
+
+  assert.equal(titles.size, 0);
+  assert.deepEqual(threads.state.archived, ["thr_worker_1"]);
+});
+
+test("gives a spawn that never answers a time limit", async () => {
+  reset();
+  threads.state.spawnHangs = true;
+  let timer;
+  try {
+    await assert.rejects(
+      Promise.race([
+        model.proposeTitlesWithModel(
+          [{ threadId: "thr_1", prompt: "review auto name plugin", recent: [], paths: [] }],
+          { provider: "opencode", model: "default", maxWords: 4, timeoutMs: 20 },
+        ),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("spawn test stalled")), 500);
+        }),
+      ]),
+      /did not start in time/,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("archives a worker that starts after the time limit", async () => {
+  reset();
+  let start;
+  threads.state.spawnGate = new Promise((resolve) => (start = resolve));
+  await assert.rejects(
+    model.proposeTitlesWithModel(
+      [{ threadId: "thr_1", prompt: "review auto name plugin", recent: [], paths: [] }],
+      { provider: "opencode", model: "default", maxWords: 4, timeoutMs: 20 },
+    ),
+    /did not start in time/,
+  );
+  assert.deepEqual(threads.state.archived, []);
+
+  start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.deepEqual(threads.state.archived, ["thr_worker_1"]);
 });

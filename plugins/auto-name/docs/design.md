@@ -1,9 +1,17 @@
 # How Auto Name decides a title
 
 A thread starts with its program's name, such as `claude` or `codex`. Auto Name
-replaces that line once with a few words that recall the work. There is no model
-call, no network and no cost: a fixed scorer reads the words a thread already
-holds and picks the phrase that best fits the sidebar.
+replaces that line once with a few words that recall the work. Deterministic mode,
+the default, has no model call, no network and no cost: a fixed scorer reads the
+words a thread already holds and picks the phrase that best fits the sidebar.
+
+Model mode batches up to 20 unnamed placeholder threads per hidden ACP chat and
+sends a bounded, redacted JSON prompt to the chosen provider and model. It keeps
+the same evidence bar. A failed batch retries with a backoff that grows from five
+minutes to the schedule interval; the first scheduled failure shows a toast and later
+ones are logged until a pass succeeds, while a run the person starts always reports its
+outcome. The hidden worker is stopped and archived after each batch, and stays archived.
+A spawn or wait that never answers has a time limit so model naming is not blocked.
 
 ## The evidence
 
@@ -19,6 +27,16 @@ Fenced code blocks, stack traces, URLs, CLI flags, tool output, host notices,
 ids and program names are dropped before scoring, so a title never reads
 `thr_1a2b` or `bash`.
 
+Evidence is bounded before scoring: each message line keeps its start and end
+within at most 1000 characters, cut at word boundaries on separate lines, the prompt
+at most 2400, and goal lines 1200, recent lines 600, and combined useful paths at 60.
+A long line after the opening one takes at most half of the room left. Recent lines are filled from the
+newest back, so what was said last is kept.
+Ignored files are skipped before the path cap. Path hints are computed once per decision;
+with all caps and 60 changed paths, normal text measured about 25 ms best in qbench.
+A thread that already has a real title is checked before the window list and settled
+without reading its events or changes.
+
 ## The bar for a name
 
 Automatic naming needs one of:
@@ -28,9 +46,10 @@ Automatic naming needs one of:
 - a changed file whose name suggests something (ignoring lockfiles, dotfiles and build directories).
 
 A short prompt, such as `continue`, leaves the title alone until a later turn
-brings more. A person who does not want to wait can run **Name this thread now**
-from the thread's menu, which names the thread from whatever evidence exists,
-even with automatic renaming switched off.
+brings more. When the project name is the only phrase in the evidence, the thread gets
+that name at once. A person who wants to name a thread from whatever evidence exists,
+even with automatic renaming switched off, can run **Name this thread now** from the
+thread's menu; it also works on an archived or hidden thread by command.
 
 ## The name
 
@@ -73,7 +92,7 @@ Two tables in the plugin's own SQLite file:
 
 - `names`: one row per thread, with the title the plugin wrote, why, when, and
   whether the thread is settled.
-- `meta`: when the last full sweep ran.
+- `meta`: when the last full sweep and the last successful model sweep ran.
 
 The rows survive an upgrade; the migrations in `store.js` are applied once each
 and never edited. Nothing leaves the computer.

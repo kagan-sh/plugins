@@ -1,18 +1,50 @@
 // @ts-check
 /**
  * Batched thread naming using a user-chosen ACP provider and model.
- * Spawns one short-lived hidden ACP thread, collects JSON titles, and removes
- * the helper thread in a finally block so no clutter is left behind.
+ * Spawns one short-lived hidden ACP thread, collects JSON titles, and stops
+ * and archives the helper thread in a finally block so it leaves the listed chats.
  */
 import { log } from "kagan/host";
-import { events, remove, spawn, stop, wait } from "kagan/threads";
+import { archive, events, spawn, stop, wait } from "kagan/threads";
 import { MAX_CHARS, MAX_WORDS, cleanText } from "./text.js";
 import { isPlaceholder } from "./name.js";
 
 /** Max threads per single batched model call. */
 export const MAX_BATCH_SIZE = 20;
-/** Default wait timeout for one batched model call. */
+/** Default limit for one batched model call or spawn. */
 const DEFAULT_TIMEOUT_MS = 120_000;
+
+/**
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @param {string} message
+ * @returns {Promise<T>}
+ */
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Stop and archive one hidden worker; cleanup failures stay in the log.
+ * @param {string} id
+ */
+async function cleanupWorker(id) {
+  try {
+    await stop(id);
+  } catch (error) {
+    log("debug", `stop worker ${id}: ${error}`);
+  }
+  try {
+    await archive(id);
+  } catch (error) {
+    log("debug", `archive worker ${id}: ${error}`);
+  }
+}
 
 /**
  * Compact per-thread context sent to the model.
@@ -130,36 +162,51 @@ export function sanitizeModelTitle(raw, maxWords) {
 }
 
 /**
+ * The JSON object in raw model output, allowing fences or prose around it.
+ * @param {string} rawText
+ * @returns {Record<string, unknown> | null}
+ */
+function readTitlesObject(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return null;
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(candidate.slice(start, end + 1));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? /** @type {Record<string, unknown>} */ (parsed)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {Record<string, unknown>} parsed
+ * @param {number} maxWords
+ */
+function titlesFrom(parsed, maxWords) {
+  /** @type {Map<string, string>} */
+  const out = new Map();
+  for (const [id, value] of Object.entries(parsed)) {
+    const title = sanitizeModelTitle(value, maxWords);
+    if (title) out.set(id, title);
+  }
+  return out;
+}
+
+/**
  * Extract the JSON object from raw model output (handling markdown fences or prose).
  * @param {string} rawText
  * @param {number} maxWords
  * @returns {Map<string, string>}
  */
 export function parseModelTitles(rawText, maxWords) {
-  /** @type {Map<string, string>} */
-  const out = new Map();
-  const text = String(rawText || "").trim();
-  if (!text) return out;
-
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : text;
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start === -1 || end <= start) return out;
-
-  let parsed;
-  try {
-    parsed = JSON.parse(candidate.slice(start, end + 1));
-  } catch {
-    return out;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
-
-  for (const [id, value] of Object.entries(parsed)) {
-    const title = sanitizeModelTitle(value, maxWords);
-    if (title) out.set(id, title);
-  }
-  return out;
+  const parsed = readTitlesObject(rawText);
+  return parsed ? titlesFrom(parsed, maxWords) : new Map();
 }
 
 /**
@@ -171,14 +218,15 @@ export function parseModelTitles(rawText, maxWords) {
 export async function proposeTitlesWithModel(items, opts) {
   if (!items.length) return new Map();
   const provider = String(opts.provider || "").trim();
-  if (!provider) throw new Error("model mode requires a provider program");
+  if (!provider) throw new Error("no provider is set");
 
   const maxWords = Math.min(MAX_WORDS, Math.max(1, Math.floor(opts.maxWords || MAX_WORDS)));
   const rawModel = String(opts.model || "").trim();
   const model = rawModel && rawModel !== "default" ? rawModel : "";
   const { prompt, aliasToId } = buildBatchPrompt(items, maxWords);
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  const helper = await spawn({
+  const spawning = spawn({
     projectId: "personal",
     program: provider,
     link: "acp",
@@ -190,12 +238,19 @@ export async function proposeTitlesWithModel(items, opts) {
     prompt,
     metadata: { autoNameWorker: true },
   });
+  let helper;
+  try {
+    helper = await withTimeout(spawning, timeoutMs, "the provider did not start in time");
+  } catch (error) {
+    // A spawn that answers after the limit must not leave a hidden chat behind.
+    void spawning.then((late) => cleanupWorker(late.id), () => {});
+    throw error;
+  }
 
   try {
-    const status = await wait(helper.id, { timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS });
-    if (status === "timeout" || status === "failed") {
-      throw new Error(`model worker ${status}`);
-    }
+    const status = await wait(helper.id, { timeoutMs });
+    if (status === "timeout") throw new Error("the provider timed out");
+    if (status === "failed") throw new Error("the provider failed");
     const logEvents = await events(helper.id, { order: "asc", limit: 200 });
     const replyText = (Array.isArray(logEvents) ? logEvents : [])
       .filter((ev) => {
@@ -205,24 +260,16 @@ export async function proposeTitlesWithModel(items, opts) {
       })
       .map((ev) => String(/** @type {{ text?: unknown }} */ (ev.data).text || ""))
       .join("");
-    const parsed = parseModelTitles(replyText, maxWords);
+    const parsed = readTitlesObject(replyText);
+    if (!parsed) throw new Error("no titles came back");
     /** @type {Map<string, string>} */
     const mapped = new Map();
-    for (const [key, title] of parsed.entries()) {
+    for (const [key, title] of titlesFrom(parsed, maxWords).entries()) {
       const realId = aliasToId.get(key) || (aliasToId.size && items.some((i) => i.threadId === key) ? key : null);
       if (realId) mapped.set(realId, title);
     }
     return mapped;
   } finally {
-    try {
-      await stop(helper.id);
-    } catch (error) {
-      log("debug", `stop worker ${helper.id}: ${error}`);
-    }
-    try {
-      await remove(helper.id);
-    } catch (error) {
-      log("debug", `remove worker ${helper.id}: ${error}`);
-    }
+    await cleanupWorker(helper.id);
   }
 }

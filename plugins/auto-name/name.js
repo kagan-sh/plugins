@@ -20,6 +20,9 @@ import {
 const MAX_CANDIDATES = 48;
 /** Below this a phrase is noise, not a name. */
 const MIN_SCORE = 2;
+/** Raw text kept per zone before cleaning; bounds the scorer on a long paste. */
+const MAX_GOAL_CHARS = 4000;
+const MAX_RECENT_CHARS = 4000;
 
 const PLACEHOLDER =
   /^(new thread|new plugin|agent|claude|claude code|codex|cursor|cursor-agent|kimi|opencode|antigravity cli|agy|pi|amp|goose|qwen code|github copilot cli|copilot|grok|droid|cline|gemini|aider|shell|terminal|untitled|thread)$/i;
@@ -49,16 +52,33 @@ const VAGUE = new Set(
   ),
 );
 
+/** Words that only carry a turn on. They name nothing alone, but are fine beside the work. */
+const CARRY_ON = new Set(
+  "continue continues continuing continued improve improves improving improved".split(" "),
+);
+
 /** Why a phrase was chosen. `better` is the only reason to rename. */
 /** @typedef {"better" | "no-signal"} ProposalReason */
 
 /**
  * Everything one proposal is built from, and the context its phrases are scored in.
  * @typedef {{ goal: Map<string, number>, recent: Map<string, number>,
- *   paths: Set<string>, contiguous?: boolean, goalText: string, recentText: string,
+ *   paths: Set<string>, goalText: string, recentText: string,
  *   goalWords: string[], recentWords: string[], pathWords: string[],
  *   maxWords: number, commands: string[], quotes: string[] }} Evidence
  */
+
+/**
+ * True when a path can name work: not a dotfile, lockfile, or inside a build folder.
+ * @param {string} rawPath
+ */
+export function isUsefulPath(rawPath) {
+  const parts = String(rawPath || "").split(/[/\\]/).filter(Boolean);
+  if (!parts.length) return false;
+  const rawFile = parts[parts.length - 1];
+  if (rawFile.startsWith(".") || IGNORED_FILE.test(rawFile)) return false;
+  return !parts.slice(0, -1).some((dir) => IGNORED_DIR.test(dir));
+}
 
 /**
  * @param {string[]} paths
@@ -68,11 +88,9 @@ export function pathHints(paths) {
   /** @type {string[]} */
   const hints = [];
   for (const p of paths || []) {
+    if (!isUsefulPath(p)) continue;
     const parts = String(p).split(/[/\\]/).filter(Boolean);
-    if (!parts.length) continue;
     const rawFile = parts[parts.length - 1];
-    if (rawFile.startsWith(".") || IGNORED_FILE.test(rawFile)) continue;
-    if (parts.slice(0, -1).some((dir) => IGNORED_DIR.test(dir))) continue;
 
     // Strip all trailing extensions so `name.test.mjs` and `kagan.d.ts` keep their stem.
     const file = rawFile.replace(/(?:\.[a-z0-9]+)+$/i, "");
@@ -117,14 +135,16 @@ function topWords(words, limit) {
 /**
  * @param {string} phrase
  * @param {Evidence} ctx
+ * @param {boolean} [contiguous]
  */
-function scorePhrase(phrase, ctx) {
+function scorePhrase(phrase, ctx, contiguous = false) {
   const words = phrase.split(/\s+/).filter(Boolean);
   if (words.length < 1 || words.length > ctx.maxWords) return -Infinity;
   if (phrase.length > MAX_CHARS) return -Infinity;
   if (PLACEHOLDER.test(phrase) || PLACEHOLDER_PREFIX.test(phrase)) return -Infinity;
   // A title composed entirely of vague words is never recallable.
   if (words.every((w) => VAGUE.has(w))) return -Infinity;
+  if (words.every((w) => CARRY_ON.has(w))) return -Infinity;
 
   let score = 0;
   let goalHits = 0;
@@ -154,7 +174,7 @@ function scorePhrase(phrase, ctx) {
   }).length;
   score += bridge * 2;
 
-  if (ctx.contiguous) score += 3.5;
+  if (contiguous) score += 3.5;
   if (words.length === 3) score += 2.2;
   else if (words.length === 2) score += 1.8;
   else if (words.length === 4) score += 1.0;
@@ -200,7 +220,7 @@ function quotedPhrases(text, maxWords) {
   const quotes = [];
   for (const m of text.matchAll(/["“]([^"”\n]{3,40})["”]|(?:^|[\s([{:;])'([^'\n]{3,40})'(?=$|[\s)\]},;:.!?])/g)) {
     const raw = m[1] || m[2] || "";
-    const q = tokens(raw).slice(0, maxWords).join(" ");
+    const q = tokens(raw, true).slice(0, maxWords).join(" ");
     if (q) quotes.push(q);
   }
   return quotes;
@@ -219,33 +239,36 @@ function normalizeMaxWords(value) {
 
 /**
  * What the evidence is made of, before any candidate is scored.
- * @param {{ goal?: string[], recent?: string[], paths?: string[], maxWords?: number }} input
+ * @param {{ goal?: string[], recent?: string[], paths?: string[], pathHints?: string[],
+ *   maxWords?: number }} input
  * @returns {Evidence}
  */
 function readEvidence(input) {
   // Strip fenced code blocks and URLs/flags, then pull slash commands before line filtering.
-  const strippedGoal = stripCodeAndNoise((input.goal || []).join("\n"));
-  const { body, commands } = splitCommands(strippedGoal);
+  const goalRaw = (input.goal || []).join("\n").slice(0, MAX_GOAL_CHARS);
+  const recentRaw = (input.recent || []).join("\n").slice(0, MAX_RECENT_CHARS);
+  const strippedGoal = stripCodeAndNoise(goalRaw);
+  const { body, commands } = splitCommands(strippedGoal, true);
   const goalText = body
     .split("\n")
     .map((line) => cleanText(line))
     .filter(isUsefulLine)
     .join("\n");
-  const recentText = stripCodeAndNoise((input.recent || []).join("\n"))
+  const recentText = stripCodeAndNoise(recentRaw)
     .split("\n")
     .map((line) => cleanText(line))
     .filter(isUsefulLine)
     .join("\n");
-  const goalTok = tokens(goalText);
+  const goalTok = tokens(goalText, true);
   for (const command of commands) goalTok.push(command);
-  const recentTok = tokens(recentText);
-  const pathWords = pathHints(input.paths || []);
+  const recentTok = tokens(recentText, true);
+  const pathWords = input.pathHints ?? pathHints(input.paths || []);
   const maxWords = normalizeMaxWords(input.maxWords);
 
   /** @type {Set<string>} */
   const pathSet = new Set();
   for (const h of pathWords) {
-    for (const w of tokens(h)) pathSet.add(stem(w));
+    for (const w of tokens(h, true)) pathSet.add(stem(w));
   }
 
   return {
@@ -280,17 +303,17 @@ function collectCandidates(ctx) {
     const words = t.split(/\s+/).filter(Boolean);
     if (!t || words.length < 1 || words.length > ctx.maxWords) return;
     if (words.some((w) => !isKeptWord(w))) return;
-    const base = scorePhrase(t, { ...ctx, contiguous: opts.contiguous });
+    const base = scorePhrase(t, ctx, opts.contiguous);
     if (!Number.isFinite(base)) return;
     const total = base + (opts.boost || 0);
     const prev = candidates.get(t);
     if (!prev || total > prev.score) candidates.set(t, { score: total, contiguous: !!opts.contiguous });
   };
 
-  for (const run of contentRuns(ctx.goalText)) addRunWindows(run, ctx.maxWords, add, 1);
+  for (const run of contentRuns(ctx.goalText, true)) addRunWindows(run, ctx.maxWords, add, 1);
   // A prompt that is only a command still names its work.
   for (const command of ctx.commands) addRunWindows([command], ctx.maxWords, add, 0.6);
-  for (const run of contentRuns(ctx.recentText)) {
+  for (const run of contentRuns(ctx.recentText, true)) {
     if (run.some((w) => ctx.goal.has(stem(w)))) addRunWindows(run, ctx.maxWords, add, 0.5);
   }
 
@@ -334,13 +357,15 @@ function rankCandidates(candidates) {
  * @param {{ title: string, score: number }} best
  * @param {{ title: string, score: number }[]} ranked
  * @param {Evidence} ctx
+ * @param {(title: string) => boolean} [excluded]
  */
-function dropVaguePrefix(best, ranked, ctx) {
+function dropVaguePrefix(best, ranked, ctx, excluded = () => false) {
   let current = best;
   for (;;) {
     const parts = current.title.split(/\s+/);
     if (parts.length < 2 || !VAGUE.has(parts[0])) return current;
     const suffix = parts.slice(1).join(" ");
+    if (excluded(suffix)) return current;
     const alt = ranked.find((c) => c.title === suffix);
     if (alt) {
       if (alt.score >= current.score - 4) {
@@ -349,7 +374,7 @@ function dropVaguePrefix(best, ranked, ctx) {
       }
       return current;
     }
-    const forged = scorePhrase(suffix, { ...ctx, contiguous: true });
+    const forged = scorePhrase(suffix, ctx, true);
     if (forged > MIN_SCORE && forged >= current.score - 4) {
       current = { title: suffix, score: forged };
       continue;
@@ -359,14 +384,22 @@ function dropVaguePrefix(best, ranked, ctx) {
 }
 
 /**
- * @param {{ goal?: string[], recent?: string[], paths?: string[], maxWords?: number }} input
+ * @param {{ goal?: string[], recent?: string[], paths?: string[], pathHints?: string[],
+ *   project?: string, maxWords?: number }} input
  * @returns {{ title: string | null, reason: ProposalReason }}
  */
 export function proposeTitle(input) {
   const ctx = readEvidence(input);
   const ranked = rankCandidates(collectCandidates(ctx));
   if (ranked.length === 0) return { title: null, reason: "no-signal" };
-  const best = dropVaguePrefix(ranked[0], ranked, ctx);
+  const project = input.project ? formatTitle(input.project) : "";
+  const projectWords = new Set(project ? project.split(/\s+/) : []);
+  const projectOnly = (title) => {
+    if (!projectWords.size) return false;
+    return title.split(/\s+/).every((word) => projectWords.has(word));
+  };
+  const pool = project ? ranked.filter((c) => !projectOnly(c.title)) : ranked;
+  const best = dropVaguePrefix(pool[0] ?? ranked[0], pool.length ? pool : ranked, ctx, projectOnly);
   return { title: best.title, reason: "better" };
 }
 

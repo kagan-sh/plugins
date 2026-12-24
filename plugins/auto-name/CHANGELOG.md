@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.0 (2026-12-24)
+
+### Added
+
+- **Name this thread now**, **Name unnamed threads now**, and **Run now** report their outcome in a toast: named, keeps its title, already named, not enough evidence, or a failure. Manual model failures report every time; scheduled failures report once until a pass succeeds.
+- **Name this thread now** names an archived or hidden thread by command.
+- The plugin icon.
+
+### Changed
+
+- Evidence, paths and model text are bounded, long messages keep their start and end at word boundaries on separate lines (a code fence the cut goes through stays a fence, so the words after it still count), a short task still counts behind long messages, and ignored files are skipped before the 60-path cap; path hints are computed once per decision, and with all caps and 60 paths normal text measured about 25 ms best in qbench.
+- Sweeps load thread states in one query, reuse the window's thread records, share one project read per sweep, gather independent host reads in parallel, and coalesce a burst of events into one pass.
+- Events read only prompts, answers, turn ends and idles; named or titled threads are checked before the window list or any gather.
+- Model batches stop and archive the hidden worker (it stays archived), treat a reply without JSON titles as a failure, back off from five minutes to the schedule interval, toast the first scheduled failure until a model batch answers, report a failed Run now as a failure with the threads named before it, and give a spawn or wait that never answers a time limit.
+- A project name is only used when no better phrase is in the evidence, so a thread is named on its first turn instead of waiting.
+- Words such as "continue" and "improve" are not used as a name on their own.
+- Settings labels name the mode each interval applies to, and the fields are ordered by mode.
+
+### Fixed
+
+- A model run no longer asks the person to confirm deleting the hidden worker.
+- A failed model run no longer retries every minute forever or reports as zero named threads.
+- A thread whose messages cannot be read is no longer named after its project; the command says it failed.
+- A disabled deterministic event no longer opens the database.
+- Name all now together with Run now in model mode no longer starts two workers for the same threads.
+
 ## 0.7.0 (2026-12-17)
 
 ### Changed

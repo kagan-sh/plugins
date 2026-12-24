@@ -189,3 +189,33 @@ test("knows a placeholder from a real name", () => {
   }
   assert.ok(isPlaceholder(undefined), "a missing title is a placeholder");
 });
+
+test("ignores text past the scorer bound", () => {
+  const head = "the and of to in ".repeat(300);
+  const huge = head + " billing invoice retry ".repeat(200);
+  const bounded = huge.slice(0, 4000);
+
+  const full = proposeTitle({ goal: [huge], paths: [] });
+  const short = proposeTitle({ goal: [bounded], paths: [] });
+
+  assert.deepEqual(full, short);
+  assert.ok(!String(full.title || "").includes("billing"));
+});
+
+test("does not name a thread after a bare continuation or improvement word", () => {
+  assert.equal(
+    proposeTitle({ goal: ["continue"], paths: ["src/widget-feature.ts"] }).title,
+    "widget feature",
+  );
+  assert.equal(
+    proposeTitle({ goal: ["improve screen reader labels for dialog buttons"], paths: [] }).title,
+    "improve screen reader labels",
+  );
+  assert.equal(proposeTitle({ goal: ["the continue button is misaligned"], paths: [] }).title, "continue button");
+});
+
+test("does not shorten a name to the project name", () => {
+  const paths = ["src/plugin-storefront.js"];
+  assert.equal(proposeTitle({ paths }).title, "storefront");
+  assert.equal(proposeTitle({ paths, project: "storefront" }).title, "plugin storefront");
+});

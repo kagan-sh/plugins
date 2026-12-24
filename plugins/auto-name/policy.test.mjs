@@ -87,7 +87,74 @@ test("recognises the kept-title error", () => {
 
 test("only a kept title ends the search", () => {
   assert.ok(isFinalReason("kept"));
-  for (const reason of ["too-short", "no-signal", "better"]) {
+  for (const reason of ["too-short", "no-signal", "better", "model"]) {
     assert.ok(!isFinalReason(reason), `${reason} should not settle`);
   }
+});
+
+test("takes the best phrase that is not the project name", () => {
+  const input = {
+    currentTitle: "agent",
+    prompt: "add dark mode to the settings page",
+    goal: ["add dark mode to the settings page", "shop web"],
+    project: "shop web",
+    recent: [],
+    paths: [],
+    eventsRead: true,
+  };
+  const auto = decideName(input);
+  assert.equal(auto.title, "dark mode");
+  assert.equal(auto.reason, "better");
+
+  const later = decideName({
+    ...input,
+    recent: ["Edited settings/page.js"],
+    paths: ["settings/page.js"],
+  });
+  assert.equal(later.title, "settings page");
+});
+
+test("names the project at once when it is the only phrase", () => {
+  const r = decideName({
+    currentTitle: "agent",
+    prompt: "shop web shop web shop web",
+    goal: ["shop web"],
+    project: "shop web",
+    eventsRead: true,
+  });
+  assert.equal(r.title, "shop web");
+  assert.equal(r.reason, "better");
+});
+
+test("computes path hints once per decision", () => {
+  const list = ["canvas/panel.js"];
+  let iterated = 0;
+  const paths = new Proxy(list, {
+    get(target, prop, receiver) {
+      if (prop === Symbol.iterator) {
+        return function* () {
+          iterated += 1;
+          yield* target;
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+
+  const result = decideName({
+    currentTitle: "agent",
+    prompt: said,
+    goal,
+    paths,
+    eventsRead: true,
+  });
+  assert.ok(result.title);
+  assert.equal(iterated, 1);
+});
+
+test("bounds evidence checks on a long prompt", () => {
+  const huge = "canvas panel crash " + "filler words here ".repeat(5000);
+  assert.equal(hasEnoughEvidence(huge), true);
+  const late = "the and of to in ".repeat(250) + " canvas panel crash login flow";
+  assert.equal(hasEnoughEvidence(late), false);
 });

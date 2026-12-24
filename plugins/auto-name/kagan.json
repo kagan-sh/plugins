@@ -1,9 +1,10 @@
 {
   "id": "dev.kagan.auto-name",
   "name": "Auto Name",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "kagan": ">=0.27.0",
   "entry": "main.js",
+  "icon": "icon.svg",
   "instructions": "Names placeholder threads once, either deterministically from the prompt and changed files or on a schedule using a chosen ACP provider and model. Kagan keeps a title after the first name, so titled threads are left alone.",
   "powers": {
     "areas": ["threads", "database"]
@@ -20,6 +21,18 @@
       "options": ["deterministic", "model"],
       "default": "deterministic"
     },
+    "intervalSec": {
+      "type": "select",
+      "title": "Seconds between checks in deterministic mode",
+      "options": ["15", "30", "45", "60", "120"],
+      "default": "45"
+    },
+    "scheduleHours": {
+      "type": "select",
+      "title": "Hours between model naming runs in model mode",
+      "options": ["1", "2", "3", "6", "12", "24"],
+      "default": "3"
+    },
     "provider": {
       "type": "select",
       "title": "Provider program for model mode",
@@ -28,7 +41,7 @@
     },
     "model": {
       "type": "select",
-      "title": "Model for model mode (default uses the provider's own default)",
+      "title": "Model for model mode (default = provider default)",
       "options": [
         "opencode-go/deepseek-v4.1-flash",
         "opencode/deepseek-v4.1-flash-free",
@@ -40,18 +53,6 @@
         "default"
       ],
       "default": "opencode-go/deepseek-v4.1-flash"
-    },
-    "scheduleHours": {
-      "type": "select",
-      "title": "Hours between scheduled model rename runs",
-      "options": ["1", "2", "3", "6", "12", "24"],
-      "default": "3"
-    },
-    "intervalSec": {
-      "type": "select",
-      "title": "Wait at least this many seconds between checks",
-      "options": ["15", "30", "45", "60", "120"],
-      "default": "45"
     },
     "maxWords": {
       "type": "select",
@@ -71,7 +72,7 @@
     {
       "id": "name-all-now",
       "title": "Name unnamed threads now",
-      "description": "Runs one naming pass across all unnamed placeholder threads using the active mode",
+      "description": "Names every unnamed placeholder thread now using the current mode",
       "when": "always"
     },
     {
@@ -83,12 +84,10 @@
     }
   ],
   "events": [
-    "thread.waiting",
-    "thread.idle",
-    "thread.turn.ended",
-    "thread.started",
     "thread.answered",
-    "thread.notice"
+    "thread.waiting",
+    "thread.turn.ended",
+    "thread.idle"
   ],
   "tools": [],
   "skills": []

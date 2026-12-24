@@ -71,6 +71,34 @@ export function cleanText(text) {
     .trim();
 }
 
+const FENCE_LINE = /^\s*(`{3,}|~{3,})/;
+
+/**
+ * The code fence after one more line: its character, or null outside a fence.
+ * @param {string | null} fence
+ * @param {string} mark the characters that start the fence line
+ */
+function nextFence(fence, mark) {
+  if (!fence) return mark[0];
+  return mark[0] === fence ? null : fence;
+}
+
+/**
+ * The character of the code fence still open at the end of the text, or null.
+ * @param {string} text
+ */
+export function openFence(text) {
+  /** @type {string | null} */
+  let fence = null;
+  for (const mark of text.matchAll(/```|~~~/g)) {
+    let before = mark.index - 1;
+    while (text[before] === " " || text[before] === "\t") before--;
+    const leadsLine = before < 0 || text[before] === "\n" || text[before] === "\r";
+    if (leadsLine) fence = nextFence(fence, mark[0]);
+  }
+  return fence;
+}
+
 /**
  * Remove fenced code blocks (including unclosed fences), markdown link targets,
  * URLs, and CLI flags before scoring.
@@ -83,10 +111,9 @@ export function stripCodeAndNoise(text) {
   /** @type {string | null} */
   let fence = null;
   for (const line of lines) {
-    const m = line.match(/^\s*(`{3,}|~{3,})/);
+    const m = line.match(FENCE_LINE);
     if (m) {
-      if (!fence) fence = m[1][0];
-      else if (m[1][0] === fence) fence = null;
+      fence = nextFence(fence, m[1]);
       continue;
     }
     if (fence) continue;
@@ -113,11 +140,12 @@ export function isUsefulLine(line) {
  * A slash command names the work it is applied to, not the command token.
  * Commands lead a line; a path like `src/name.js` or `/Users/alice` is not a command.
  * @param {string} text
+ * @param {boolean} [alreadyClean]
  */
-export function splitCommands(text) {
+export function splitCommands(text, alreadyClean = false) {
   /** @type {string[]} */
   const commands = [];
-  const body = cleanText(text)
+  const body = (alreadyClean ? String(text || "") : cleanText(text))
     .split("\n")
     .map((line) => {
       let rest = line;
@@ -156,8 +184,8 @@ const GENERATED = /^(thr_|env_|dev\.)|^[0-9a-f]{8,}$/i;
  * @param {string} text
  * @returns {string[]}
  */
-function rawWords(text) {
-  let prepared = cleanText(text)
+function rawWordsClean(text) {
+  let prepared = text
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|www\.|\/|\.\.?\/)[^)]+\)/g, "$1")
     .replace(/https?:\/\/\S+|www\.\S+/gi, ` ${BOUNDARY} `)
     .replace(/(^|\s)--[a-z0-9][a-z0-9-]*(?:=\S+)?/gi, "$1")
@@ -207,8 +235,17 @@ function rawWords(text) {
 /**
  * @param {string} text
  */
-export function tokens(text) {
-  return rawWords(text).filter((w) => w !== BOUNDARY && isKeptWord(w.replace(/-/g, "")));
+function rawWords(text) {
+  return rawWordsClean(cleanText(text));
+}
+
+/**
+ * @param {string} text
+ * @param {boolean} [alreadyClean]
+ */
+export function tokens(text, alreadyClean = false) {
+  const words = alreadyClean ? rawWordsClean(String(text || "")) : rawWords(text);
+  return words.filter((w) => w !== BOUNDARY && isKeptWord(w.replace(/-/g, "")));
 }
 
 /**
@@ -277,15 +314,16 @@ export function formatTitle(phrase) {
 /**
  * Runs of content words, broken at stop words, ids and line ends.
  * @param {string} text
+ * @param {boolean} [alreadyClean]
  * @returns {string[][]}
  */
-export function contentRuns(text) {
+export function contentRuns(text, alreadyClean = false) {
   /** @type {string[][]} */
   const runs = [];
-  for (const line of cleanText(text).split("\n")) {
+  for (const line of (alreadyClean ? String(text || "") : cleanText(text)).split("\n")) {
     /** @type {string[]} */
     let cur = [];
-    for (const word of rawWords(line)) {
+    for (const word of alreadyClean ? rawWordsClean(line) : rawWords(line)) {
       if (word === BOUNDARY || STOP.has(word) || GENERATED.test(word) || !isKeptWord(word.replace(/-/g, ""))) {
         if (cur.length) runs.push(cur);
         cur = [];

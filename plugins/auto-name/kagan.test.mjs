@@ -10,8 +10,14 @@ test("the manifest points at the plugin entry", () => {
 });
 
 test("the manifest version and kagan floor match the web model", () => {
-  assert.equal(manifest.version, "0.7.0");
+  assert.equal(manifest.version, "0.8.0");
   assert.equal(manifest.kagan, ">=0.27.0");
+});
+
+test("the manifest icon exists", async () => {
+  assert.equal(manifest.icon, "icon.svg");
+  const icon = await readFile(new URL("./icon.svg", import.meta.url), "utf8");
+  assert.match(icon, /^<svg /);
 });
 
 test("the word ceiling matches the manifest", async () => {
@@ -33,7 +39,7 @@ test("the plugin asks only for the areas it uses", () => {
   assert.deepEqual(manifest.powers.areas, ["threads", "database"]);
 });
 
-test("the Settings action is a command, with no panels", () => {
+test("the Settings action is a command, with no panels or status line", () => {
   assert.equal("ui" in manifest, false);
   const action = manifest.commands.find((c) => c.id === "run-now");
   assert.ok(action, "run-now is declared");
@@ -50,5 +56,12 @@ test("every declared command is handled, and only those", () => {
   }
   for (const [, id] of source.matchAll(/job\.command === "([a-z0-9-]+)"/g)) {
     assert.ok(declared.includes(id), `main.js handles undeclared command ${id}`);
+  }
+});
+
+test("subscribes to turn-end events, not messages, notices or starts", () => {
+  assert.ok(manifest.events.includes("thread.answered"));
+  for (const event of ["thread.message", "thread.started", "thread.notice"]) {
+    assert.ok(!manifest.events.includes(event), `${event} should not wake the plugin`);
   }
 });

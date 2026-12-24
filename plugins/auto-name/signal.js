@@ -6,7 +6,8 @@
  */
 import { log } from "kagan/host";
 import { changes, events, environment, project } from "kagan/threads";
-import { isPlaceholder } from "./name.js";
+import { isPlaceholder, isUsefulPath } from "./name.js";
+import { openFence } from "./text.js";
 
 /** A folder name that is a generated id or placeholder slug, not a topic. */
 const GENERATED_FOLDER =
@@ -19,9 +20,70 @@ const TRUNK_BRANCH =
 /** Generic binary/cancel answers that carry no topic signal on their own. */
 const TRIVIAL_ANSWER = /^(yes|no|ok|okay|cancel|skip|confirm|deny|allow|allow always|deny once)$/i;
 
+/** Text caps keep one long paste from costing more than a 50 ms slice. */
+const MAX_LINE_CHARS = 1000;
+const MAX_PROMPT_CHARS = 2400;
+const MAX_GOAL_CHARS = 1200;
+const MAX_RECENT_CHARS = 600;
+const MAX_PATHS = 60;
+/** A line is only cut when this much of it can stay; a shorter scrap is noise. */
+const MIN_CUT = 200;
+/** Room between the two ends: a line break, and the two fence lines that may be needed. */
+const CLIP_JOIN = 9;
+/** A character of a Latin word, link or token. Scripts written without spaces are left alone. */
+const LATIN = "[!-~\\u00a1-\\u024f]";
+const STARTS_LATIN = new RegExp(`^${LATIN}`);
+const LATIN_TAIL = new RegExp(`${LATIN}+$`);
+const LATIN_HEAD = new RegExp(`^${LATIN}+`);
+
+/**
+ * Keep the start and end of a long message without cutting a Latin word in half.
+ * The line break stops the two ends from joining into a phrase, and a code
+ * fence the cut goes through is closed or opened again, so code stays code.
+ * @param {unknown} value
+ * @param {number} max
+ */
+function clipText(value, max) {
+  if (typeof value !== "string") return "";
+  const text = value.trim();
+  if (text.length <= max) return text;
+  const room = max - CLIP_JOIN;
+  if (room <= 0) return "";
+  const headEnd = Math.ceil(room / 2);
+  const tailStart = text.length - (room - headEnd);
+  let head = text.slice(0, headEnd);
+  if (STARTS_LATIN.test(text.charAt(headEnd))) head = head.replace(LATIN_TAIL, "");
+  let tail = text.slice(tailStart);
+  if (LATIN_TAIL.test(text.charAt(tailStart - 1))) tail = tail.replace(LATIN_HEAD, "");
+  const pieces = [head.trim()];
+  const headFence = openFence(head);
+  const tailFence = openFence(text.slice(0, text.length - tail.length));
+  if (headFence !== tailFence) {
+    if (headFence) pieces.push(headFence.repeat(3));
+    if (tailFence) pieces.push(tailFence.repeat(3));
+  }
+  pieces.push(tail.trim());
+  return pieces.filter(Boolean).join("\n");
+}
+
+/**
+ * Add a line to a zone: whole, or cut to the room when enough of it stays.
+ * @param {string[]} zone
+ * @param {string} line
+ * @param {number} room
+ * @returns {number} the characters used, 0 when the line does not belong here
+ */
+function addLine(zone, line, room) {
+  if (line.length > room && room < MIN_CUT) return 0;
+  const kept = clipText(line, room);
+  if (!kept) return 0;
+  zone.push(kept);
+  return kept.length + 1;
+}
+
 /**
  * @typedef {{ goal: string[], recent: string[], prompt: string, paths: string[],
- *   eventsRead?: boolean }} Signal
+ *   project?: string, eventsRead?: boolean }} Signal
  */
 
 /**
@@ -34,17 +96,19 @@ function normalizePath(raw) {
 
 /**
  * @param {import("kagan/threads").Thread} thread
- * @param {{ deep?: boolean }} [opts]
+ * @param {{ deep?: boolean, projects?: Map<string, unknown> }} [opts]
  * @returns {Promise<Signal>}
  */
 export async function gatherSignal(thread, opts = {}) {
-  const changed = await readChanges(thread, opts);
-  const said = await readSaid(thread, opts);
-  const place = opts.deep ? await readLocation(thread) : { goal: [], recent: [] };
+  const [changed, said, place] = await Promise.all([
+    readChanges(thread, opts),
+    readSaid(thread, opts),
+    opts.deep ? readLocation(thread, opts.projects) : Promise.resolve({ goal: [], recent: [], project: "" }),
+  ]);
 
   // Prioritize event paths alongside changed files so a large branch diff
-  // never crowds out explicit file.changed paths before the 60-path cap.
-  const combinedPaths = [...new Set([...said.paths, ...changed])].slice(0, 60);
+  // never crowds out explicit file.changed paths before the path cap.
+  const combinedPaths = [...new Set([...said.paths, ...changed])].slice(0, MAX_PATHS);
 
   return {
     goal: [...said.goal, ...place.goal],
@@ -52,6 +116,7 @@ export async function gatherSignal(thread, opts = {}) {
     // Only what the person said or answered; paths and tool lines are not a prompt.
     prompt: said.prompt,
     paths: combinedPaths,
+    project: place.project,
     eventsRead: said.ok,
   };
 }
@@ -62,27 +127,34 @@ export async function gatherSignal(thread, opts = {}) {
  * @returns {Promise<string[]>}
  */
 async function readChanges(thread, opts) {
-  /** @type {string[]} */
-  const paths = [];
   // Soft sweeps: uncommitted only. Deep sweeps: also the branch.
   const scopes = opts.deep
     ? /** @type {const} */ (["uncommitted", "branch"])
     : /** @type {const} */ (["uncommitted"]);
-  for (const scope of scopes) {
-    try {
-      const ch = await changes(thread.id, scope);
-      const files = Array.isArray(ch?.files) ? ch.files : [];
-      for (const f of files) {
-        if (!f || typeof f !== "object") continue;
-        if (typeof f.path === "string" && f.path.trim()) paths.push(normalizePath(f.path));
-        if (typeof f.oldPath === "string" && f.oldPath.trim()) paths.push(normalizePath(f.oldPath));
+  const lists = await Promise.all(
+    scopes.map(async (scope) => {
+      /** @type {string[]} */
+      const paths = [];
+      try {
+        const ch = await changes(thread.id, scope);
+        const files = Array.isArray(ch?.files) ? ch.files : [];
+        for (const f of files) {
+          if (paths.length >= MAX_PATHS) break;
+          if (!f || typeof f !== "object") continue;
+          for (const raw of [f.path, f.oldPath]) {
+            if (typeof raw !== "string" || !raw.trim()) continue;
+            const path = normalizePath(raw);
+            if (isUsefulPath(path)) paths.push(path);
+          }
+        }
+      } catch (error) {
+        // Missing branch/base or unlisted thread is expected; keep it at debug.
+        log("debug", `changes ${thread.id} ${scope}: ${error}`);
       }
-    } catch (error) {
-      // Missing branch/base or unlisted thread is expected; keep it at debug.
-      log("debug", `changes ${thread.id} ${scope}: ${error}`);
-    }
-  }
-  return paths;
+      return paths;
+    }),
+  );
+  return lists.flat().slice(0, MAX_PATHS);
 }
 
 /**
@@ -119,10 +191,15 @@ async function readSaid(thread, opts) {
   /** @type {string[]} */
   const recent = [];
   /** @type {string[]} */
+  const later = [];
+  /** @type {string[]} */
   const prompt = [];
   /** @type {string[]} */
   const paths = [];
   let ok = false;
+  let promptChars = 0;
+  let goalChars = 0;
+  let recentChars = 0;
   try {
     // Read newest events for latest state, plus earliest events on deep reads so
     // the opening prompt is never lost on long threads.
@@ -145,13 +222,27 @@ async function readSaid(thread, opts) {
             ? /** @type {Record<string, unknown>} */ (ev.data)
             : {};
         const read = readEvent(String(ev.type || ""), data);
-        if (read.paths.length) paths.push(...read.paths);
+        if (read.paths.length && paths.length < MAX_PATHS) paths.push(...read.paths);
         if (!read.lines.length && !read.prompt.length) continue;
-        prompt.push(...read.prompt);
-        if (goal.length < 10) goal.push(...read.lines);
-        else recent.push(...read.lines);
+        for (const line of read.prompt) {
+          promptChars += addLine(prompt, line, MAX_PROMPT_CHARS - promptChars);
+        }
+        for (const line of read.lines) {
+          // After the opening message, a line takes at most half of what is left,
+          // so a short task still fits behind a long message.
+          const left = MAX_GOAL_CHARS - goalChars;
+          const used = goal.length < 10 ? addLine(goal, line, goal.length ? left >> 1 : left) : 0;
+          if (used) goalChars += used;
+          else later.push(line);
+        }
       }
     }
+    // Newest first, so what was said last is kept when the room runs out.
+    for (const line of later.reverse()) {
+      const room = MAX_RECENT_CHARS - recentChars;
+      recentChars += addLine(recent, line, line.length > MIN_CUT ? room >> 1 : room);
+    }
+    recent.reverse();
   } catch (error) {
     log("warn", `events ${thread.id}: ${error}`);
   }
@@ -172,14 +263,14 @@ function readEvent(type, data) {
   if (type === "message" && typeof data.text === "string") {
     // Only explicit user messages count as the person's prompt.
     if (data.role !== "user") return out;
-    const text = data.text.trim();
+    const text = clipText(data.text, MAX_LINE_CHARS);
     if (!text) return out;
     out.lines.push(text);
     out.prompt.push(text);
   }
   if (type === "answered") {
-    const answerText = typeof data.text === "string" ? data.text.trim() : "";
-    const option = typeof data.option === "string" ? data.option.trim() : "";
+    const answerText = clipText(data.text, MAX_LINE_CHARS);
+    const option = clipText(data.option, MAX_LINE_CHARS);
     const declined = /^(no|cancel|deny|skip)$/i.test(option || answerText);
 
     if (answerText && !TRIVIAL_ANSWER.test(answerText)) {
@@ -192,9 +283,10 @@ function readEvent(type, data) {
 
     if (data.fields && typeof data.fields === "object") {
       for (const value of Object.values(/** @type {Record<string, unknown>} */ (data.fields))) {
-        if (typeof value === "string" && value.trim() && !TRIVIAL_ANSWER.test(value.trim())) {
-          out.lines.push(value.trim());
-          out.prompt.push(value.trim());
+        const text = clipText(value, MAX_LINE_CHARS);
+        if (text && !TRIVIAL_ANSWER.test(text)) {
+          out.lines.push(text);
+          out.prompt.push(text);
         }
       }
     }
@@ -209,10 +301,12 @@ function readEvent(type, data) {
     }
   }
   if (type === "file.changed" && typeof data.path === "string" && data.path.trim()) {
-    out.paths.push(normalizePath(data.path));
+    const path = normalizePath(clipText(data.path, 400));
+    if (isUsefulPath(path)) out.paths.push(path);
   }
   if (type === "file.predicted" && typeof data.path === "string" && data.path.trim()) {
-    out.paths.push(normalizePath(data.path));
+    const path = normalizePath(clipText(data.path, 400));
+    if (isUsefulPath(path)) out.paths.push(path);
   }
   return out;
 }
@@ -220,8 +314,9 @@ function readEvent(type, data) {
 /**
  * Branch and folder, only on a deep sweep.
  * @param {import("kagan/threads").Thread} thread
+ * @param {Map<string, unknown>} [projects] one sweep's project cache
  */
-async function readLocation(thread) {
+async function readLocation(thread, projects) {
   /** @type {string[]} */
   const goal = [];
   /** @type {string[]} */
@@ -231,10 +326,15 @@ async function readLocation(thread) {
 
   try {
     if (thread?.projectId) {
-      const proj = await project(String(thread.projectId));
+      const projectId = String(thread.projectId);
+      /** @type {{ name?: unknown, kind?: unknown } | undefined} */
+      let proj = /** @type {{ name?: unknown, kind?: unknown } | undefined} */ (projects?.get(projectId));
+      if (!projects?.has(projectId)) {
+        proj = await project(projectId);
+        projects?.set(projectId, proj);
+      }
       const name = typeof proj?.name === "string" ? proj.name.trim() : "";
-      const isPersonal =
-        /** @type {{ kind?: unknown }} */ (proj)?.kind === "personal" || /^personal$/i.test(name);
+      const isPersonal = proj?.kind === "personal" || /^personal$/i.test(name);
       if (name && !isPersonal) {
         projectName = name.toLowerCase();
         goal.push(name);
@@ -257,7 +357,7 @@ async function readLocation(thread) {
           const normalizedBranch = cleanedBranch.replace(/[-_/]+/g, " ").trim();
           if (normalizedBranch) {
             branchSlug = normalizedBranch.toLowerCase();
-            recent.push(normalizedBranch);
+            recent.push(clipText(normalizedBranch, 200));
           }
         }
       }
@@ -272,7 +372,7 @@ async function readLocation(thread) {
           normalizedFolder.toLowerCase() !== branchSlug &&
           normalizedFolder.toLowerCase() !== projectName
         ) {
-          recent.push(normalizedFolder);
+          recent.push(clipText(normalizedFolder, 200));
         }
       }
     }
@@ -280,7 +380,7 @@ async function readLocation(thread) {
     log("debug", `environment ${thread?.environmentId}: ${error}`);
   }
 
-  return { goal, recent };
+  return { goal, recent, project: projectName };
 }
 
 /**

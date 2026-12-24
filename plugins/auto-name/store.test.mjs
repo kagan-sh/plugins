@@ -160,3 +160,16 @@ test("remembers when the last sweep ran", async () => {
 
   assert.ok((await store.readLastSweepAt()) > 0);
 });
+
+test("loads many thread states in one query", async () => {
+  await database.query("DELETE FROM names", []);
+  await store.saveState({ threadId: "thr_a", title: "alpha", reason: "better", settled: true });
+  await store.saveState({ threadId: "thr_b", title: "beta", reason: "too-short", settled: false });
+
+  const states = await store.loadStates(["thr_a", "thr_b", "thr_missing"]);
+
+  assert.equal(states.size, 2);
+  assert.deepEqual(states.get("thr_a"), { title: "alpha", reason: "better", settled: true });
+  assert.deepEqual(states.get("thr_b"), { title: "beta", reason: "too-short", settled: false });
+  assert.equal(states.has("thr_missing"), false);
+});

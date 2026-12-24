@@ -66,9 +66,22 @@ export async function ensureDb() {
  */
 
 /**
+ * @typedef {{ title: string, reason: import("./policy.js").NameReason, settled: boolean }} NameState
+ */
+
+/**
+ * @param {NameRow} row
+ * @returns {NameState}
+ */
+function toState(row) {
+  // The column holds a reason this plugin wrote, so the cast is the boundary.
+  const reason = /** @type {import("./policy.js").NameReason} */ (row.reason);
+  return { title: row.auto_title, reason, settled: Boolean(row.settled) };
+}
+
+/**
  * @param {string} threadId
- * @returns {Promise<{ title: string, reason: import("./policy.js").NameReason,
- *   settled: boolean } | null>}
+ * @returns {Promise<NameState | null>}
  */
 export async function loadState(threadId) {
   await ensureDb();
@@ -79,10 +92,31 @@ export async function loadState(threadId) {
     )
   );
   const row = rows[0];
-  if (!row) return null;
-  // The column holds a reason this plugin wrote, so the cast is the boundary.
-  const reason = /** @type {import("./policy.js").NameReason} */ (row.reason);
-  return { title: row.auto_title, reason, settled: Boolean(row.settled) };
+  return row ? toState(row) : null;
+}
+
+/**
+ * States for many threads in one query per chunk.
+ * @param {string[]} threadIds
+ * @returns {Promise<Map<string, NameState>>}
+ */
+export async function loadStates(threadIds) {
+  await ensureDb();
+  const ids = [...new Set((threadIds || []).filter((id) => typeof id === "string" && id))];
+  /** @type {Map<string, NameState>} */
+  const states = new Map();
+  for (let i = 0; i < ids.length; i += 400) {
+    const chunk = ids.slice(i, i + 400);
+    const marks = chunk.map(() => "?").join(", ");
+    const rows = /** @type {NameRow[]} */ (
+      await query(
+        `SELECT thread_id, auto_title, reason, renamed_at, settled FROM names WHERE thread_id IN (${marks})`,
+        chunk,
+      )
+    );
+    for (const row of rows) states.set(row.thread_id, toState(row));
+  }
+  return states;
 }
 
 /**

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  openFence,
   cleanText,
   contentRuns,
   formatTitle,
@@ -137,4 +138,13 @@ test("never joins two lines into one run", () => {
     ["canvas", "panel", "crash"],
     ["settings", "dialog", "crash"],
   ]);
+});
+
+test("knows which code fence is still open", () => {
+  assert.equal(openFence("plain words"), null);
+  assert.equal(openFence("intro\n```js\ncode"), "`");
+  assert.equal(openFence("intro\r\n  ~~~~\r\ncode"), "~");
+  assert.equal(openFence("```\ncode\n```\nafter"), null);
+  assert.equal(openFence("~~~\n```\n~~~"), null, "another kind of fence does not close it");
+  assert.equal(openFence("use ``` in a line"), null);
 });
