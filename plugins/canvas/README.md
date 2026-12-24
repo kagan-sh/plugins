@@ -1,6 +1,6 @@
 <h3 align="center">
   <img src="docs/assets/logo.svg" width="80" alt="Canvas" /><br />
-  Canvas V2
+  Canvas
 </h3>
 
 <p align="center">A free-form canvas for you and your agents, in kagan.</p>
@@ -25,7 +25,7 @@ kg plugin install git:https://github.com/kagan-sh/plugins@main --plugin plugins/
 
 Approve **chat**, **database**, **threads**, **clipboard write** and the **Canvas** line in the activity strip in the window. Kagan enables the plugin. Needs kagan 0.27.0 or later.
 
-Open the panel with **Canvas V2** in the thread header, or press ⌘⇧O (Ctrl+Shift+O on Windows and Linux).
+Open the panel with **Canvas** in the thread header, or press ⌘⇧O (Ctrl+Shift+O on Windows and Linux).
 
 The demo above is the real panel page with fixture data, not a screen capture. It shows version 1.
 

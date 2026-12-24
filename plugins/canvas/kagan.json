@@ -1,7 +1,7 @@
 {
   "id": "dev.kagan.canvas",
-  "name": "Canvas V2",
-  "version": "2.1.0",
+  "name": "Canvas",
+  "version": "2.1.1",
   "kagan": ">=0.27.0",
   "entry": "main.js",
   "icon": "icon.svg",
@@ -16,7 +16,7 @@
   "commands": [
     {
       "id": "open",
-      "title": "Canvas V2",
+      "title": "Canvas",
       "key": "secondary-shift-o",
       "when": "thread",
       "header": true,
@@ -33,7 +33,7 @@
     "panels": [
       {
         "id": "canvas",
-        "title": "Canvas V2",
+        "title": "Canvas",
         "web": "ui/index.html",
         "placement": "right",
         "follows": "thread",

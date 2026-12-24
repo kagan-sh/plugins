@@ -1,6 +1,6 @@
 # Security
 
-Canvas V2 asks for four powers and one line in the activity strip:
+Canvas asks for four powers and one line in the activity strip:
 
 - **chat**: it sends your sticky note to the thread beside the canvas, and your answer to a decision, a check or a draft, or a button press in a visual, to the agent that made it. An agent in a terminal gets the text typed, with Enter. Enter also answers a question that the agent shows on its screen at that moment, so look at the terminal first. Any other program, such as a shell, gets the text pasted without Enter.
 - **database**: it keeps each canvas, its undo steps and its redo steps in the plugin's own database file.

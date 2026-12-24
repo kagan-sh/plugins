@@ -1,6 +1,6 @@
 {
   "name": "kagan-plugin-canvas",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "type": "module",
   "description": "A free-form canvas in the thread's side panel. Agents put cards, charts and pages on it; you draw, write notes and answer on top.",

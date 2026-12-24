@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.1
+
+### Changed
+
+- The name is Canvas again, without V2: in the plugin list, the header button and the panel tab.
+
 ## 2.1.0
 
 ### Added
