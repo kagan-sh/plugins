@@ -1,10 +1,10 @@
-import type { Element, Op } from "../model.ts";
-import { arrowPoints } from "../diagram.ts";
-import { translated } from "../clip.ts";
-import { textBounds, type Point, type Rect } from "../layout.ts";
+import type { Element, NoteElement, Op } from "../model.ts";
+import { pointsBounds, translated } from "../attach.ts";
+import { isBlock, isItem } from "../blocks.ts";
+import type { Point, Rect } from "../layout.ts";
 import { MAX_SCALE, MIN_SCALE } from "../constants.ts";
 
-export type Tool = "hand" | "select" | "box" | "arrow" | "line" | "pen" | "text" | "eraser";
+export type Tool = "hand" | "select" | "box" | "arrow" | "line" | "pen" | "text" | "note" | "eraser";
 export type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
 export const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 export const HANDLE_CURSOR: Record<Handle, string> = {
@@ -31,15 +31,18 @@ export type Drag =
   | { kind: "marquee"; start: Point; current: Point; base: string[] }
   | { kind: "erase"; ids: string[] }
   | { kind: "pan"; from: { clientX: number; clientY: number }; view: View };
-/** `id` null is a new text element whose first line starts at `at`. */
-export type Editing = { id: string | null; at: Point; value: string };
+/** `id` null is a new element: the note in `draft`, or a text whose first line starts at `at`. */
+export type Editing = { id: string | null; at: Point; value: string; draft?: NoteElement };
+
+/** Elements whose words a person types in place. An agent writes cards and visuals. */
+export const isEditable = (e: Element): e is Exclude<Element, { type: "path" | "card" | "visual" }> => e.type !== "path" && !isItem(e);
 
 export const clampScale = (scale: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
 
 export function boxAt(elements: Element[], p: Point): string | undefined {
   for (let i = elements.length - 1; i >= 0; i--) {
     const e = elements[i]!;
-    if (e.type === "box" && p.x >= e.x && p.x <= e.x + e.w && p.y >= e.y && p.y <= e.y + e.h) return e.id;
+    if (isBlock(e) && p.x >= e.x && p.x <= e.x + e.w && p.y >= e.y && p.y <= e.y + e.h) return e.id;
   }
   return undefined;
 }
@@ -89,30 +92,9 @@ export function resized(origin: Rect, handle: Handle, dx: number, dy: number): R
 /** The element as the drag in progress shows it, before the plugin hears of it. */
 export function previewed(e: Element, drag: Drag | null): Element {
   if (drag?.kind === "move" && drag.ids.includes(e.id)) return translated(e, drag.current.x - drag.start.x, drag.current.y - drag.start.y);
-  if (drag?.kind === "resize" && drag.id === e.id && e.type === "box")
+  if (drag?.kind === "resize" && drag.id === e.id && isBlock(e))
     return { ...e, ...resized(drag.origin, drag.handle, drag.current.x - drag.start.x, drag.current.y - drag.start.y) };
   return e;
-}
-
-export function pointsBounds(points: Point[]): Rect {
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  const x = Math.min(...xs);
-  const y = Math.min(...ys);
-  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
-}
-
-export function elementBounds(e: Element, elements: Element[]): Rect {
-  switch (e.type) {
-    case "box":
-      return { x: e.x, y: e.y, w: e.w, h: e.h };
-    case "text":
-      return textBounds(e.x, e.y, e.text);
-    case "arrow":
-      return pointsBounds(arrowPoints(e, elements));
-    case "path":
-      return pointsBounds(e.points.map(([x, y]) => ({ x, y })));
-  }
 }
 
 export function union(rects: Rect[]): Rect {
@@ -125,9 +107,9 @@ export const inside = (inner: Rect, outer: Rect) =>
 /** Deleting a box takes its arrows with it, so a second delete of those arrows would fail the batch. */
 export function deleteOps(ids: string[], elements: Element[]): Op[] {
   const chosen = elements.filter((e) => ids.includes(e.id));
-  const boxes = chosen.filter((e) => e.type === "box").map((e) => e.id);
+  const boxes = chosen.filter(isBlock).map((e) => e.id);
   const others = chosen
-    .filter((e) => e.type !== "box" && !(e.type === "arrow" && (boxes.includes(e.from ?? "") || boxes.includes(e.to ?? ""))))
+    .filter((e) => !isBlock(e) && !(e.type === "arrow" && (boxes.includes(e.from ?? "") || boxes.includes(e.to ?? ""))))
     .map((e) => e.id);
   return [...others, ...boxes].map((id) => ({ op: "delete", id }));
 }
@@ -135,7 +117,7 @@ export function deleteOps(ids: string[], elements: Element[]): Op[] {
 export function hintFor(tool: Tool, selected: Element[]): string | null {
   switch (tool) {
     case "select":
-      if (selected.length === 1 && selected[0]!.type !== "path") return "Double-click or Enter to edit text, Delete to remove";
+      if (selected.length === 1 && isEditable(selected[0]!)) return "Double-click or Enter to edit text, Delete to remove";
       if (selected.length > 1) return "Drag to move them together, Cmd+C to copy, Delete to remove";
       return "Move around with two-finger scroll, Space + drag, the middle mouse button, or the Hand tool";
     case "arrow":
@@ -145,6 +127,8 @@ export function hintFor(tool: Tool, selected: Element[]): string | null {
       return "Hold Shift to draw a square";
     case "text":
       return "Click anywhere to add text";
+    case "note":
+      return "Click anywhere and type. The note goes to the thread beside the canvas";
     case "eraser":
       return "Click or drag over shapes to erase them";
     default:

@@ -10,7 +10,7 @@
     },
     {
       "name": "canvas",
-      "description": "A shared drawing canvas beside a thread.",
+      "description": "A free-form canvas beside a thread, for you and your agents.",
       "source": "git:https://github.com/kagan-sh/plugins@main",
       "plugin": "plugins/canvas"
     },

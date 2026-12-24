@@ -3,9 +3,11 @@ import { fileURLToPath } from "node:url";
 import { transform } from "esbuild";
 
 const stub = new URL("./kagan-stub.mjs", import.meta.url).href;
+const threads = new URL("./threads-stub.mjs", import.meta.url).href;
 
 /** main.ts imports the kagan host modules; tests run it against the stand-in. */
 export async function resolve(specifier, context, nextResolve) {
+  if (specifier === "kagan/threads") return { url: threads, shortCircuit: true };
   if (specifier.startsWith("kagan/")) return { url: stub, shortCircuit: true };
   return nextResolve(specifier, context);
 }

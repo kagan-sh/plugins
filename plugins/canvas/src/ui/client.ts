@@ -1,6 +1,4 @@
-import type { z } from "zod";
-
-import { pluginMessageSchema, valueSchemas, type PageRequest, type PluginMessage } from "../protocol.ts";
+import { pluginMessageSchema, valueSchemas, type PageReply, type PageRequest, type PluginMessage } from "../protocol.ts";
 
 declare global {
   interface Window {
@@ -16,7 +14,7 @@ export const CALL_TIMEOUT_MS = 10_000;
 const UNDERSTOOD = "kagan sent an answer the page does not understand.";
 
 type Waiting = {
-  schema: z.ZodType;
+  schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } };
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -64,8 +62,8 @@ export function connect(): void {
   });
 }
 
-export function call<R extends Call>(request: R): Promise<z.infer<(typeof valueSchemas)[R["call"]]>> {
-  const schema = valueSchemas[request.call] as z.ZodType;
+export function call<R extends Call>(request: R): Promise<PageReply<R["call"]>> {
+  const schema = valueSchemas[request.call] as { safeParse(value: unknown): { success: true; data: unknown } | { success: false } };
   connect();
   return new Promise((resolve, reject) => {
     const id = nextId++;

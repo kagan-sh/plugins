@@ -13,7 +13,7 @@ const clampScale = (scale: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, sc
 
 export type FrameInset = { top: number; right: number; bottom: number; left: number };
 const NO_INSET: FrameInset = { top: 0, right: 0, bottom: 0, left: 0 };
-/** Menu, tool row, zoom, and the one-line send bar. The fit keeps the drawing in the clear band between them. */
+/** Menu, undo and zoom at the top, the tools at the bottom. The fit keeps the drawing in the clear band between them. */
 export const PHONE_CHROME: FrameInset = { top: 112, right: 12, bottom: 112, left: 12 };
 
 /** The view that puts `bounds` on screen, inside `inset`, with room around it, never past 100%. `floor` stops a huge drawing opening unreadably small. */

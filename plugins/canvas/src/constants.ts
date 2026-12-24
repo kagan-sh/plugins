@@ -48,3 +48,11 @@ export const LINE_H = 20;
 export const BOX_PAD = 12;
 export const TEXT_MAX_W = 640;
 export const FONT_FAMILY = "Nunito, 'Segoe UI Emoji', ui-sans-serif, system-ui";
+
+/** Sizes an element gets when its op names none. */
+export const NOTE_W = 220;
+export const NOTE_H = 120;
+export const ITEM_W = 420;
+/** A decision whose options stand side by side. */
+export const COMPARE_W = 760;
+export const VISUAL_H = 240;

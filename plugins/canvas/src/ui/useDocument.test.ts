@@ -7,8 +7,8 @@ import { useDocument } from "./useDocument.ts";
 
 test("the session starts empty, before any page call runs", () => {
   function Probe() {
-    const session = useDocument({ beforeLoad() {}, beforeApply() {}, reveal() {} });
-    return createElement("span", null, `${session.doc === null ? "empty" : "loaded"}:${session.names.length}:${session.threadId ?? "none"}`);
+    const session = useDocument({ beforeLoad() {}, beforeApply() {}, reveal() {}, look() {} });
+    return createElement("span", null, `${session.doc === null ? "empty" : "loaded"}:${session.names.length}`);
   }
-  assert.equal(renderToStaticMarkup(createElement(Probe)), "<span>empty:0:none</span>");
+  assert.equal(renderToStaticMarkup(createElement(Probe)), "<span>empty:0</span>");
 });

@@ -22,14 +22,12 @@ Object.defineProperty(globalThis, "window", {
 
 const { App } = await import("./App.tsx");
 
-test("the panel paints its toolbar, menu, and send bar before a canvas arrives", () => {
+test("the panel paints its toolbar, menu, undo, and zoom before a canvas arrives", () => {
   const html = renderToStaticMarkup(createElement(App));
   assert.match(html, /cv-root/);
   assert.match(html, /aria-label="Tools"/);
   assert.match(html, /aria-label="Main menu"/);
   assert.match(html, /aria-label="Rectangle"/);
-  assert.match(html, /aria-label="Note for the agent"/);
-  assert.match(html, />Send</);
-  assert.match(html, /100%/);
-  assert.match(html, /Open a thread to send this canvas to it/);
-});
+  assert.match(html, /aria-label="Sticky note"/);
+  assert.match(html, /aria-label="Undo"/);
+  assert.match(html, /100%/);});

@@ -18,7 +18,7 @@ function push(text: string, error: boolean, detail?: string) {
 }
 
 export const toast = {
-  info: (text: string) => push(text, false),
+  info: (text: string, detail?: string) => push(text, false, detail),
   error: (text: string, detail?: string) => push(text, true, detail),
 };
 
@@ -32,7 +32,7 @@ export function Toasts() {
   return (
     <div className="cv-toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
-        <div key={t.id} className={t.error ? "cv-toast cv-toast-error" : "cv-toast"}>
+        <div key={t.id} className={t.error ? "cv-toast cv-toast-error" : "cv-toast"} role={t.error ? "alert" : undefined}>
           <span>{t.text}</span>
           {t.detail ? <span className="cv-muted">{t.detail}</span> : null}
         </div>

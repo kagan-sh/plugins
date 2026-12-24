@@ -22,6 +22,13 @@ test("a request with an extra field is refused", () => {
   assert.equal(parseRequest({ id: "4", call: "list" }).ok, false);
 });
 
+test("a page apply checks every op before anything runs and names the field", () => {
+  const bad = parseRequest({ id: 7, call: "apply", name: "board", ops: [{ op: "add", element: { type: "box", x: 0, y: 0, w: 10, h: 10, extra: true } }] });
+  assert.equal(bad.ok, false);
+  assert.match(bad.ok === false ? bad.error : "", /ops › 0 › element.*extra/);
+  assert.equal(parseRequest({ id: 7, call: "apply", name: "board", ops: [{ op: "add", element: { type: "box", x: 0, y: 0, w: 10, h: 10 } }] }).ok, true);
+});
+
 test("a well-formed request is accepted, with its fields", () => {
   const parsed = parseRequest({ id: 4, call: "undo", name: "board" });
   assert.equal(parsed.ok, true);

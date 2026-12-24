@@ -1,8 +1,9 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import type { Doc, Element } from "../model.ts";
+import type { Ink } from "../blocks.ts";
+import type { Doc } from "../model.ts";
 import { arrowLabelRect, arrowPoints } from "../diagram.ts";
-import { boxLabelLines, longestSegment, textBounds, textLines, textWidth, visibleBoxLines, type Point, type Rect } from "../layout.ts";
+import { boxHeightForLabel, boxLabelLines, longestSegment, textBounds, textLines, textWidth, visibleBoxLines, type Point, type Rect } from "../layout.ts";
 import { ARROW_FONT, BOX_PAD, COLOR_CSS, FONT_FAMILY, LABEL_FONT, LINE_H, type Color, type Theme } from "../constants.ts";
 import { seedOf, sketchArrow, sketchBox, sketchFreehand, type SketchPath } from "./sketch.ts";
 import type { Heads, View } from "./geometry.ts";
@@ -59,7 +60,7 @@ function ArrowLabel({ at, label, fill }: { at: Point; label: string; fill: strin
 }
 
 type ShapeProps = {
-  element: Element;
+  element: Ink;
   route: Point[] | null;
   labelAt: Rect | null;
   theme: Theme;
@@ -69,6 +70,9 @@ type ShapeProps = {
 };
 
 const routeKey = (route: Point[] | null) => (route === null ? "" : route.map((p) => `${p.x},${p.y}`).join(" "));
+
+/** A sticky note is yellow until someone picks another color. */
+export const noteTint = (color: Color | undefined): Color => (color === undefined || color === "default" ? "yellow" : color);
 
 /** Sketched once per geometry: rough.js is too slow to rerun for every element on every frame. */
 export const Shape = memo(
@@ -125,6 +129,15 @@ export const Shape = memo(
           </g>
         );
       }
+      case "note": {
+        const tint = COLOR_CSS[theme][noteTint(element.color)];
+        return (
+          <g {...common} transform={`translate(${element.x} ${element.y})`}>
+            <rect width={element.w} height={element.h} rx={3} fill={`color-mix(in srgb, ${tint} 28%, var(--surface))`} stroke={tint} strokeWidth={1} />
+            {hideText ? null : <Lines x={BOX_PAD} y={BOX_PAD + LABEL_FONT * 0.85} lines={visibleBoxLines(element.text, element.w, element.h)} fill="var(--ink)" anchor="start" />}
+          </g>
+        );
+      }
       case "path":
         return (
           <g {...common}>
@@ -140,9 +153,11 @@ export const Shape = memo(
     a.faded === b.faded &&
     a.hideText === b.hideText &&
     a.movable === b.movable &&
-    routeKey(a.route) === routeKey(b.route) &&
+    (a.route === b.route || routeKey(a.route) === routeKey(b.route)) &&
     a.labelAt?.x === b.labelAt?.x &&
-    a.labelAt?.y === b.labelAt?.y,
+    a.labelAt?.y === b.labelAt?.y &&
+    a.labelAt?.w === b.labelAt?.w &&
+    a.labelAt?.h === b.labelAt?.h,
 );
 
 /** Text is edited in place: a bare textarea in the element's own font, committed on blur or Escape. */
@@ -180,7 +195,7 @@ export function TextEditor({
     done.current = true;
     onCommit(value);
   };
-  const element = editing.id === null ? undefined : doc.elements.find((e) => e.id === editing.id);
+  const element = editing.id === null ? editing.draft : doc.elements.find((e) => e.id === editing.id);
   const s = view.scale;
   const screen = (x: number, y: number) => ({ left: (x - view.x) * s, top: (y - view.y) * s });
   let box: CSSProperties;
@@ -198,6 +213,17 @@ export function TextEditor({
       overflowWrap: "anywhere",
     };
     maxLength = 200;
+  } else if (element?.type === "note") {
+    box = {
+      ...screen(element.x, element.y),
+      width: element.w * s,
+      height: Math.max(element.h, boxHeightForLabel(element.w, value)) * s,
+      padding: BOX_PAD * s,
+      boxSizing: "border-box",
+      whiteSpace: "pre-wrap",
+      overflowWrap: "anywhere",
+    };
+    maxLength = 2000;
   } else if (element?.type === "arrow") {
     const spot = arrowLabelRect(element, doc.elements);
     const at = spot === null ? longestSegment(arrowPoints(element, doc.elements)).mid : { x: spot.x + spot.w / 2, y: spot.y + spot.h / 2 };
@@ -209,7 +235,7 @@ export function TextEditor({
     const width = Math.max(40, ...value.split("\n").map((line) => textWidth(line, LABEL_FONT) + 20));
     box = { ...screen(at.x, at.y), width: width * s, height: Math.max(1, textLines(value).length) * LINE_H * s };
   }
-  const tint = element !== undefined && element.type !== "path" ? (element.color ?? "default") : color;
+  const tint = element === undefined ? color : (element.color ?? "default");
   return (
     <textarea
       ref={ref}
@@ -217,9 +243,9 @@ export function TextEditor({
       aria-label="Text"
       value={value}
       maxLength={maxLength}
-      wrap={element?.type === "box" ? "soft" : "off"}
+      wrap={element?.type === "box" || element?.type === "note" ? "soft" : "off"}
       spellCheck={false}
-      style={{ ...box, fontSize: (element?.type === "arrow" ? ARROW_FONT : LABEL_FONT) * s, lineHeight: `${LINE_H * s}px`, color: COLOR_CSS[theme][tint] }}
+      style={{ ...box, fontSize: (element?.type === "arrow" ? ARROW_FONT : LABEL_FONT) * s, lineHeight: `${LINE_H * s}px`, color: element?.type === "note" ? "var(--ink)" : COLOR_CSS[theme][tint] }}
       onChange={(event) => {
         setValue(event.target.value);
         onType(event.target.value);

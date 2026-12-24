@@ -1,4 +1,7 @@
-import { textBounds, type Point, type Rect } from "./layout.ts";
+import { itemUnder, pointsBounds, shapeBounds } from "./attach.ts";
+import type { Item } from "./blocks.ts";
+import { cardSummary } from "./cards.ts";
+import type { Point, Rect } from "./layout.ts";
 import { layoutOf, type Note } from "./route.ts";
 import type { Arrow, Doc, Element } from "./model.ts";
 
@@ -21,57 +24,36 @@ export function arrowEnds(arrow: Arrow, elements: Element[]): { x1: number; y1: 
   return { x1: start.x, y1: start.y, x2: end.x, y2: end.y };
 }
 
-/** The box every element fits in, or null for an empty canvas. */
-export function contentBounds(doc: Doc): { x: number; y: number; w: number; h: number } | null {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  const add = (x: number, y: number) => {
-    xs.push(x);
-    ys.push(y);
-  };
-  for (const element of doc.elements) {
-    switch (element.type) {
-      case "box":
-        add(element.x, element.y);
-        add(element.x + element.w, element.y + element.h);
-        break;
-      case "text": {
-        const bounds = textBounds(element.x, element.y, element.text);
-        add(bounds.x, bounds.y);
-        add(bounds.x + bounds.w, bounds.y + bounds.h);
-        break;
-      }
-      case "arrow": {
-        for (const point of arrowPoints(element, doc.elements)) add(point.x, point.y);
-        // A label sits beside its line, so it can reach wider than either end.
-        const label = arrowLabelRect(element, doc.elements);
-        if (label !== null) {
-          add(label.x, label.y);
-          add(label.x + label.w, label.y + label.h);
-        }
-        break;
-      }
-      case "path":
-        for (const [x, y] of element.points) add(x, y);
-        break;
-    }
-  }
-  if (xs.length === 0) return null;
-  const x = Math.min(...xs);
-  const y = Math.min(...ys);
-  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+export function elementBounds(e: Element, elements: Element[]): Rect {
+  return e.type === "arrow" ? pointsBounds(arrowPoints(e, elements)) : shapeBounds(e);
+}
+
+/** The box these elements of the canvas fit in, or null for none. */
+export function contentBounds(doc: Doc, shown: Element[] = doc.elements): Rect | null {
+  const rects = shown.flatMap((element) => {
+    // A label sits beside its line, so it can reach wider than either end.
+    const label = element.type === "arrow" ? arrowLabelRect(element, doc.elements) : null;
+    return [elementBounds(element, doc.elements), ...(label === null ? [] : [label])];
+  });
+  if (rects.length === 0) return null;
+  return pointsBounds(rects.flatMap((b) => [{ x: b.x, y: b.y }, { x: b.x + b.w, y: b.y + b.h }]));
 }
 
 const r = (n: number) => Math.round(n);
+
+const place = (b: Rect) => `${r(b.x)},${r(b.y)} ${r(b.w)}x${r(b.h)}`;
+const titled = ({ step, title }: Item) => `${step === undefined ? "" : ` step ${step}`}${title ? ` ${JSON.stringify(title)}` : ""}`;
 
 /** One line per element. What the agent reads. */
 export function exportText(doc: Doc): string {
   if (doc.elements.length === 0) return `(empty canvas "${doc.name}")`;
   const lines = doc.elements.map((element) => {
+    const under = itemUnder(element, doc.elements);
+    const on = under === undefined ? "" : ` on ${under.id}`;
     const tint = element.color && element.color !== "default" ? ` ${element.color}` : "";
     switch (element.type) {
       case "box":
-        return `${element.id} box ${r(element.x)},${r(element.y)} ${r(element.w)}x${r(element.h)}${tint}${element.label ? ` ${JSON.stringify(element.label)}` : ""}`;
+        return `${element.id} box ${r(element.x)},${r(element.y)} ${r(element.w)}x${r(element.h)}${tint}${on}${element.label ? ` ${JSON.stringify(element.label)}` : ""}`;
       case "arrow": {
         const ends = arrowEnds(element, doc.elements);
         const link = element.from || element.to ? ` ${element.from ?? "?"}->${element.to ?? "?"}` : "";
@@ -84,12 +66,18 @@ export function exportText(doc: Doc): string {
         return `${element.id} ${kind} ${r(ends.x1)},${r(ends.y1)} -> ${r(ends.x2)},${r(ends.y2)}${link}${heads}${tint}${element.label ? ` ${JSON.stringify(element.label)}` : ""}`;
       }
       case "text":
-        return `${element.id} text ${r(element.x)},${r(element.y)}${tint} ${JSON.stringify(element.text)}`;
+        return `${element.id} text ${r(element.x)},${r(element.y)}${tint}${on} ${JSON.stringify(element.text)}`;
       case "path": {
         const xs = element.points.map((p) => p[0]);
         const ys = element.points.map((p) => p[1]);
-        return `${element.id} freehand ${element.points.length} points, bounds ${r(Math.min(...xs))},${r(Math.min(...ys))} to ${r(Math.max(...xs))},${r(Math.max(...ys))}${tint}`;
+        return `${element.id} freehand ${element.points.length} points, bounds ${r(Math.min(...xs))},${r(Math.min(...ys))} to ${r(Math.max(...xs))},${r(Math.max(...ys))}${tint}${on}`;
       }
+      case "note":
+        return `${element.id} note ${place(element)}${tint} from ${element.by === undefined ? "the person" : "an agent"}${on} ${JSON.stringify(element.text)}`;
+      case "card":
+        return `${element.id} card ${place(element)}${tint}${titled(element)} ${cardSummary(element.card)}`;
+      case "visual":
+        return `${element.id} visual ${place(element)}${element.guessed ? "?" : ""}${tint}${titled(element)} html ${element.html.length} characters`;
     }
   });
   return lines.join("\n");

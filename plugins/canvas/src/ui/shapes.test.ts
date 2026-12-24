@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { Element } from "../model.ts";
+import type { Ink } from "../blocks.ts";
 import { Shape } from "./shapes.tsx";
 
-const paint = (element: Element, extra: { route?: { x: number; y: number }[]; labelAt?: { x: number; y: number; w: number; h: number } } = {}) =>
+const paint = (element: Ink, extra: { route?: { x: number; y: number }[]; labelAt?: { x: number; y: number; w: number; h: number } } = {}) =>
   renderToStaticMarkup(
     createElement(Shape, {
       element,
@@ -28,7 +28,7 @@ test("a box draws its label and a grab area", () => {
 });
 
 test("a text element draws each line and hides when an editor is open", () => {
-  const text: Element = { type: "text", id: "t1", x: 10, y: 40, text: "first\nsecond" };
+  const text: Ink = { type: "text", id: "t1", x: 10, y: 40, text: "first\nsecond" };
   const shown = paint(text);
   assert.match(shown, /first/);
   assert.match(shown, /second/);
@@ -40,7 +40,7 @@ test("a text element draws each line and hides when an editor is open", () => {
 });
 
 test("an arrow draws its route and a label patch", () => {
-  const arrow: Element = { type: "arrow", id: "a1", x1: 0, y1: 0, x2: 100, y2: 0, label: "yes" };
+  const arrow: Ink = { type: "arrow", id: "a1", x1: 0, y1: 0, x2: 100, y2: 0, label: "yes" };
   const html = paint(arrow, { route: [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 100, y: 0 }], labelAt: { x: 35, y: -10, w: 30, h: 20 } });
   assert.match(html, /polyline/);
   assert.match(html, /yes/);
@@ -50,7 +50,7 @@ test("an arrow draws its route and a label patch", () => {
 test("a faded element is dimmed while the eraser passes over it", () => {
   const html = renderToStaticMarkup(
     createElement(Shape, {
-      element: { type: "path", id: "p1", points: [[0, 0], [10, 10]] } as Element,
+      element: { type: "path", id: "p1", points: [[0, 0], [10, 10]] } as Ink,
       route: null,
       labelAt: null,
       theme: "light",
@@ -60,4 +60,11 @@ test("a faded element is dimmed while the eraser passes over it", () => {
     }),
   );
   assert.match(html, /opacity="0.3"/);
+});
+
+test("a sticky note draws its words on a yellow sheet unless it has a color", () => {
+  const html = paint({ type: "note", id: "n1", x: 0, y: 0, w: 220, h: 120, text: "check this" });
+  assert.match(html, /check this/);
+  assert.match(html, /color-mix\(in srgb, #f08c00/);
+  assert.match(paint({ type: "note", id: "n1", x: 0, y: 0, w: 220, h: 120, text: "x", color: "blue" }), /#1971c2/);
 });

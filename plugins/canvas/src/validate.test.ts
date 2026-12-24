@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { applyOps, docSchema, emptyDoc, parseOps, type Doc } from "./model.ts";
+import { applyOps, applyValidatedOps, docSchema, emptyDoc, parseOps, type Doc } from "./model.ts";
 
 function withBox(x: number): Doc {
   return applyOps(emptyDoc("board"), [{ op: "add", element: { type: "box", x, y: 0, w: 100, h: 80, label: "a" } }]).doc;
@@ -68,10 +68,15 @@ test("an update cannot point both arrow ends at one box", () => {
     { op: "add", as: "b", element: { type: "box", x: 300, y: 0, w: 100, h: 80 } },
     { op: "add", element: { type: "arrow", x1: 100, y1: 40, x2: 300, y2: 40, from: "a", to: "b" } },
   ]).doc;
-  assert.throws(() => applyOps(doc, [{ op: "update", id: "a3", patch: { to: "b1" } }]), /two different boxes/);
+  assert.throws(() => applyOps(doc, [{ op: "update", id: "a3", patch: { to: "b1" } }]), /two different ends/);
 });
 
 test("a malformed batch is refused with one plain message", () => {
   assert.throws(() => parseOps([{ op: "explode" }]), /That change is not valid/);
   assert.throws(() => parseOps([]), /not valid/);
+});
+
+test("prevalidated ops still check the resulting document edge", () => {
+  const doc = withBox(999999);
+  assert.throws(() => applyValidatedOps(doc, [{ op: "move", id: "b1", dx: 2, dy: 0 }]), /past the canvas edge/);
 });

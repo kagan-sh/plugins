@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { translated } from "../clip.ts";
+import { pointsBounds, translated } from "../attach.ts";
+import { elementBounds } from "../diagram.ts";
 import type { Element } from "../model.ts";
 import {
   HANDLES,
@@ -9,11 +10,9 @@ import {
   boxAt,
   constrained,
   deleteOps,
-  elementBounds,
   hintFor,
   inside,
   normalized,
-  pointsBounds,
   previewed,
   resized,
   union,

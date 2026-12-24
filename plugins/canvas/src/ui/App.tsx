@@ -1,39 +1,34 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
-import type { Doc, Element } from "../model.ts";
-import { arrowLabelRect, arrowPoints, contentBounds } from "../diagram.ts";
-import { clipCenter, copyElements, decodeClip, encodeClip, isBound, pasteOps } from "../clip.ts";
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { moveRoots, withMarks } from "../attach.ts";
+import { isBlock, isItem, type Ink, type Item } from "../blocks.ts";
+import { isOpen } from "../cards.ts";
+import type { Doc, Element, NoteElement } from "../model.ts";
+import type { Look } from "../protocol.ts";
+import { arrowLabelRect, arrowPoints, contentBounds, elementBounds } from "../diagram.ts";
+import { clipCenter, copyElements, decodeClip, encodeClip, pasteOps } from "../clip.ts";
 import { boxHeightForLabel, type Point } from "../layout.ts";
 import {
   COLORS,
   COLOR_CSS,
   DEFAULT_VIEW_HEIGHT,
   DEFAULT_VIEW_WIDTH,
-  FONT_FAMILY,
   LABEL_FONT,
   LINE_H,
+  NOTE_H,
+  NOTE_W,
   type Color,
 } from "../constants.ts";
 import { seedOf, sketchArrow, sketchBox, sketchFreehand } from "./sketch.ts";
 import { COARSE_NARROW, fitView, NARROW_CANVAS, pinchView, type PinchStart, type ScreenPoint } from "./gesture.ts";
-import { standaloneSvg } from "../export.ts";
+import { itemFrame, standaloneSvg } from "../export.ts";
 import {
-  ArrowIcon,
   CheckIcon,
-  DrawIcon,
   DuplicateIcon,
-  EraserIcon,
   FitIcon,
-  HandIcon,
   HeadsIcon,
-  LineIcon,
-  LockIcon,
-  LockOpenIcon,
   MenuIcon,
-  RectangleIcon,
   RedoIcon,
-  SelectIcon,
-  TextIcon,
   TrashIcon,
   UndoIcon,
   ZoomInIcon,
@@ -47,9 +42,9 @@ import {
   clampScale,
   constrained,
   deleteOps,
-  elementBounds,
   hintFor,
   inside,
+  isEditable,
   normalized,
   previewed,
   resized,
@@ -62,36 +57,46 @@ import {
   type View,
 } from "./geometry.ts";
 import { Shape, Strokes, TextEditor } from "./shapes.tsx";
-import { SendBar } from "./SendBar.tsx";
+import { isControl, ItemLayer } from "./items/ItemLayer.tsx";
+import { useItemActions } from "./items/useItemActions.ts";
+import { StoryBar } from "./StoryBar.tsx";
+import { Toolbar, TOOLS } from "./Toolbar.tsx";
 import { useDocument } from "./useDocument.ts";
+import { useGlide } from "./useGlide.ts";
 import { toast, Toasts } from "./toast.tsx";
 import { errorMessage } from "../errors.ts";
+import { intersects } from "../route.ts";
 import { embeddedFontCss, pngFromSvg, TooLarge, uploadPng } from "./png.ts";
 import { canCopyImage, modKey } from "./platform.ts";
 import { useCoarsePointer, useTheme } from "./theme.ts";
 
-/** Toolbar tools with their keys. Shapes the canvas does not model are left out. */
-const TOOLS: { id: Tool; label: string; key: string; digit?: string; Icon: () => React.JSX.Element }[] = [
-  { id: "hand", label: "Hand (panning tool)", key: "h", Icon: HandIcon },
-  { id: "select", label: "Selection", key: "v", digit: "1", Icon: SelectIcon },
-  { id: "box", label: "Rectangle", key: "r", digit: "2", Icon: RectangleIcon },
-  { id: "arrow", label: "Arrow", key: "a", digit: "5", Icon: ArrowIcon },
-  { id: "line", label: "Line", key: "l", digit: "6", Icon: LineIcon },
-  { id: "pen", label: "Draw", key: "p", digit: "7", Icon: DrawIcon },
-  { id: "text", label: "Text", key: "t", digit: "8", Icon: TextIcon },
-  { id: "eraser", label: "Eraser", key: "e", digit: "0", Icon: EraserIcon },
-];
 /** Quick picks; the rest of the palette opens from the current-color swatch. */
 const TOP_PICKS: Color[] = ["default", "red", "green", "blue", "yellow"];
 const DUPLICATE_OFFSET = 10;
+/** The space around the style panel; `.cv-style` keeps the same space on its left. */
+const PANEL_GAP = 12;
 const ERASER_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="5" fill="white" stroke="black" stroke-width="1"/></svg>',
 )}") 10 10, crosshair`;
 
+type StoryStep = Item & { step: number };
+
 /** Module scope, so a copy survives switching canvases in the same page. */
 let clipboard: Element[] | null = null;
 
-const isField = (target: EventTarget | null) => /^(INPUT|TEXTAREA|SELECT)$/.test((target as HTMLElement | null)?.tagName ?? "");
+/** The element a key or a paste goes to, also when it sits inside a visual's shadow root. */
+const targetOf = (event: Event) => event.composedPath()[0] as HTMLElement | undefined;
+const isField = (event: Event) => /^(INPUT|TEXTAREA|SELECT)$/.test(targetOf(event)?.tagName ?? "");
+
+const newNote = (at: Point, text: string, color: Color): NoteElement => ({
+  type: "note",
+  id: "preview",
+  ...at,
+  w: NOTE_W,
+  h: Math.max(NOTE_H, boxHeightForLabel(NOTE_W, text)),
+  text,
+  color,
+});
 
 
 function Canvas() {
@@ -112,6 +117,10 @@ function Canvas() {
   const [deleteName, setDeleteName] = useState<string | null>(null);
   const topRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const styleRef = useRef<HTMLDivElement>(null);
+  const [panelLow, setPanelLow] = useState(false);
   const [docks, setDocks] = useState({ top: 100, bottom: 150 });
   useLayoutEffect(() => {
     const measure = () =>
@@ -123,12 +132,16 @@ function Canvas() {
     return () => observer.disconnect();
   }, []);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const editingRef = useRef<Editing | null>(null);
+  editingRef.current = editing;
   const [view, setView] = useState<View>({ x: -DEFAULT_VIEW_WIDTH / 2, y: -DEFAULT_VIEW_HEIGHT / 2, scale: 1 });
   const [size, setSize] = useState({ w: DEFAULT_VIEW_WIDTH, h: DEFAULT_VIEW_HEIGHT });
   const sizeRef = useRef(size);
   sizeRef.current = size;
   const [measured, setMeasured] = useState(false);
   const svgRef = useRef<SVGSVGElement>(null);
+  // Holds the HTML items and, over them, the ink. Every pointer event of the drawing arrives here.
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const fittedRef = useRef<string | null>(null);
@@ -138,6 +151,11 @@ function Canvas() {
   const pointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
+  const { glide, heading } = useGlide(viewRef, sizeRef, setView);
+  // Where an agent asked the person to look, until that canvas is on screen.
+  const [look, setLook] = useState<Look | null>(null);
+  // The step of the story the person is at.
+  const [stepId, setStepId] = useState<string | null>(null);
   // Fingers on the canvas. A second finger abandons the stroke and pans or pinches instead.
   const pointersRef = useRef(new Map<number, ScreenPoint>());
   const pinchRef = useRef<PinchStart | null>(null);
@@ -146,7 +164,7 @@ function Canvas() {
   // Hold space to drag the canvas around, as every drawing tool does.
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
-      if (event.code === "Space" && !isField(event.target) && (event.target as HTMLElement).tagName !== "BUTTON") spaceRef.current = true;
+      if (event.code === "Space" && !isField(event) && targetOf(event)?.tagName !== "BUTTON") spaceRef.current = true;
     };
     const up = (event: KeyboardEvent) => {
       if (event.code === "Space") spaceRef.current = false;
@@ -176,9 +194,14 @@ function Canvas() {
   // The document session owns loading, optimistic edits, and undo. These callbacks keep the
   // editor's own concerns (selection, framing) in the editor.
   const docNameRef = useRef<string | null>(null);
+  const commitRef = useRef<() => void>(() => undefined);
   const beforeLoad = useCallback(() => {
+    commitRef.current();
     setSelectedIds((ids) => (ids.length === 0 ? ids : []));
     setEditing(null);
+    setStepId(null);
+    setDrag(null);
+    setHoverBox(null);
   }, []);
   const beforeApply = useCallback(() => {
     if (docNameRef.current !== null && fittedRef.current === docNameRef.current) userMoved.current = true;
@@ -188,26 +211,27 @@ function Canvas() {
     const changed = after.elements.filter((element) => was.get(element.id) !== JSON.stringify(element));
     const bounds = contentBounds({ ...after, elements: changed });
     if (bounds === null) return;
-    const { w, h } = sizeRef.current;
-    setView((current) => {
-      const scale = current.scale;
-      const inside = bounds.x >= current.x && bounds.y >= current.y && bounds.x + bounds.w <= current.x + w / scale && bounds.y + bounds.h <= current.y + h / scale;
-      if (inside) return current;
-      if (bounds.w > w / scale || bounds.h > h / scale) return fitView(bounds, w, h);
-      return { scale, x: bounds.x + bounds.w / 2 - w / scale / 2, y: bounds.y + bounds.h / 2 - h / scale / 2 };
-    });
-  }, []);
-  const session = useDocument({ beforeLoad, beforeApply, reveal });
-  const { doc, names, threadId } = session;
+    const { x, y, scale } = viewRef.current;
+    if (inside(bounds, { x, y, w: sizeRef.current.w / scale, h: sizeRef.current.h / scale })) return;
+    glide((now) =>
+      bounds.w <= now.w / scale && bounds.h <= now.h / scale ? { scale, x: bounds.x + bounds.w / 2 - now.w / scale / 2, y: bounds.y + bounds.h / 2 - now.h / scale / 2 } : fitView(bounds, now.w, now.h),
+    );
+  }, [glide]);
+  const session = useDocument({ beforeLoad, beforeApply, reveal, look: setLook });
+  const { doc, names, error, load } = session;
+  const wasDeleting = useRef(false);
   docNameRef.current = doc?.name ?? null;
   const pick = session.pick;
   const apply = session.apply;
+  const itemActions = useItemActions(session);
   const step = session.step;
 
   const elements = useMemo(() => doc?.elements ?? [], [doc]);
   // Another writer may delete what is selected here, so the selection is whatever still exists.
   const selected = useMemo(() => elements.filter((e) => selectedIds.includes(e.id)), [elements, selectedIds]);
   const selection = selected.map((e) => e.id);
+  const story = useMemo(() => elements.filter((e): e is StoryStep => isItem(e) && e.step !== undefined).sort((a, b) => a.step - b.step), [elements]);
+  const storyAt = story.findIndex((e) => e.id === stepId);
 
   // A PNG of the whole drawing on the clipboard, for a pull request, an issue, or chat outside kagan.
   const copyImage = useCallback(async () => {
@@ -215,27 +239,29 @@ function Canvas() {
     const svg = svgRef.current;
     const frame = frameRef.current;
     const bounds = doc === null ? null : contentBounds(doc);
+    const items = elements.filter(isItem);
     if (!svg || !frame || !bounds) return void toast.info("Nothing to copy yet.");
     const clone = svg.cloneNode(true) as SVGSVGElement;
     // Hover and selection outlines are not part of the drawing.
     clone.querySelectorAll('[pointer-events="none"]').forEach((node) => node.remove());
     const style = getComputedStyle(frame);
     try {
-      const markup = standaloneSvg(clone.innerHTML, bounds, (name) => style.getPropertyValue(name).trim(), style.getPropertyValue("--bg").trim() || "#ffffff", await embeddedFontCss());
+      const markup = standaloneSvg(items.map(itemFrame).join("") + clone.innerHTML, bounds, (name) => style.getPropertyValue(name).trim(), style.getPropertyValue("--bg").trim() || "#ffffff", await embeddedFontCss());
       const png = await pngFromSvg(markup);
       await uploadPng(png);
-      toast.info("Copied the canvas as an image");
+      toast.info("Copied the canvas as an image", items.length > 0 ? "Cards and visuals show as empty frames in it." : undefined);
     } catch (cause) {
       if (cause instanceof TooLarge) toast.error(cause.message);
       else toast.error("Couldn't copy the canvas as an image", errorMessage(cause));
     }
-  }, [doc]);
+  }, [doc, elements]);
   const narrow = measured && (size.w < NARROW_CANVAS || (coarse && size.w < COARSE_NARROW));
   const touch = narrow && coarse;
   const fit = useCallback(() => {
     userMoved.current = false;
-    setView(fitView(doc === null ? null : contentBounds(doc), size.w, size.h));
-  }, [doc, size.h, size.w]);
+    const all = doc === null ? null : contentBounds(doc);
+    glide((now) => fitView(all, now.w, now.h));
+  }, [doc, glide]);
   const zoomTo = useCallback(
     (next: (scale: number) => number) => {
       userMoved.current = true;
@@ -260,12 +286,19 @@ function Canvas() {
     if (userMoved.current) return;
     setView(fitView(contentBounds(doc), size.w, size.h));
   }, [doc, measured, size.h, size.w]);
+  // After the fit above, which a canvas that just opened gets first.
+  useEffect(() => {
+    if (!measured || look === null || doc?.name !== look.name) return;
+    userMoved.current = true;
+    glide((now) => fitView(look.box, now.w, now.h));
+    setLook(null);
+  }, [doc, glide, look, measured]);
   // A selection or a tool change grows the bottom bar; that must not re-center a fitted drawing under the person's hand.
   useLayoutEffect(beforeApply, [tool, selectedIds, editing, menuOpen, paletteOpen]);
 
   useEffect(() => {
-    const svg = svgRef.current;
-    if (svg === null) return;
+    const surface = surfaceRef.current;
+    if (surface === null) return;
     const zoomAt = (rect: DOMRect, clientX: number, clientY: number, nextScale: (current: number) => number) =>
       setView((current) => {
         const scale = clampScale(nextScale(current.scale));
@@ -275,10 +308,13 @@ function Canvas() {
       });
     const onWheel = (event: WheelEvent) => {
       userMoved.current = true;
+      const zooming = event.ctrlKey || event.metaKey;
+      // A selected card or visual with a fixed height scrolls its own content.
+      if (!zooming && (event.target as HTMLElement).closest("[data-scrolls]")) return;
       event.preventDefault();
-      const rect = svg.getBoundingClientRect();
+      const rect = surface.getBoundingClientRect();
       // Pinch gestures arrive as ctrlKey wheels; cmd/ctrl + wheel zooms too.
-      if (event.ctrlKey || event.metaKey) {
+      if (zooming) {
         zoomAt(rect, event.clientX, event.clientY, (scale) => scale * Math.exp(-event.deltaY / 100));
         return;
       }
@@ -297,21 +333,21 @@ function Canvas() {
       event.preventDefault();
       userMoved.current = true;
       const g = event as Event & { scale: number; clientX?: number; clientY?: number };
-      const rect = svg.getBoundingClientRect();
+      const rect = surface.getBoundingClientRect();
       zoomAt(rect, g.clientX ?? rect.left + rect.width / 2, g.clientY ?? rect.top + rect.height / 2, () => gestureFrom * g.scale);
     };
-    svg.addEventListener("wheel", onWheel, { passive: false });
-    svg.addEventListener("gesturestart", onGestureStart);
-    svg.addEventListener("gesturechange", onGestureChange);
+    surface.addEventListener("wheel", onWheel, { passive: false });
+    surface.addEventListener("gesturestart", onGestureStart);
+    surface.addEventListener("gesturechange", onGestureChange);
     return () => {
-      svg.removeEventListener("wheel", onWheel);
-      svg.removeEventListener("gesturestart", onGestureStart);
-      svg.removeEventListener("gesturechange", onGestureChange);
+      surface.removeEventListener("wheel", onWheel);
+      surface.removeEventListener("gesturestart", onGestureStart);
+      surface.removeEventListener("gesturechange", onGestureChange);
     };
   }, []);
 
   const localPoint = (event: { clientX: number; clientY: number }): ScreenPoint | null => {
-    const rect = svgRef.current?.getBoundingClientRect();
+    const rect = surfaceRef.current?.getBoundingClientRect();
     if (rect === undefined) return null;
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   };
@@ -331,13 +367,13 @@ function Canvas() {
   };
 
   const toWorld = (event: { clientX: number; clientY: number }): Point => {
-    const rect = svgRef.current?.getBoundingClientRect();
+    const rect = surfaceRef.current?.getBoundingClientRect();
     if (rect === undefined) return { x: 0, y: 0 };
     return { x: Math.round(view.x + (event.clientX - rect.left) / view.scale), y: Math.round(view.y + (event.clientY - rect.top) / view.scale) };
   };
   // Pointer capture retargets moves to the svg, so the eraser asks what is under the pointer.
   const idAt = (clientX: number, clientY: number): string | undefined =>
-    (document.elementFromPoint(clientX, clientY) as SVGElement | null)?.closest<SVGElement>("[data-id]")?.dataset.id;
+    document.elementFromPoint(clientX, clientY)?.closest<HTMLElement | SVGElement>("[data-id]")?.dataset.id;
 
   const finishTool = () => {
     if (!locked) setTool("select");
@@ -350,36 +386,43 @@ function Canvas() {
   };
 
   const startEditing = (element: Element) => {
-    if (element.type === "path") return;
+    if (!isEditable(element)) return;
     setSelectedIds([element.id]);
     setEditing({
       id: element.id,
       at: element.type === "arrow" ? { x: element.x1, y: element.y1 } : { x: 0, y: 0 },
-      value: element.type === "text" ? element.text : (element.label ?? ""),
+      value: element.type === "text" || element.type === "note" ? element.text : (element.label ?? ""),
     });
   };
   const commitEditing = (value: string) => {
-    const current = editing;
+    const current = editingRef.current;
+    if (current === null) return;
+    editingRef.current = null;
     setEditing(null);
     // The textarea unmounts with focus inside it; without this, shortcuts stop reaching the canvas.
     rootRef.current?.focus({ preventScroll: true });
-    if (current === null) return;
     const text = value.trim();
     if (current.id === null) {
       if (text === "") return;
-      void apply([{ op: "add", element: { type: "text", x: current.at.x, y: current.at.y + LABEL_FONT, text, color } }]).then((ids) => {
+      const { x, y } = current.at;
+      const made = current.draft === undefined ? ({ type: "text", x, y: y + LABEL_FONT, text, color } as const) : ({ type: "note", x, y, text, color } as const);
+      void apply([{ op: "add", element: made }]).then((ids) => {
         if (ids === null) return;
         setSelectedIds(ids);
         finishTool();
+        if (made.type === "note") itemActions.noted(ids[0]!);
       });
       return;
     }
     finishTool();
     const element = elements.find((e) => e.id === current.id);
     if (element === undefined) return;
-    if (element.type === "text") {
+    if (element.type === "text" || element.type === "note") {
       if (text === "") void apply([{ op: "delete", id: element.id }]);
-      else if (text !== element.text) void apply([{ op: "update", id: element.id, patch: { text } }]);
+      else if (text !== element.text)
+        void apply([{ op: "update", id: element.id, patch: { text } }]).then((ids) => {
+          if (ids !== null && element.type === "note") itemActions.noted(element.id);
+        });
     } else if (element.type === "box") {
       // A box grows to hold its label instead of clipping it.
       const h = Math.max(element.h, boxHeightForLabel(element.w, text));
@@ -391,8 +434,20 @@ function Canvas() {
     }
   };
 
-  const onDown = (event: ReactPointerEvent<SVGSVGElement>) => {
+  // Words still being typed save through the same path as clicking away from the editor.
+  commitRef.current = () => {
+    const current = editingRef.current;
+    if (current !== null) commitEditing(current.value);
+  };
+
+  const onDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (doc === null) return;
+    // A control inside a card or a visual keeps its press; the card is selected, never dragged by it.
+    if (tool === "select" && !spaceRef.current && event.button === 0 && isControl(event.nativeEvent)) {
+      const used = idAt(event.clientX, event.clientY);
+      if (used !== undefined) setSelectedIds([used]);
+      return;
+    }
     beforeApply();
     setMenuOpen(false);
     setPaletteOpen(false);
@@ -420,12 +475,12 @@ function Canvas() {
       return;
     }
     const p = toWorld(event);
-    const hitTarget = event.target as SVGElement;
+    const hitTarget = event.target as HTMLElement | SVGElement;
     const handle = hitTarget.closest<SVGElement>("[data-handle]")?.dataset.handle as Handle | undefined;
     const hit = hitTarget.closest<SVGElement>("[data-id]")?.dataset.id;
     if (tool === "select") {
       const only = selected.length === 1 ? selected[0] : undefined;
-      if (handle !== undefined && only?.type === "box") {
+      if (handle !== undefined && only !== undefined && isBlock(only)) {
         setDrag({ kind: "resize", id: only.id, handle, start: p, current: p, origin: { x: only.x, y: only.y, w: only.w, h: only.h } });
         return;
       }
@@ -433,7 +488,7 @@ function Canvas() {
         const picked = selection.includes(hit);
         const next = event.shiftKey ? (picked ? selection.filter((id) => id !== hit) : [...selection, hit]) : picked ? selection : [hit];
         setSelectedIds(next);
-        if (next.includes(hit)) setDrag({ kind: "move", ids: next, start: p, current: p });
+        if (next.includes(hit)) setDrag({ kind: "move", ids: withMarks(next, elements), start: p, current: p });
         return;
       }
       if (!event.shiftKey) setSelectedIds([]);
@@ -449,9 +504,14 @@ function Canvas() {
       // A click while editing only finishes the open text (its blur commits it).
       if (editing !== null) return;
       // Text clicked onto a box or an arrow becomes its label.
-      const labelled = elements.find((e) => e.id === hit && (e.type === "box" || e.type === "arrow" || e.type === "text"));
+      const labelled = elements.find((e) => e.id === hit && isEditable(e));
       if (labelled !== undefined) startEditing(labelled);
       else setEditing({ id: null, at: { x: p.x, y: p.y - LINE_H / 2 }, value: "" });
+      return;
+    }
+    if (tool === "note") {
+      event.preventDefault();
+      if (editing === null) setEditing({ id: null, at: p, value: "", draft: newNote(p, "", color) });
       return;
     }
     if (tool === "pen") setDrag({ kind: "stroke", points: [[p.x, p.y]] });
@@ -467,7 +527,7 @@ function Canvas() {
     return { at: shift && over === undefined ? constrained(tool, start, p) : p, hover: over ?? null };
   };
 
-  const onMove = (event: ReactPointerEvent<SVGSVGElement>) => {
+  const onMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     pointerRef.current = { clientX: event.clientX, clientY: event.clientY };
     if (pointersRef.current.has(event.pointerId)) trackPointer(event);
     const pinch = pinchRef.current;
@@ -535,7 +595,7 @@ function Canvas() {
     };
   });
 
-  const releasePointer = (event: ReactPointerEvent<SVGSVGElement>) => {
+  const releasePointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     pointersRef.current.delete(event.pointerId);
     if (pinchRef.current !== null && pointersRef.current.size < 2) pinchRef.current = null;
     if (suppressRef.current || event.type === "pointercancel") {
@@ -562,12 +622,15 @@ function Canvas() {
         const dx = drag.current.x - drag.start.x;
         const dy = drag.current.y - drag.start.y;
         if (dx === 0 && dy === 0) return;
-        void apply(elements.filter((e) => drag.ids.includes(e.id) && !isBound(e)).map((e) => ({ op: "move", id: e.id, dx, dy })));
+        void apply(moveRoots(drag.ids, elements).map((id) => ({ op: "move", id, dx, dy })));
         return;
       }
       case "resize": {
         const next = resized(drag.origin, drag.handle, drag.current.x - drag.start.x, drag.current.y - drag.start.y);
-        void apply([{ op: "update", id: drag.id, patch: next }]);
+        const element = elements.find((e) => e.id === drag.id);
+        // Wider or narrower, a card still fits its content. Only a new height fixes it.
+        const fits = element !== undefined && isItem(element) && element.fit === true && (drag.handle === "e" || drag.handle === "w");
+        void apply([{ op: "update", id: drag.id, patch: fits ? { x: next.x, w: next.w } : next }]);
         return;
       }
       case "stroke":
@@ -604,8 +667,8 @@ function Canvas() {
     }
   };
 
-  const onDoubleClick = (event: React.MouseEvent<SVGSVGElement>) => {
-    if (tool !== "select") return;
+  const onDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (tool !== "select" || isControl(event.nativeEvent)) return;
     // The first click captured the pointer, so the event targets the svg, not the shape under it.
     const id = idAt(event.clientX, event.clientY);
     const element = elements.find((e) => e.id === id);
@@ -659,19 +722,47 @@ function Canvas() {
   };
   // Cmd+C, X, and V arrive as these events, from the keyboard and the Edit menu alike: one path per
   // press, and the clipboard needs no permission.
+  const menuHasFocus = () => menuRef.current?.contains(document.activeElement) === true;
   const onCopy = (event: ClipboardEvent, cut: boolean) => {
-    if (isField(event.target) || deleteName !== null || !copySelection() || clipboard === null) return;
+    if (isField(event) || deleteName !== null || menuHasFocus() || !copySelection() || clipboard === null) return;
     event.preventDefault();
     event.clipboardData?.setData("text/plain", encodeClip(clipboard));
     if (cut) removeSelected();
   };
   const onPaste = (event: ClipboardEvent) => {
-    if (isField(event.target) || deleteName !== null) return;
+    if (isField(event) || deleteName !== null || menuHasFocus()) return;
     event.preventDefault();
     pasteText(event.clipboardData?.getData("text/plain") ?? "");
   };
-  const nudge = (dx: number, dy: number) => void apply(selected.filter((e) => !isBound(e)).map((e) => ({ op: "move", id: e.id, dx, dy })));
+  const nudge = (dx: number, dy: number) => void apply(moveRoots(selection, elements).map((id) => ({ op: "move", id, dx, dy })));
 
+  const closeMenu = (restoreFocus: boolean) => {
+    setMenuOpen(false);
+    setNewName(null);
+    if (restoreFocus) menuButtonRef.current?.focus({ preventScroll: true });
+  };
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+      return;
+    }
+    if ((event.target as HTMLElement).tagName === "INPUT") return;
+    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    let next: number | null = null;
+    if (event.key === "ArrowDown") next = at < 0 ? 0 : (at + 1) % items.length;
+    else if (event.key === "ArrowUp") next = at < 0 ? items.length - 1 : (at - 1 + items.length) % items.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    if (next !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      items[next]?.focus();
+    }
+  };
   const clear = () => {
     setMenuOpen(false);
     setSelectedIds([]);
@@ -686,11 +777,13 @@ function Canvas() {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (isField(event.target) || deleteName !== null) return;
+    if (isField(event) || deleteName !== null) return;
+    // While focus is in the menu the keys belong to it, not to the drawing behind it.
+    if (menuHasFocus()) return;
     const key = event.key.toLowerCase();
     const mod = event.metaKey || event.ctrlKey;
     // A focused button keeps Enter and Space for itself.
-    if ((event.target as HTMLElement).tagName === "BUTTON" && (event.key === "Enter" || event.code === "Space")) return;
+    if (targetOf(event)?.tagName === "BUTTON" && (event.key === "Enter" || event.code === "Space")) return;
     const handled = () => event.preventDefault();
     if (mod && key === "z" && !event.shiftKey) {
       handled();
@@ -736,6 +829,8 @@ function Canvas() {
       setDrag(null);
       setMenuOpen(false);
       setPaletteOpen(false);
+    } else if (!mod && !event.altKey && (key === "[" || key === "]")) {
+      showStep(key === "]" ? storyAt + 1 : storyAt - 1);
     } else if (!mod && !event.altKey && key === "q") {
       setLocked((value) => !value);
     } else if (!mod && !event.altKey && !event.shiftKey) {
@@ -764,20 +859,58 @@ function Canvas() {
   }, []);
 
   const dragged = drag?.kind === "move" || drag?.kind === "resize" ? elements.map((e) => previewed(e, drag)) : elements;
-  // A box grows to hold the label as it is typed, as it will once the label is saved.
+  // A box or a note grows to hold its words as they are typed, as it will once they are saved.
   const shown =
     editing === null
       ? dragged
-      : dragged.map((e) => (e.type === "box" && e.id === editing.id ? { ...e, h: Math.max(e.h, boxHeightForLabel(e.w, editing.value.trim())) } : e));
+      : dragged.map((e) => ((e.type === "box" || e.type === "note") && e.id === editing.id ? { ...e, h: Math.max(e.h, boxHeightForLabel(e.w, editing.value.trim())) } : e));
+  const items = shown.filter(isItem);
+  const ink = shown.filter((e): e is Ink => !isItem(e));
+  const draftNote = editing?.draft === undefined ? null : newNote(editing.at, editing.value, color);
   const s = view.scale;
   const erasing = drag?.kind === "erase" ? drag.ids : [];
   const preview = drag?.kind === "shape" ? drag : null;
   const stroke = COLOR_CSS[theme][color];
   const panelColor = selected[0]?.color ?? (selected.length > 0 ? "default" : color);
   const arrowsSelected = selected.filter((e): e is Extract<Element, { type: "arrow" }> => e.type === "arrow");
-  const showPanel = selected.length > 0 || tool === "box" || tool === "arrow" || tool === "line" || tool === "pen" || tool === "text";
+  const showPanel = selected.length > 0 || tool === "box" || tool === "arrow" || tool === "line" || tool === "pen" || tool === "text" || tool === "note";
+  // The style panel starts at the top left. When a new selection is under it there but not at the bottom left, it moves down,
+  // and stays there while the next selection leaves it free, so a repeated press on one of its buttons does not miss.
+  // Decided once per selection, for the view a glide ends at, so it does not jump during a drag.
+  const panelOpen = showPanel && !menuOpen;
+  const selectionKey = selection.join(" ");
+  useLayoutEffect(() => {
+    const panel = styleRef.current?.firstElementChild?.getBoundingClientRect();
+    const { x, y, scale } = heading.current ?? viewRef.current;
+    const box = doc === null ? null : contentBounds(doc, selected);
+    if (panel === undefined || box === null) return setPanelLow(false);
+    const onScreen = { x: (box.x - x) * scale, y: (box.y - y) * scale, w: box.w * scale, h: box.h * scale };
+    const top = { x: PANEL_GAP, y: 0, w: panel.width, h: panel.height };
+    const low = { ...top, y: sizeRef.current.h - panel.height - PANEL_GAP };
+    setPanelLow((now) => (now || intersects(onScreen, top)) && !intersects(onScreen, low));
+  }, [selectionKey, panelOpen]);
   const bounds = doc === null ? null : contentBounds(doc);
   const lost = bounds !== null && (bounds.x > view.x + size.w / s || bounds.x + bounds.w < view.x || bounds.y > view.y + size.h / s || bounds.y + bounds.h < view.y);
+  const questions = elements.filter((e) => e.type === "card" && isOpen(e.card));
+  const goTo = (element: Element) => {
+    userMoved.current = true;
+    const target = elementBounds(element, elements);
+    glide((now) => fitView(target, now.w, now.h));
+  };
+  const showStep = (at: number) => {
+    const next = story[at];
+    if (next === undefined) return;
+    setStepId(next.id);
+    goTo(next);
+  };
+  const showQuestion = () => {
+    // Each press goes on to the next one.
+    const at = questions.findIndex((e) => selectedIds.includes(e.id));
+    const next = questions[(at + 1) % questions.length]!;
+    goTo(next);
+    setTool("select");
+    setSelectedIds([next.id]);
+  };
   const hint = doc?.elements.length === 0 && editing === null && !menuOpen ? hintFor(tool, selected) : null;
 
   // A menu, palette, or panel that unmounts with focus inside drops focus on the body. Focus the
@@ -785,6 +918,18 @@ function Canvas() {
   useEffect(() => {
     if (document.activeElement === null || document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true });
   }, [menuOpen, paletteOpen, showPanel, selected.length]);
+  useEffect(() => {
+    if (menuOpen && newName === null) menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, [menuOpen, newName]);
+  useEffect(() => {
+    if (deleteName !== null) {
+      wasDeleting.current = true;
+      return;
+    }
+    if (!wasDeleting.current) return;
+    wasDeleting.current = false;
+    rootRef.current?.focus({ preventScroll: true });
+  }, [deleteName]);
   const cursor = drag?.kind === "pan" ? "grabbing" : tool === "hand" ? "grab" : tool === "eraser" ? ERASER_CURSOR : tool === "select" ? "default" : "crosshair";
 
   const previewArrow = (() => {
@@ -810,17 +955,21 @@ function Canvas() {
     return { id: e.id, x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 };
   });
   const group = outlines.length > 1 ? union(outlines) : null;
-  const handleBox = selected.length === 1 && selected[0]!.type === "box" && drag?.kind !== "move" ? outlines[0] : undefined;
+  const handleBox = selected.length === 1 && isBlock(selected[0]!) && drag?.kind !== "move" ? outlines[0] : undefined;
   const hovered = hoverBox === null ? undefined : elements.find((e) => e.id === hoverBox);
   const canvasNames = doc && !names.includes(doc.name) ? [doc.name, ...names] : names;
 
   return (
-    <div ref={rootRef} className={["cv-root", narrow && "cv-narrow", touch && "cv-touch"].filter(Boolean).join(" ")} tabIndex={0}>
+    <div
+      ref={rootRef}
+      className={["cv-root", narrow && "cv-narrow", touch && "cv-touch"].filter(Boolean).join(" ")}
+      tabIndex={0}
+      aria-busy={doc === null && error === null}
+    >
       <div ref={frameRef} className="cv-frame" style={{ top: docks.top, bottom: docks.bottom }}>
-        <svg
-          ref={svgRef}
-          viewBox={`${view.x} ${view.y} ${size.w / s} ${size.h / s}`}
-          className="cv-svg"
+        <div
+          ref={surfaceRef}
+          className="cv-surface"
           style={{ cursor }}
           onPointerDown={onDown}
           onPointerMove={onMove}
@@ -831,7 +980,18 @@ function Canvas() {
           }}
           onDoubleClick={onDoubleClick}
         >
-          {shown.map((e) => (
+        <ItemLayer
+          items={items}
+          view={view}
+          theme={theme}
+          selection={selection}
+          erasing={erasing}
+          usable={tool === "select"}
+          settled={drag === null}
+          actions={itemActions}
+        />
+        <svg ref={svgRef} width={size.w} height={size.h} viewBox={`${view.x} ${view.y} ${size.w / s} ${size.h / s}`} className="cv-svg">
+          {ink.map((e) => (
             <Shape
               key={e.id}
               element={e}
@@ -844,7 +1004,8 @@ function Canvas() {
             />
           ))}
           <g pointerEvents="none">
-            {hovered?.type === "box" ? (
+            {draftNote ? <Shape element={draftNote} route={null} labelAt={null} theme={theme} faded={false} hideText movable={false} /> : null}
+            {hovered !== undefined && isBlock(hovered) ? (
               <rect
                 x={hovered.x - 6 / s}
                 y={hovered.y - 6 / s}
@@ -911,6 +1072,7 @@ function Canvas() {
               })
             : null}
         </svg>
+        </div>
         {editing !== null && doc !== null ? (
           <TextEditor
             // A fresh editor per session: a reused one has already committed and keeps stale text.
@@ -926,21 +1088,38 @@ function Canvas() {
         ) : null}
       </div>
 
+      {doc === null && error === null ? (
+        <div className="cv-empty" role="status" aria-live="polite">
+          <div className="cv-empty-title">Opening canvas…</div>
+        </div>
+      ) : null}
+      {doc === null && error !== null ? (
+        <div className="cv-empty cv-error" role="alert">
+          <div className="cv-empty-title">Couldn't open this canvas</div>
+          <div className="cv-empty-line">{error}</div>
+          <button type="button" className="cv-primary" onClick={() => load()}>
+            Try again
+          </button>
+        </div>
+      ) : null}
       {doc !== null && doc.elements.length === 0 && editing === null && drag === null ? (
-        <div className="cv-empty" style={{ fontFamily: FONT_FAMILY }}>
+        <div className="cv-empty">
           <div className="cv-empty-title">Pick a tool &amp; start drawing!</div>
-          <div className="cv-empty-line">{narrow ? `Hold ${modKey(agent)} and scroll to zoom. Two fingers move the canvas.` : "Agents draw here too. Send the canvas to a thread below."}</div>
+          <div className="cv-empty-line">{narrow ? `Hold ${modKey(agent)} and scroll to zoom. Two fingers move the canvas.` : "Agents put cards, charts and pages here too. A sticky note goes to the thread beside the canvas."}</div>
         </div>
       ) : null}
 
       <div ref={topRef} className="cv-top">
         <div className="cv-top-row">
           <button
+            ref={menuButtonRef}
             type="button"
             className="cv-btn cv-fill"
             aria-label="Main menu"
             title="Canvases and canvas actions"
+            aria-haspopup="menu"
             aria-expanded={menuOpen}
+            aria-controls={menuOpen ? "canvas-menu" : undefined}
             onClick={() => {
               setMenuOpen((value) => !value);
               setPaletteOpen(false);
@@ -952,47 +1131,45 @@ function Canvas() {
           <span className="cv-name" title={doc?.name}>
             {doc?.name}
           </span>
-        </div>
-        <div className="cv-top-row cv-center">
-          <div className="cv-island cv-toolbar" role="toolbar" aria-label="Tools">
-            <button
-              type="button"
-              className="cv-btn"
-              aria-pressed={locked}
-              aria-label="Keep selected tool active after drawing"
-              title="Keep selected tool active after drawing — Q"
-              onClick={() => setLocked((value) => !value)}
-            >
-              {locked ? <LockIcon /> : <LockOpenIcon />}
+          <div className="cv-group">
+            <button type="button" className="cv-btn" aria-label="Undo" title="Undo — Cmd+Z" onClick={() => step("undo")}>
+              <UndoIcon />
             </button>
-            <span className="cv-divider" />
-            {TOOLS.map(({ id, label, key, digit, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                className="cv-btn"
-                aria-pressed={tool === id}
-                aria-label={label}
-                title={`${label} — ${key.toUpperCase()}${digit ? ` or ${digit}` : ""}`}
-                onClick={() => pickTool(id)}
-              >
-                <Icon />
-                <span className="cv-key">{key.toUpperCase()}</span>
-              </button>
-            ))}
+            <button type="button" className="cv-btn" aria-label="Redo" title="Redo — Cmd+Shift+Z" onClick={() => step("redo")}>
+              <RedoIcon />
+            </button>
+          </div>
+          <div className="cv-group cv-end">
+            <button type="button" className="cv-btn" aria-label="Zoom out" title="Zoom out — Cmd+-" onClick={() => zoomTo((v) => v / 1.1)}>
+              <ZoomOutIcon />
+            </button>
+            <button type="button" className="cv-zoom" aria-label="Reset zoom" title="Reset zoom — Cmd+0" onClick={() => zoomTo(() => 1)}>
+              {Math.round(s * 100)}%
+            </button>
+            <button type="button" className="cv-btn" aria-label="Zoom in" title="Zoom in — Cmd++" onClick={() => zoomTo((v) => v * 1.1)}>
+              <ZoomInIcon />
+            </button>
           </div>
         </div>
       </div>
       {hint ? (
-        <div className="cv-hint" style={{ top: docks.top + 8 }}>
+        <div className="cv-hint" style={{ bottom: docks.bottom + 8 }}>
           {hint}
         </div>
       ) : null}
 
       {menuOpen ? (
         <>
-          <div className="cv-scrim" onPointerDown={() => setMenuOpen(false)} />
-          <div className="cv-island cv-menu" role="menu">
+          <div className="cv-scrim" onPointerDown={() => closeMenu(true)} />
+          <div ref={menuRef} id="canvas-menu" className="cv-island cv-menu" role="menu" aria-label="Canvases and canvas actions"
+            // WebKit on a Mac gives a pressed button no focus: the menu takes it, so the press does not close the menu.
+            tabIndex={-1}
+            onKeyDown={onMenuKeyDown}
+            onBlur={(event) => {
+              const next = event.relatedTarget as Node | null;
+              if (next === null || !event.currentTarget.contains(next)) closeMenu(false);
+            }}
+          >
             <div className="cv-menu-label">Canvases</div>
             {canvasNames.map((n) => (
               <button
@@ -1109,8 +1286,8 @@ function Canvas() {
         </>
       ) : null}
 
-      <div className="cv-style" style={{ top: docks.top }}>
-        {showPanel && !menuOpen ? (
+      <div ref={styleRef} className="cv-style" style={panelLow ? { bottom: docks.bottom + PANEL_GAP } : { top: docks.top }}>
+        {panelOpen ? (
           <div className="cv-island cv-panel" aria-label="Drawing style">
             <section>
               <h3>Stroke</h3>
@@ -1202,28 +1379,15 @@ function Canvas() {
           </button>
         ) : null}
 
-        <div className="cv-bottom">
-          <div className="cv-group">
-            <button type="button" className="cv-btn" aria-label="Zoom out" title="Zoom out — Cmd+-" onClick={() => zoomTo((v) => v / 1.1)}>
-              <ZoomOutIcon />
-            </button>
-            <button type="button" className="cv-zoom" aria-label="Reset zoom" title="Reset zoom — Cmd+0" onClick={() => zoomTo(() => 1)}>
-              {Math.round(s * 100)}%
-            </button>
-            <button type="button" className="cv-btn" aria-label="Zoom in" title="Zoom in — Cmd++" onClick={() => zoomTo((v) => v * 1.1)}>
-              <ZoomInIcon />
-            </button>
-          </div>
-          <div className="cv-group">
-            <button type="button" className="cv-btn" aria-label="Undo" title="Undo — Cmd+Z" onClick={() => step("undo")}>
-              <UndoIcon />
-            </button>
-            <button type="button" className="cv-btn" aria-label="Redo" title="Redo — Cmd+Shift+Z" onClick={() => step("redo")}>
-              <RedoIcon />
-            </button>
-          </div>
-          <SendBar threadId={threadId} canvasName={doc?.name ?? null} narrow={narrow} />
-        </div>
+        {questions.length > 0 ? (
+          <button type="button" className="cv-island cv-pill cv-waiting" onClick={showQuestion}>
+            {questions.length === 1 ? "1 card needs your answer" : `${questions.length} cards need your answer`}
+          </button>
+        ) : null}
+
+        {story.length > 1 ? <StoryBar at={storyAt} count={story.length} onGo={showStep} /> : null}
+
+        <Toolbar tool={tool} locked={locked} onPick={pickTool} onLock={() => setLocked((value) => !value)} />
       </div>
       {deleteName !== null ? <ConfirmDelete name={deleteName} onKeep={() => setDeleteName(null)} onDelete={removeDiagram} /> : null}
     </div>

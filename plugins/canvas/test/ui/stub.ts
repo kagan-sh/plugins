@@ -1,7 +1,7 @@
 // A stand-in for kagan's plugin side, for tests outside kagan. It answers the protocol in
 // src/protocol.ts from an in-memory store, with the real drawing model (src/model.ts).
 // It proves the page, not the kagan window.
-import { applyOps, emptyDoc, type Doc, type Op } from "../../src/model.ts";
+import { saveAnswer, applyOps, emptyDoc, fitHeights, type Doc, type Op } from "../../src/model.ts";
 
 type Request = { id: number; call: string; [key: string]: any };
 
@@ -12,16 +12,16 @@ for (const [name, ops] of Object.entries(seeded)) docs.set(name, applyOps(emptyD
 const undo = new Map<string, Doc[]>();
 const redo = new Map<string, Doc[]>();
 const pngParts: { index: number; last: boolean; data: string }[] = [];
-const sent: { name: string; threadId: string; note: string }[] = [];
+const noted: string[] = [];
+const opened: (string | undefined)[] = [];
+const presses: Request[] = [];
+/** The canvas each thread keeps, as the plugin saves it. */
+const kept = new Map<string, string>();
 const corrupt = new Set<string>();
 const holds = new Map<string, number>();
 const failures = new Map<string, string>();
 const held: Request[] = [];
 const calls: string[] = [];
-const THREADS = [
-  { id: "thr_here", title: "This thread", status: "idle" },
-  { id: "thr_other", title: "Fix the login bug", status: "running" },
-];
 
 function docFor(name: string): Doc {
   let doc = docs.get(name);
@@ -62,7 +62,9 @@ function handle(request: Request) {
     }
     switch (request.call) {
       case "open": {
-        const name: string = request.name ?? "Main";
+        opened.push(request.threadId);
+        if (request.name !== undefined && request.threadId !== undefined) kept.set(request.threadId, request.name);
+        const name: string = request.name ?? kept.get(request.threadId) ?? "Main";
         ok(id, { name, doc: docFor(name) });
         return;
       }
@@ -107,14 +109,34 @@ function handle(request: Request) {
         return;
       }
       case "context":
-        ok(id, { threadId: "thr_here", projectId: "p1" });
+        ok(id, { threadId: "thr_here", projectId: "p1", look: null });
         return;
-      case "threads":
-        ok(id, { threads: THREADS });
+      case "note": {
+        const note = docFor(request.name).elements.find((e) => e.id === request.element);
+        if (note?.type === "note") noted.push(note.text);
+        ok(id, { heard: "sent" });
         return;
-      case "send":
-        sent.push({ name: request.name, threadId: request.threadId, note: request.note });
-        ok(id, { sent: true });
+      }
+      case "measure": {
+        const current = docFor(request.name);
+        const next = fitHeights(current, request.sizes);
+        write(request.name, next);
+        if (next !== current) dispatch({ push: "changed", name: request.name, rev: next.rev });
+        ok(id, { doc: next });
+        return;
+      }
+      case "answer": {
+        const next = saveAnswer(docFor(request.name), request.element, { pick: request.pick, text: request.text, results: request.results });
+        write(request.name, next);
+        ok(id, { doc: next, heard: "sent" });
+        return;
+      }
+      case "press":
+        presses.push(request);
+        ok(id, { heard: "sent" });
+        return;
+      case "image":
+        ok(id, { type: "image/png", parts: 1, data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" });
         return;
       case "pngChunk":
         pngParts.push({ index: request.index, last: request.last, data: request.data });
@@ -166,7 +188,9 @@ Object.assign(window, {
       return result.added;
     },
     docs: () => Object.fromEntries([...docs].map(([name, doc]) => [name, doc])),
-    sent: () => sent,
+    noted: () => noted,
+    opened: () => opened,
+    presses: () => presses,
     pngParts: () => pngParts,
   },
 });

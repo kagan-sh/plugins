@@ -57,6 +57,13 @@ export const RectangleIcon = () => (
   </Svg>
 );
 
+export const NoteIcon = () => (
+  <Svg strokeWidth={1.5}>
+    <path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v8l-6 6h-8a2 2 0 0 1 -2 -2z" />
+    <path d="M14 20v-4a2 2 0 0 1 2 -2h4" />
+  </Svg>
+);
+
 export const ArrowIcon = () => (
   <Svg strokeWidth={1.5}>
     <line x1="5" y1="12" x2="19" y2="12" />
@@ -112,6 +119,30 @@ export const ZoomOutIcon = () => (
 export const ZoomInIcon = () => (
   <Svg viewBox="0 0 20 20" strokeWidth={1.25}>
     <path d="M10 4.167v11.666M4.167 10h11.666" />
+  </Svg>
+);
+
+export const ChevronDownIcon = () => (
+  <Svg viewBox="0 0 20 20" strokeWidth={1.25}>
+    <path d="M5 7.5 10 12.5 15 7.5" />
+  </Svg>
+);
+
+export const ChevronLeftIcon = () => (
+  <Svg viewBox="0 0 20 20" strokeWidth={1.25}>
+    <path d="M12.5 5 7.5 10 12.5 15" />
+  </Svg>
+);
+
+export const ChevronRightIcon = () => (
+  <Svg viewBox="0 0 20 20" strokeWidth={1.25}>
+    <path d="M7.5 5 12.5 10 7.5 15" />
+  </Svg>
+);
+
+export const ChevronUpIcon = () => (
+  <Svg viewBox="0 0 20 20" strokeWidth={1.25}>
+    <path d="M5 12.5 10 7.5 15 12.5" />
   </Svg>
 );
 

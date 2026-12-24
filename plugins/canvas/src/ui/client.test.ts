@@ -60,7 +60,7 @@ test("pushes reach a listener, and a malformed push reaches nobody", () => {
   answer({ push: "changed", name: 5, rev: "x" });
   assert.deepEqual(seen, ["changed"]);
   stop();
-  answer({ push: "deleted", name: "board" });
+  answer({ push: "moved", threadId: "thr_1", name: "board" });
   assert.deepEqual(seen, ["changed"]);
 });
 

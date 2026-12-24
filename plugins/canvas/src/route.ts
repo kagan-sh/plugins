@@ -1,8 +1,8 @@
+import { isBlock, isItem, type Block } from "./blocks.ts";
 import { ARROW_FONT, ARROWHEAD_SIZE } from "./constants.ts";
 import { boxHeightForLabel, boxLabelRect, textBounds, textInk, textWidth, type Point, type Rect } from "./layout.ts";
 import type { Element } from "./model.ts";
 
-type Box = Extract<Element, { type: "box" }>;
 type Arrow = Extract<Element, { type: "arrow" }>;
 type ArrowLike = Omit<Arrow, "id"> & { id: string };
 
@@ -58,7 +58,7 @@ type Obstacle = { id: string; rect: Rect; cost: number };
 type Run = { id: string; horizontal: boolean; at: number; lo: number; hi: number };
 type Port = { x: number; y: number; dir: Dir; cost: number };
 
-const intersects = (a: Rect, b: Rect) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+export const intersects = (a: Rect, b: Rect) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 const contains = (outer: Rect, inner: Rect) =>
   inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
 const inflate = (r: Rect, by: number): Rect => ({ x: r.x - by, y: r.y - by, w: r.w + by * 2, h: r.h + by * 2 });
@@ -304,6 +304,13 @@ function buildGrid(a: Rect, b: Rect, others: Obstacle[], used: Run[]): { grid: G
     return run.hi - run.lo + penalty(run, obstacles, used) + p.cost;
   };
 
+  // Only what lies on a lane can cost anything there, so each lane keeps its own short lists.
+  const lane = (horizontal: boolean, at: number) => ({
+    obstacles: obstacles.filter(({ rect }) => (horizontal ? rect.y < at && at < rect.y + rect.h : rect.x < at && at < rect.x + rect.w)),
+    used: used.filter((u) => (u.horizontal === horizontal ? Math.abs(u.at - at) < NEAR_TOL : at >= u.lo && at <= u.hi)),
+  });
+  const rows: Array<ReturnType<typeof lane> | undefined> = [];
+  const columns: Array<ReturnType<typeof lane> | undefined> = [];
   const hCost = new Float64Array((nx - 1) * ny).fill(NaN);
   const vCost = new Float64Array(nx * (ny - 1)).fill(NaN);
   const edgeCost = (i: number, j: number, d: Dir): number => {
@@ -312,7 +319,8 @@ function buildGrid(a: Rect, b: Rect, others: Obstacle[], used: Run[]): { grid: G
       const k = j * (nx - 1) + lo;
       if (Number.isNaN(hCost[k]!)) {
         const run = { horizontal: true, at: ys[j]!, lo: xs[lo]!, hi: xs[lo + 1]! };
-        hCost[k] = (run.hi - run.lo) * (1 + KIND_COST[yk[j]!]!) + penalty(run, obstacles, used);
+        const near = (rows[j] ??= lane(true, run.at));
+        hCost[k] = (run.hi - run.lo) * (1 + KIND_COST[yk[j]!]!) + penalty(run, near.obstacles, near.used);
       }
       return hCost[k]!;
     }
@@ -320,7 +328,8 @@ function buildGrid(a: Rect, b: Rect, others: Obstacle[], used: Run[]): { grid: G
     const k = lo * nx + i;
     if (Number.isNaN(vCost[k]!)) {
       const run = { horizontal: false, at: xs[i]!, lo: ys[lo]!, hi: ys[lo + 1]! };
-      vCost[k] = (run.hi - run.lo) * (1 + KIND_COST[xk[i]!]!) + penalty(run, obstacles, used);
+      const near = (columns[i] ??= lane(false, run.at));
+      vCost[k] = (run.hi - run.lo) * (1 + KIND_COST[xk[i]!]!) + penalty(run, near.obstacles, near.used);
     }
     return vCost[k]!;
   };
@@ -328,10 +337,13 @@ function buildGrid(a: Rect, b: Rect, others: Obstacle[], used: Run[]): { grid: G
   return { grid: { xs, ys, nx, ny, approach, stubCost, edgeCost }, starts, ends };
 }
 
+/** Spots looked at before a search lets its caller rest. */
+const SEARCH_STEP = 200;
+
 /** Cheapest right-angle route between two boxes over the lane grid (orthogonal connector
  * routing, as in libavoid). Entering a box or text, or riding a line already taken, costs so
  * much that it only happens when nothing else gets through. */
-function routeBetween(a: Rect, b: Rect, others: Obstacle[], used: Run[]): Point[] {
+function* routeBetween(a: Rect, b: Rect, others: Obstacle[], used: Run[]): Generator<void, Point[]> {
   const { grid, starts, ends } = buildGrid(a, b, others, used);
   const { xs, ys, nx, ny, approach, stubCost, edgeCost } = grid;
 
@@ -343,12 +355,17 @@ function routeBetween(a: Rect, b: Rect, others: Obstacle[], used: Run[]): Point[
     list.push({ port, cost: stubCost(port, node) });
     goals.set(node, list);
   }
+  const left = new Float64Array(nx * ny).fill(NaN);
+  /** The least length still to go from a node. */
   const h = (node: number) => {
-    const x = xs[node % nx]!;
-    const y = ys[Math.floor(node / nx)]!;
-    let best = Infinity;
-    for (const p of ends) best = Math.min(best, Math.abs(p.x - x) + Math.abs(p.y - y));
-    return best;
+    if (Number.isNaN(left[node]!)) {
+      const x = xs[node % nx]!;
+      const y = ys[Math.floor(node / nx)]!;
+      let best = Infinity;
+      for (const p of ends) best = Math.min(best, Math.abs(p.x - x) + Math.abs(p.y - y));
+      left[node] = best;
+    }
+    return left[node]!;
   };
 
   const g = new Float64Array(nx * ny * 4).fill(Infinity);
@@ -369,7 +386,12 @@ function routeBetween(a: Rect, b: Rect, others: Obstacle[], used: Run[]): Point[
   let best = Infinity;
   let bestState = -1;
   let bestPort: Port | null = null;
-  while (heap.size > 0 && heap.peekPriority() < best) {
+  let lastYield = Date.now();
+  for (let looked = 1; heap.size > 0 && heap.peekPriority() < best; looked++) {
+    if (looked % SEARCH_STEP === 0 || Date.now() - lastYield > 2) {
+      yield;
+      lastYield = Date.now();
+    }
     const s = heap.popState();
     const node = s >> 2;
     const d = (s & 3) as Dir;
@@ -469,14 +491,14 @@ type LabelChoice = { rect: Rect | null; over: string | null; need: number };
 /** The best spot for one arrow's label: clear of boxes, text, and other labels, and clear of
  * every other arrow when one exists. Returns the least-bad spot and the arrow it covers, or
  * null and the length of clear line the caller must widen if nothing fits. */
-function placeLabel(
+function* placeLabel(
   arrow: Arrow,
   path: Point[],
   runs: Map<string, Run[]>,
   arrowIds: string[],
   blockers: Rect[],
   placed: Rect[],
-): LabelChoice {
+): Generator<void, LabelChoice> {
   const w = textWidth(arrow.label!, ARROW_FONT) + LABEL_PAD;
   const heads = arrow.heads ?? "end";
   const headAtStart = heads === "start" || heads === "both";
@@ -486,6 +508,7 @@ function placeLabel(
   let clean: Rect | null = null;
   let covering: { rect: Rect; over: string } | null = null;
   for (const { p, q, i } of segments) {
+    yield;
     const length = Math.hypot(q.x - p.x, q.y - p.y);
     const horizontal = Math.abs(q.x - p.x) >= Math.abs(q.y - p.y);
     const startRoom = i === 0 && headAtStart ? LABEL_HEAD_END : LABEL_END;
@@ -497,6 +520,7 @@ function placeLabel(
     const offsets = [0];
     for (let k = LABEL_STEP; k <= slack / 2; k += LABEL_STEP) offsets.push(-k, k);
     for (const offset of offsets) {
+      yield;
       const t = (centre + offset) / length;
       const at = { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t };
       const rect = { x: at.x - w / 2, y: at.y - LABEL_H / 2, w, h: LABEL_H };
@@ -514,13 +538,33 @@ function placeLabel(
   return { rect: clean ?? covering?.rect ?? null, over: covering?.over ?? null, need };
 }
 
+/** Overlaps a person means: a box around things, and a note or a box marking a card or a visual. */
+function mayOverlap(a: Block, b: Block): boolean {
+  if (a.type === "note" || b.type === "note") return a.type !== b.type;
+  if (isItem(a) && isItem(b)) return false;
+  return contains(a, b) || contains(b, a);
+}
+
 const cache = new WeakMap<readonly Element[], Layout>();
 
 /** Routes, label spots, and the overlaps a person would see, worked out once per drawing. */
 export function layoutOf(elements: readonly Element[]): Layout {
+  return finish(layoutSteps(elements));
+}
+
+/** Takes every step at once, for a caller that has the time. */
+export function finish<T>(steps: Generator<void, T>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** The same work in small steps, for a caller that must not compute for long. `layoutOf` then has the answer ready. */
+export function* layoutSteps(elements: readonly Element[]): Generator<void, Layout> {
   const hit = cache.get(elements);
   if (hit !== undefined) return hit;
-  const boxes = elements.filter((e): e is Box => e.type === "box");
+  const boxes = elements.filter(isBlock);
   const boxById = new Map(boxes.map((box) => [box.id, box]));
   const texts = elements.flatMap((e) =>
     e.type === "text" ? [{ id: e.id, rect: textBounds(e.x, e.y, e.text), ink: textInk(e.x, e.y, e.text) }] : [],
@@ -536,7 +580,7 @@ export function layoutOf(elements: readonly Element[]): Layout {
   const outOfTheWay = (ends: Rect[]) => (o: Obstacle) =>
     ends.some((end) => end === o.rect || (contains(o.rect, end) && o.rect !== end) || contains(end, o.rect));
 
-  const routeOne = (arrow: ArrowLike, used: Run[]): Point[] => {
+  const routeOne = function* (arrow: ArrowLike, used: Run[]): Generator<void, Point[]> {
     const a = arrow.from === undefined ? undefined : boxById.get(arrow.from);
     const b = arrow.to === undefined ? undefined : boxById.get(arrow.to);
     if (a === undefined || b === undefined) {
@@ -548,9 +592,9 @@ export function layoutOf(elements: readonly Element[]): Layout {
     const relevant = obstacles.filter((o) => o.rect !== a && o.rect !== b && !skip(o));
     const near = inflate(around(a, b), REACH);
     const local = relevant.filter((o) => intersects(o.rect, near));
-    const path = routeBetween(a, b, local, used);
+    const path = yield* routeBetween(a, b, local, used);
     const missed = relevant.some((o) => !local.includes(o) && o.cost === BOX_HIT && pathEnters(path, o.rect));
-    return missed ? routeBetween(a, b, relevant, used) : path;
+    return missed ? yield* routeBetween(a, b, relevant, used) : path;
   };
 
   // Free arrows are fixed where they were drawn, so bound arrows route around them. The second
@@ -560,47 +604,55 @@ export function layoutOf(elements: readonly Element[]): Layout {
     arrow.from !== undefined && arrow.to !== undefined && boxById.has(arrow.from) && boxById.has(arrow.to);
   const runs = new Map<string, Run[]>();
   const others = (id: string) => [...runs].flatMap(([other, list]) => (other === id ? [] : list));
-  const lay = (arrow: Arrow) => {
-    const path = routeOne(arrow, others(arrow.id));
+  for (const arrow of [...arrows.filter((a) => !bound(a)), ...arrows.filter(bound), ...arrows.filter(bound)]) {
+    const path = yield* routeOne(arrow, others(arrow.id));
     routes.set(arrow.id, path);
     runs.set(arrow.id, runsOf(arrow.id, path));
-  };
-  for (const arrow of arrows.filter((a) => !bound(a))) lay(arrow);
-  for (const arrow of arrows.filter(bound)) lay(arrow);
-  for (const arrow of arrows.filter(bound)) lay(arrow);
+    yield;
+  }
   const used = [...runs.values()].flat();
 
   const notes: Note[] = [];
   const note = (ids: string[], text: string) => notes.push({ ids, text });
 
   for (const box of boxes) {
-    if (box.label !== undefined && box.label !== "" && boxHeightForLabel(box.w, box.label) > box.h + 0.5)
+    if (box.type === "box" && box.label !== undefined && box.label !== "" && boxHeightForLabel(box.w, box.label) > box.h + 0.5)
       note([box.id], `${box.id} label clipped`);
+    if (box.type === "note" && boxHeightForLabel(box.w, box.text) > box.h + 0.5) note([box.id], `${box.id} text clipped`);
   }
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
       const a = boxes[i]!;
       const b = boxes[j]!;
-      if (intersects(a, b) && !contains(a, b) && !contains(b, a)) note([a.id, b.id], `${a.id} overlaps ${b.id}`);
+      if (intersects(a, b) && !mayOverlap(a, b)) note([a.id, b.id], `${a.id} overlaps ${b.id}`);
+      if ((j & 63) === 63) yield;
     }
+    yield;
   }
   for (let i = 0; i < texts.length; i++) {
     for (let j = i + 1; j < texts.length; j++) {
       const a = texts[i]!;
       const b = texts[j]!;
       if (intersects(a.ink, b.ink)) note([a.id, b.id], `${a.id} overlaps ${b.id}`);
+      if ((j & 63) === 63) yield;
     }
+    yield;
   }
   for (const text of texts) {
-    for (const box of boxes) {
-      if (!intersects(text.ink, box)) continue;
-      if (!contains(box, text.ink)) {
-        note([text.id, box.id], `${text.id} overlaps ${box.id}`);
-        continue;
+    for (let j = 0; j < boxes.length; j++) {
+      const box = boxes[j]!;
+      // Words over a card, a visual or a note are marks on it.
+      if (box.type === "box" && intersects(text.ink, box)) {
+        if (!contains(box, text.ink)) {
+          note([text.id, box.id], `${text.id} overlaps ${box.id}`);
+        } else {
+          const label = boxLabelRect(box);
+          if (label !== null && intersects(text.ink, label)) note([text.id, box.id], `${text.id} covers ${box.id}'s label`);
+        }
       }
-      const label = boxLabelRect(box);
-      if (label !== null && intersects(text.ink, label)) note([text.id, box.id], `${text.id} covers ${box.id}'s label`);
+      if ((j & 63) === 63) yield;
     }
+    yield;
   }
   for (const arrow of arrows) {
     const path = routes.get(arrow.id)!;
@@ -609,12 +661,21 @@ export function layoutOf(elements: readonly Element[]): Layout {
       return box === undefined ? [] : [box as Rect];
     });
     const tips = [path[0]!, path[path.length - 1]!];
-    for (const box of boxes) {
-      if (ends.includes(box) || ends.some((end) => contains(box, end))) continue;
-      if (tips.some((tip) => tip.x > box.x && tip.x < box.x + box.w && tip.y > box.y && tip.y < box.y + box.h)) continue;
-      if (pathEnters(path, inflate(box, -2))) note([arrow.id, box.id], `${arrow.id} runs through ${box.id}`);
+    for (let j = 0; j < boxes.length; j++) {
+      const box = boxes[j]!;
+      if (!ends.includes(box) && !ends.some((end) => contains(box, end))) {
+        if (!tips.some((tip) => tip.x > box.x && tip.x < box.x + box.w && tip.y > box.y && tip.y < box.y + box.h)) {
+          if (pathEnters(path, inflate(box, -2))) note([arrow.id, box.id], `${arrow.id} runs through ${box.id}`);
+        }
+      }
+      if ((j & 63) === 63) yield;
     }
-    for (const text of texts) if (pathEnters(path, text.ink)) note([arrow.id, text.id], `${arrow.id} runs through ${text.id}`);
+    for (let j = 0; j < texts.length; j++) {
+      const text = texts[j]!;
+      if (pathEnters(path, text.ink)) note([arrow.id, text.id], `${arrow.id} runs through ${text.id}`);
+      if ((j & 63) === 63) yield;
+    }
+    yield;
   }
   for (let i = 0; i < arrows.length; i++) {
     for (let j = i + 1; j < arrows.length; j++) {
@@ -633,7 +694,9 @@ export function layoutOf(elements: readonly Element[]): Layout {
             ),
         );
       if (shared) note([a, b], `${a} and ${b} share a line`);
+      yield;
     }
+    yield;
   }
 
   const labels = new Map<string, Rect>();
@@ -641,15 +704,17 @@ export function layoutOf(elements: readonly Element[]): Layout {
   const blockers = [...boxes.map((box) => inflate(box, LABEL_CLEAR)), ...texts.map((text) => inflate(text.ink, LABEL_CLEAR))];
   const arrowIds = arrows.map((arrow) => arrow.id);
   for (const arrow of arrows) {
-    if (arrow.label === undefined || arrow.label === "") continue;
-    const choice = placeLabel(arrow, routes.get(arrow.id)!, runs, arrowIds, blockers, placed);
-    if (choice.rect === null) {
-      note([arrow.id], `${arrow.id} label ${JSON.stringify(arrow.label)} hidden: needs ${choice.need}px of clear line`);
-      continue;
+    if (arrow.label !== undefined && arrow.label !== "") {
+      const choice = yield* placeLabel(arrow, routes.get(arrow.id)!, runs, arrowIds, blockers, placed);
+      if (choice.rect === null) {
+        note([arrow.id], `${arrow.id} label ${JSON.stringify(arrow.label)} hidden: needs ${choice.need}px of clear line`);
+      } else {
+        if (choice.over !== null) note([arrow.id, choice.over], `${arrow.id} label covers ${choice.over}`);
+        labels.set(arrow.id, choice.rect);
+        placed.push(choice.rect);
+      }
     }
-    if (choice.over !== null) note([arrow.id, choice.over], `${arrow.id} label covers ${choice.over}`);
-    labels.set(arrow.id, choice.rect);
-    placed.push(choice.rect);
+    yield;
   }
 
   const members = new WeakSet<Element>(elements);
@@ -657,7 +722,7 @@ export function layoutOf(elements: readonly Element[]): Layout {
     routes,
     labels,
     notes,
-    route: (arrow) => routeOne(arrow, used),
+    route: (arrow) => finish(routeOne(arrow, used)),
     owns: (element) => members.has(element),
   };
   cache.set(elements, layout);

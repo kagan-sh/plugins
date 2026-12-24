@@ -4,8 +4,12 @@
   "properties": {
     "name": {
       "type": "string",
+      "minLength": 1
+    },
+    "id": {
+      "type": "string",
       "minLength": 1,
-      "description": "Diagram name. Omit to list the canvases."
+      "description": "Like v3."
     }
   },
   "additionalProperties": false

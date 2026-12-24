@@ -1,28 +1,16 @@
-import { z } from "zod";
+import { arrayAt, each, fail, node, popPath, pushPath, recordAt, schema } from "./schema.ts";
 
+import { isBound, translated } from "./attach.ts";
+import { isBlock } from "./blocks.ts";
+import { unanswered } from "./cards.ts";
 import { arrowPoints, contentBounds } from "./diagram.ts";
 import { elementSchema, emptyDoc, type Element, type ElementInput, type Op } from "./model.ts";
-
-export const isBound = (e: Element) => e.type === "arrow" && (e.from !== undefined || e.to !== undefined);
-
-/** An attached arrow stays put: it follows its boxes instead. */
-export function translated(e: Element, dx: number, dy: number): Element {
-  switch (e.type) {
-    case "box":
-    case "text":
-      return { ...e, x: e.x + dx, y: e.y + dy };
-    case "arrow":
-      return isBound(e) ? e : { ...e, x1: e.x1 + dx, y1: e.y1 + dy, x2: e.x2 + dx, y2: e.y2 + dy };
-    case "path":
-      return { ...e, points: e.points.map(([x, y]) => [x + dx, y + dy]) };
-  }
-}
 
 /** The chosen elements, ready to paste on any canvas. An arrow keeps its boxes only when
  * both boxes are copied too; otherwise it becomes a free arrow along its current route. */
 export function copyElements(ids: string[], elements: Element[]): Element[] {
   const chosen = elements.filter((e) => ids.includes(e.id));
-  const boxes = new Set(chosen.filter((e) => e.type === "box").map((e) => e.id));
+  const boxes = new Set(chosen.filter(isBlock).map((e) => e.id));
   return chosen.map((e) => {
     if (e.type !== "arrow" || !isBound(e)) return e;
     if (e.from !== undefined && e.to !== undefined && boxes.has(e.from) && boxes.has(e.to)) return e;
@@ -34,11 +22,28 @@ export function copyElements(ids: string[], elements: Element[]): Element[] {
   });
 }
 
+/** The element as an op adds it. A pasted card is a new question outside any story, and it belongs to whoever pastes it. */
+function asInput(e: Element): ElementInput {
+  const { id: _id, ...element } = e;
+  if (element.type === "note") {
+    const { by: _by, ...note } = element;
+    return note;
+  }
+  if (element.type !== "card" && element.type !== "visual") return element;
+  const { by: _by, step: _step, fit, h, ...item } = element;
+  const sized = fit ? item : { ...item, h };
+  if (sized.type === "visual") {
+    const { guessed: _guessed, ...visual } = sized;
+    return visual;
+  }
+  return { ...sized, card: unanswered(sized.card) };
+}
+
 /** Ops that add the clip shifted by dx,dy. Arrows go last so they can name the new boxes.
  * A link to a box outside the clip is dropped: that id means another box on this canvas. */
 export function pasteOps(clip: Element[], dx: number, dy: number): Op[] {
   const alias = (id: string) => `copy_${id}`;
-  const boxes = new Set(clip.filter((e) => e.type === "box").map((e) => e.id));
+  const boxes = new Set(clip.filter(isBlock).map((e) => e.id));
   const shapes = clip.filter((e) => e.type !== "arrow");
   const arrows = clip.filter((e) => e.type === "arrow");
   return [...shapes, ...arrows].map((e): Op => {
@@ -50,8 +55,7 @@ export function pasteOps(clip: Element[], dx: number, dy: number): Op[] {
       const { id: _freeId, ...element } = moved;
       return { op: "add", element: element as ElementInput };
     }
-    const { id, ...element } = translated(e, dx, dy);
-    return { op: "add", as: alias(id), element: element as ElementInput };
+    return { op: "add", as: alias(e.id), element: asInput(translated(e, dx, dy)) };
   });
 }
 
@@ -60,7 +64,15 @@ export function clipCenter(clip: Element[]): { x: number; y: number } {
   return bounds === null ? { x: 0, y: 0 } : { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 };
 }
 
-const clipSchema = z.object({ canvasClip: z.literal(1), elements: z.array(elementSchema).min(1) });
+const clipSchema = schema((value) => {
+  const o = recordAt(value, null);
+  if (o.canvasClip !== 1) fail("canvasClip", "expected 1");
+  const raw = arrayAt(o.elements, "elements", 1);
+  pushPath("elements");
+  const elements = each(raw, (item) => node(elementSchema, item));
+  popPath();
+  return { canvasClip: 1 as const, elements };
+});
 
 /** The clipboard holds this JSON. The `canvasClip: 1` tag lets decodeClip tell a copied clip from other text. */
 export function encodeClip(clip: Element[]): string {

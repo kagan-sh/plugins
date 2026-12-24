@@ -6,14 +6,20 @@ export type Rect = { x: number; y: number; w: number; h: number };
 
 /** Rendered width in Nunito at `size` px, from the font's own advance widths. */
 export function textWidth(text: string, size: number): number {
+  return (unitsOf(text) / 1000) * size;
+}
+
+/** Width in thousandths of the font size. Whole numbers, so widths of parts add up exactly. */
+function unitsOf(text: string): number {
   let units = 0;
   for (const char of text) units += advance(char);
-  return (units / 1000) * size;
+  return units;
 }
 
 /** Word-wrap to maxWidth. Newlines stay. A word wider than the line is split. */
 export function wrapLines(text: string, maxWidth: number, size: number): string[] {
-  const fits = (line: string) => textWidth(line, size) <= maxWidth;
+  const fits = (units: number) => (units / 1000) * size <= maxWidth;
+  const space = advance(" ");
   const lines: string[] = [];
   for (const paragraph of text.split(/\r?\n/)) {
     if (paragraph === "") {
@@ -21,20 +27,28 @@ export function wrapLines(text: string, maxWidth: number, size: number): string[
       continue;
     }
     let current = "";
+    // The width of `current`, added up as it grows: measuring the line again for each word is slow.
+    let units = 0;
     for (const word of paragraph.split(/\s+/)) {
-      const next = current === "" ? word : `${current} ${word}`;
+      const wide = unitsOf(word);
+      const next = current === "" ? wide : units + space + wide;
       if (fits(next)) {
-        current = next;
+        current = current === "" ? word : `${current} ${word}`;
+        units = next;
         continue;
       }
       if (current !== "") lines.push(current);
       current = "";
+      units = 0;
       for (const char of word) {
-        if (current !== "" && !fits(current + char)) {
+        const step = advance(char);
+        if (current !== "" && !fits(units + step)) {
           lines.push(current);
           current = "";
+          units = 0;
         }
         current += char;
+        units += step;
       }
     }
     if (current !== "") lines.push(current);
@@ -85,9 +99,8 @@ export function textBounds(x: number, y: number, text: string): Rect {
 
 /** The inked part of textBounds. Collision checks use this, since that is what a person sees. */
 export function textInk(x: number, y: number, text: string): Rect {
-  const bounds = textBounds(x, y, text);
-  const top = y - LABEL_FONT * INK_TOP;
-  return { x, y: top, w: bounds.w, h: (textLines(text).length - 1) * LINE_H + LABEL_FONT * (INK_TOP + INK_BOTTOM) };
+  const { w, h } = textBounds(x, y, text);
+  return { x, y: y - LABEL_FONT * INK_TOP, w, h: h - LABEL_FONT * (ASCENT + DESCENT) + LABEL_FONT * (INK_TOP + INK_BOTTOM) };
 }
 
 export function longestSegment(points: Point[]): { mid: Point; length: number; horizontal: boolean } {

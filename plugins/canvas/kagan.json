@@ -1,34 +1,68 @@
 {
   "id": "dev.kagan.canvas",
-  "name": "Canvas",
-  "version": "1.1.1",
+  "name": "Canvas V2",
+  "version": "2.1.0",
   "kagan": ">=0.27.0",
   "entry": "main.js",
   "icon": "icon.svg",
-  "instructions": "A shared drawing canvas beside a thread. The person draws boxes, arrows, text and freehand strokes; agents draw too. Agents read a canvas with canvas_read or kg canvas show <name>, and change it with canvas_edit. Send pastes a short note with that command into a thread without pressing Enter. The canvas skill says how to draw a readable diagram.",
+  "instructions": "Canvas: a free-form board beside the thread where you show cards, charts, mockups and diagrams, and the person draws, notes and answers. Load the canvas skill before the first edit, and when a message starts with [Canvas.",
   "powers": {
-    "areas": ["database", "threads"],
-    "clipboard": { "read": false, "write": true }
+    "areas": ["chat", "database", "threads"],
+    "clipboard": {
+      "read": false,
+      "write": true
+    }
   },
   "commands": [
-    { "id": "open", "title": "Canvas", "key": "secondary-shift-o", "when": "thread", "header": true, "icon": "icon.svg" }
+    {
+      "id": "open",
+      "title": "Canvas V2",
+      "key": "secondary-shift-o",
+      "when": "thread",
+      "header": true,
+      "icon": "icon.svg"
+    },
+    {
+      "id": "show",
+      "title": "Open Canvas panel",
+      "when": "always",
+      "description": "Open the canvas beside the current thread"
+    }
   ],
   "ui": {
     "panels": [
-      { "id": "canvas", "title": "Canvas", "web": "ui/index.html", "placement": "right", "follows": "thread", "icon": "icon.svg" }
-    ]
+      {
+        "id": "canvas",
+        "title": "Canvas V2",
+        "web": "ui/index.html",
+        "placement": "right",
+        "follows": "thread",
+        "icon": "icon.svg"
+      }
+    ],
+    "status": {
+      "title": "Canvas",
+      "icon": "icon.svg",
+      "command": "show"
+    }
   },
   "tools": [
     {
       "name": "canvas_read",
-      "description": "Read a shared drawing canvas as one line per element. Without a name, lists the canvases.",
+      "description": "Read a shared canvas, one line per element. With an id: that element whole. Without a name: the list of canvases.",
       "input": "schemas/canvas_read.json",
       "scope": "all"
     },
     {
       "name": "canvas_edit",
-      "description": "Draw on a shared canvas by applying a list of ops. Returns new ids and the lines that changed.",
+      "description": "Draw on a shared canvas: add, update, move or delete cards, visuals (any HTML, charts, diagrams), notes, boxes and arrows. Load the canvas skill first: it has the format.",
       "input": "schemas/canvas_edit.json",
+      "scope": "all"
+    },
+    {
+      "name": "canvas_look",
+      "description": "Glide the person's view of a canvas to some elements, or to all of it. For when they ask to see something, or as you explain parts in turn.",
+      "input": "schemas/canvas_look.json",
       "scope": "all"
     }
   ],
@@ -37,9 +71,13 @@
       "name": "canvas",
       "commands": [
         { "name": "list", "usage": "list" },
-        { "name": "show", "usage": "show <name>" }
+        { "name": "show", "usage": "show [name] [id...]" },
+        { "name": "look", "usage": "look <name> [id...]" },
+        { "name": "images", "usage": "images" }
       ]
     }
   ],
-  "skills": ["skills/canvas"]
+  "skills": [
+    "skills/canvas"
+  ]
 }

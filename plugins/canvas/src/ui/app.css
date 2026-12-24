@@ -19,7 +19,7 @@ body,
 body {
   background: var(--bg);
   color: var(--ink);
-  font-family: "Nunito", ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-ui, "Nunito", ui-sans-serif, system-ui, sans-serif);
   font-size: 14px;
   overflow: hidden;
 }
@@ -39,7 +39,7 @@ body {
   color: inherit;
 }
 .cv-root :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus, var(--accent));
   outline-offset: 1px;
 }
 
@@ -48,13 +48,284 @@ body {
   left: 0;
   right: 0;
 }
-.cv-svg {
-  display: block;
+.cv-surface {
+  position: relative;
   width: 100%;
   height: 100%;
+  overflow: hidden;
   touch-action: none;
   user-select: none;
+  -webkit-user-select: none;
   background: var(--bg);
+}
+/* The ink lies over the cards and lets a press through wherever nothing is drawn. */
+.cv-svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  pointer-events: none;
+}
+.cv-svg :is([data-id], [data-handle]) {
+  pointer-events: auto;
+}
+
+/* Cards and visuals: HTML at world coordinates, moved by one transform. */
+.cv-items {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.cv-item {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.cv-framed {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.cv-item-title {
+  flex: none;
+  padding: 8px 14px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.cv-item-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  /* With a drawing tool in hand, a card is paper: its buttons do nothing. */
+  pointer-events: none;
+}
+.cv-usable .cv-item-body {
+  pointer-events: auto;
+}
+.cv-framed .cv-item-body {
+  padding: 12px 14px;
+}
+.cv-item p {
+  margin: 0 0 6px;
+}
+.cv-claim {
+  padding: 0;
+  font-weight: 600;
+}
+.cv-card-note {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cv-plan,
+.cv-evidence {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cv-assumptions {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.cv-plan li {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+}
+.cv-step-mark {
+  color: var(--muted);
+}
+.cv-step-done .cv-step-mark {
+  color: var(--added);
+}
+.cv-step-doing {
+  font-weight: 600;
+}
+.cv-step-doing .cv-step-mark {
+  color: var(--working);
+}
+.cv-step-blocked .cv-step-mark {
+  color: var(--failed);
+}
+.cv-step-skipped {
+  color: var(--muted);
+}
+.cv-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.cv-evidence .cv-tag,
+.cv-question > .cv-tag {
+  justify-self: start;
+  margin-left: 0;
+}
+.cv-tag-observed {
+  border-color: var(--added);
+  color: var(--ink);
+}
+.cv-tag-claim {
+  border-style: dashed;
+}
+.cv-tag-pick {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.cv-tag-warn {
+  border-color: var(--needs);
+  color: var(--ink);
+}
+.cv-question {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* A legend takes no part in the grid's gaps. */
+.cv-question > .cv-claim {
+  margin-bottom: 8px;
+}
+.cv-options {
+  display: grid;
+  gap: 8px;
+}
+.cv-compare {
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+}
+.cv-compare .cv-option {
+  align-content: start;
+  padding: 12px;
+}
+/* A picture of the option, not a page to use: a press on it picks the option. */
+.cv-option-show {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.cv-item-body > .cv-option-show {
+  max-width: 340px;
+}
+.cv-points {
+  display: grid;
+  gap: 2px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+.cv-points li {
+  display: grid;
+  grid-template-columns: 14px 1fr;
+}
+.cv-pro span {
+  color: var(--added);
+}
+.cv-con span {
+  color: var(--failed);
+}
+.cv-checks {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.cv-checks li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
+  align-items: center;
+}
+.cv-checks .cv-field {
+  grid-column: 1 / -1;
+}
+.cv-verdict {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.cv-verdict button {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+.cv-verdict button:hover {
+  background: var(--hover);
+}
+.cv-verdict button + button {
+  border-left: 1px solid var(--line);
+}
+.cv-verdict .cv-works[aria-pressed="true"] {
+  background: var(--added);
+  color: var(--bg);
+}
+.cv-verdict .cv-broken[aria-pressed="true"] {
+  background: var(--failed);
+  color: var(--bg);
+}
+.cv-check-foot {
+  align-items: center;
+  justify-content: space-between;
+}
+.cv-option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+  align-items: start;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.cv-option:has(:checked) {
+  border-color: var(--accent);
+}
+.cv-option input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.cv-question textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+}
+/* As tall as its words, so a draft reads whole. An older engine scrolls it instead. */
+.cv-question .cv-draft {
+  field-sizing: content;
+  margin-top: 0;
+  resize: none;
+}
+.cv-waiting {
+  border-color: var(--needs);
 }
 .cv-svg text {
   font-weight: 500;
@@ -86,19 +357,42 @@ body {
   width: 100%;
   min-width: 0;
 }
-.cv-top-row.cv-center {
-  justify-content: center;
-}
 .cv-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
+  align-self: center;
+  flex: none;
   gap: 2px;
   padding: 4px;
   max-width: 100%;
   pointer-events: auto;
 }
+/* As tall as the open toolbar, so folding it does not move the drawing. */
+.cv-folded {
+  gap: 8px;
+  height: 46px;
+  padding: 0 14px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.cv-folded:hover {
+  background: var(--hover);
+}
+.cv-folded svg {
+  width: 16px;
+  height: 16px;
+}
+.cv-folded svg:last-child {
+  color: var(--muted);
+}
+.cv-touch .cv-folded {
+  height: 54px;
+}
 .cv-name {
+  user-select: none;
+  -webkit-user-select: none;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -142,17 +436,6 @@ body {
 .cv-fill:hover {
   background: var(--hover);
 }
-.cv-key {
-  position: absolute;
-  right: 3px;
-  bottom: 1px;
-  font-size: 10px;
-  line-height: 1;
-  color: var(--muted);
-}
-.cv-btn[aria-pressed="true"] .cv-key {
-  color: var(--ink);
-}
 .cv-divider {
   width: 1px;
   height: 24px;
@@ -190,6 +473,16 @@ body {
 }
 .cv-empty-line {
   font-size: 16px;
+}
+.cv-error {
+  pointer-events: auto;
+}
+.cv-error .cv-empty-line {
+  max-width: 360px;
+  font-size: 14px;
+}
+.cv-error .cv-primary {
+  pointer-events: auto;
 }
 
 .cv-scrim {
@@ -294,7 +587,7 @@ body {
   color: var(--muted);
 }
 .cv-field:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus, var(--accent));
 }
 
 /* The drawing style sits under the main menu, as Excalidraw's does, and sizes to its content. */
@@ -381,21 +674,33 @@ body {
   pointer-events: auto;
 }
 
-.cv-bottom {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px;
-  pointer-events: none;
-}
 .cv-group {
   display: inline-flex;
+  flex: none;
   align-items: center;
   height: 36px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
   pointer-events: auto;
+}
+.cv-end {
+  margin-left: auto;
+}
+.cv-story {
+  align-self: center;
+  /* Room for the focus ring, which the dock would cut. */
+  margin-top: 4px;
+}
+.cv-story .cv-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cv-story-at {
+  min-width: 60px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--ink);
 }
 .cv-group .cv-btn {
   background: transparent;
@@ -409,29 +714,6 @@ body {
   cursor: pointer;
   font-size: 14px;
   pointer-events: auto;
-}
-.cv-send {
-  display: flex;
-  flex: 1 1 360px;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 6px;
-  pointer-events: auto;
-}
-.cv-select {
-  flex: 1 1 100%;
-  min-width: 0;
-  height: 32px;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--ink);
-  font-size: 13px;
-}
-.cv-note {
-  flex: 1 1 150px;
 }
 .cv-primary {
   height: 32px;
@@ -447,16 +729,6 @@ body {
 .cv-primary:disabled {
   opacity: 0.5;
   cursor: default;
-}
-.cv-caption {
-  flex: 1 1 100%;
-  margin: 0;
-  font-size: 12px;
-  color: var(--muted);
-}
-.cv-caption code {
-  font-family: ui-monospace, Menlo, monospace;
-  font-size: 11px;
 }
 
 .cv-modal {
@@ -522,11 +794,13 @@ body {
 /* Toasts: no injected style tags, so this is plain CSS in the page file. */
 .cv-toasts {
   position: fixed;
+  left: 12px;
   right: 12px;
-  bottom: 12px;
+  top: 60px;
   z-index: 80;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
   pointer-events: none;
 }
@@ -563,9 +837,17 @@ body {
   font-weight: 500;
 }
 
-.cv-narrow .cv-key,
 .cv-narrow .cv-shortcut {
   display: none;
+}
+@media (max-width: 340px) {
+  .cv-top-row {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .cv-name {
+    flex: 1 1 60px;
+  }
 }
 /* Big targets only for a touch screen. A mouse in a narrow panel keeps the desktop sizes. */
 .cv-touch .cv-btn {
@@ -576,7 +858,6 @@ body {
 .cv-touch .cv-group {
   height: 44px;
 }
-.cv-touch .cv-select,
 .cv-touch .cv-field,
 .cv-touch .cv-primary {
   height: 40px;

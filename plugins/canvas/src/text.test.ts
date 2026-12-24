@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { applyOps, emptyDoc } from "./model.ts";
-import { changes, dump, normalizeName, shareText, shellWord, summary } from "./text.ts";
+import { changes, dump, normalizeName, shellWord, summary } from "./text.ts";
 
 const board = applyOps(emptyDoc("board"), [
   { op: "add", element: { type: "box", x: 10, y: 20, w: 200, h: 80, label: "web" } },
@@ -34,6 +34,13 @@ test("an edit reply holds only the lines that changed, plus what it added or del
   assert.match(reply, /b2 box 400,20 200x80 green "db"/);
   assert.doesNotMatch(reply, /b1 box/);
 
+  const { doc: grown, added } = applyOps(board, [
+    { op: "add", element: { type: "note", x: 0, y: 200, text: "a remark" } },
+    { op: "add", element: { type: "text", x: 0, y: 400, text: "words" } },
+  ]);
+  assert.match(changes(board, grown, added), /^added: n4 0,200 220x120; t5$/m);
+  assert.doesNotMatch(changes(board, grown, added), /a remark/);
+
   const deleted = applyOps(board, [{ op: "delete", id: "a3" }]).doc;
   assert.match(changes(board, deleted, []), /deleted: a3/);
   assert.doesNotMatch(changes(board, deleted, []), /added:/);
@@ -47,22 +54,10 @@ test("an edit counts older layout notes elsewhere instead of repeating them", ()
   const far = applyOps(crowded, [{ op: "add", element: { type: "box", x: 2000, y: 0, w: 100, h: 80, label: "far" } }]).doc;
   const reply = changes(crowded, far, ["b6"]);
   assert.doesNotMatch(reply, /t4 overlaps t5/);
-  assert.match(reply, /1 older layout note elsewhere on the canvas/);
+  assert.match(reply, /1 older layout note elsewhere/);
   assert.match(changes(crowded, applyOps(crowded, [{ op: "move", id: "t5", dx: 0, dy: 1 }]).doc, []), /t4 overlaps t5/);
 });
 
-test("the share note points at the canvas and leaves the drawing out", () => {
-  const note = shareText(board, "make it pretty");
-  assert.match(note, /^make it pretty\. The canvas beside you is "board"/);
-  assert.match(note, /kg canvas show board/);
-  assert.match(note, /Then do what I asked\./);
-  assert.doesNotMatch(note, /b1 box/);
-  assert.doesNotMatch(note, /[\r\n]/);
-  assert.match(shareText(board, "one\ntwo"), /^one two\. The canvas/);
-  assert.match(shareText(board, "make it pretty!"), /^make it pretty! The canvas/);
-  assert.match(shareText(board, "done."), /^done\. The canvas/);
-  assert.match(shareText(board, ""), /In one or two sentences, tell me what you see/);
-});
 
 test("a shell word is quoted only when it needs it", () => {
   assert.equal(shellWord("board"), "board");

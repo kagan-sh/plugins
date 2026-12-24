@@ -1,5 +1,6 @@
-import { contentBounds, exportText, layoutNotes, layoutReport } from "./diagram.ts";
-import type { Doc } from "./model.ts";
+import { isBlock } from "./blocks.ts";
+import { contentBounds, elementBounds, exportText, layoutNotes, layoutReport } from "./diagram.ts";
+import type { Doc, Element } from "./model.ts";
 
 /** Where the drawing sits, so an agent can place new work beside it. */
 export function summary(doc: Doc): string {
@@ -11,12 +12,16 @@ export function summary(doc: Doc): string {
 
 export const shellWord = (word: string) => (/^[\w.][\w.-]*$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`);
 
+const isGuessed = (element: Element) => element.type === "visual" && element.guessed === true;
+const guessNote = (elements: Element[]) => (elements.some(isGuessed) ? "A height with ? is a guess until the panel draws it. Then what is under it moves down by itself: leave no extra room." : "");
+
 export function dump(doc: Doc): string {
-  return [summary(doc), exportText(doc), layoutReport(layoutNotes(doc))].filter((part) => part !== "").join("\n\n");
+  return [summary(doc), exportText(doc), guessNote(doc.elements), layoutReport(layoutNotes(doc))].filter((part) => part !== "").join("\n\n");
 }
 
 /**
- * Only the lines an edit changed, so a small edit on a big canvas gets a small reply. Layout notes
+ * What an edit did, so a small edit on a big canvas gets a small reply. What it added comes back as an
+ * id and a place, because the agent just wrote the rest. Layout notes
  * are the ones this edit caused or that touch what it changed; older ones elsewhere are counted.
  */
 export function changes(before: Doc, after: Doc, added: string[]): string {
@@ -29,33 +34,23 @@ export function changes(before: Doc, after: Doc, added: string[]): string {
   const notes = layoutNotes(after);
   const relevant = notes.filter((note) => !earlier.has(note.text) || note.ids.some((id) => touched.has(id)));
   const elsewhere = notes.length - relevant.length;
+  const fresh = after.elements.filter((element) => added.includes(element.id));
+  const placed = fresh.map((element) => {
+      if (!isBlock(element)) return element.id;
+      const { x, y, w, h } = elementBounds(element, after.elements);
+      return `${element.id} ${Math.round(x)},${Math.round(y)} ${Math.round(w)}x${Math.round(h)}${isGuessed(element) ? "?" : ""}`;
+    });
   return [
     summary(after),
-    added.length === 0 ? "" : `added: ${added.join(" ")}`,
+    added.length === 0 ? "" : `added: ${placed.join("; ")}`,
+    guessNote(fresh),
     deleted.length === 0 ? "" : `deleted: ${deleted.join(" ")}`,
-    changed.join("\n"),
+    changed.filter((line) => !added.includes(line.split(" ")[0]!)).join("\n"),
     layoutReport(relevant),
-    elsewhere === 0 ? "" : `${elsewhere} older layout note${elsewhere === 1 ? "" : "s"} elsewhere on the canvas; canvas_read lists them.`,
+    elsewhere === 0 ? "" : `${elsewhere} older layout note${elsewhere === 1 ? "" : "s"} elsewhere`,
   ]
     .filter((part) => part !== "")
-    .join("\n\n");
-}
-
-/** End punctuation a note may already have, so Send does not add a second mark. */
-const END_PUNCTUATION = /[.!?,;:…]$/;
-
-/** The note the panel's Send pastes into a thread. It points at the canvas instead of pasting it. */
-export function shareText(doc: Doc, note: string): string {
-  const body = note.trim().replace(/\s+/g, " ");
-  const lead = body === "" ? [] : [END_PUNCTUATION.test(body) ? body : `${body}.`];
-  return [
-    ...lead,
-    `The canvas beside you is "${doc.name}". Run this to see what is on it: kg canvas show ${shellWord(doc.name)}.`,
-    "Draw on it with the canvas_edit tool; the canvas skill says how.",
-    body === ""
-      ? "In one or two sentences, tell me what you see. Ask whether I want to draw or change anything."
-      : "Then do what I asked.",
-  ].join(" ");
+    .join("\n");
 }
 
 /**

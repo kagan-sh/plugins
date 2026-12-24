@@ -1,3 +1,5 @@
+import { memoryDatabase } from "./sqlite.mjs";
+
 // A stand-in for the kagan host modules main.ts imports. The test loader maps `kagan/*` here,
 // so the production job dispatch, store, and SQL adapter run in node:test.
 const state = {
@@ -9,11 +11,18 @@ const state = {
   posted: [],
   panels: [],
   pastes: [],
+  typed: [],
+  chats: [],
+  chatBusy: false,
+  panelClosed: false,
   clipboard: [],
   logs: [],
+  status: null,
   context: { threadId: "thr_1", projectId: "proj_1", focused: true, theme: "light" },
-  rows: new Map(),
-  threads: [{ id: "thr_1", projectId: "proj_1", title: "This thread", status: "idle" }],
+  threads: [
+    { id: "thr_1", projectId: "proj_1", title: "This thread", status: "idle", agent: null },
+    { id: "thr_2", projectId: "proj_1", title: "Claude", status: "idle", agent: "claude" },
+  ],
   projects: [{ id: "proj_1", name: "My App" }],
 };
 
@@ -33,6 +42,7 @@ export function fail(id, message) {
 }
 
 export async function post(panelId, message) {
+  if (state.panelClosed) throw new Error("the panel is closed");
   state.posted.push({ panelId, message });
 }
 
@@ -41,8 +51,8 @@ export function context() {
 }
 
 export function onContextChanged() {
-  return new Promise((_resolve, reject) => {
-    state.contextWaiter = reject;
+  return new Promise((resolve, reject) => {
+    state.contextWaiter = { resolve, reject };
   });
 }
 
@@ -50,12 +60,51 @@ export async function openPanel(panelId) {
   state.panels.push(panelId);
 }
 
+export function threadOnScreen(threadId) {
+  return state.context.threadId === threadId;
+}
+
 export async function pasteIntoThread(threadId, text) {
   state.pastes.push({ threadId, text });
 }
 
+/** kagan/chat: a chat takes the prompt unless the test says it is busy. */
+export async function send(threadId, text) {
+  if (state.chatBusy) throw new Error("a reply is still open");
+  state.chats.push({ threadId, text });
+}
+
+/** kagan/threads: types the text and presses Enter. */
+export async function sendThread(threadId, text) {
+  state.typed.push({ threadId, text });
+}
+
+export function setChatBusy(busy) {
+  state.chatBusy = busy;
+}
+
+export function setPanelClosed(closed) {
+  state.panelClosed = closed;
+}
+
 export function writeClipboardPng(base64) {
   state.clipboard.push(base64);
+}
+
+export function setStatus(text, options) {
+  state.status = text === null ? null : { text, ...options };
+}
+
+/** Test control: the person goes to another thread. */
+export function goTo(threadId) {
+  state.context = { ...state.context, threadId };
+  state.contextWaiter?.resolve(state.context);
+}
+
+/** Test control: the window's focus or theme changed, without changing the thread. */
+export function wakeContext(change = {}) {
+  state.context = { ...state.context, ...change };
+  state.contextWaiter?.resolve(state.context);
 }
 
 export function log(level, message) {
@@ -68,10 +117,6 @@ export async function get(id) {
   return thread;
 }
 
-export async function list() {
-  return state.threads;
-}
-
 export async function project(id) {
   const found = state.projects.find((candidate) => candidate.id === id);
   if (found === undefined) throw new Error(`no project ${id}`);
@@ -82,26 +127,8 @@ export async function projects() {
   return state.projects;
 }
 
-export async function migrate() {}
-
-export async function query(sql, params) {
-  if (sql.includes("SELECT doc, history, future")) {
-    const row = state.rows.get(params[0]);
-    return row === undefined ? [] : [row];
-  }
-  if (sql.includes("SELECT name")) return [...state.rows.keys()].map((name) => ({ name }));
-  return [];
-}
-
-export async function transaction(statements) {
-  for (const { sql, params } of statements) {
-    if (sql.includes("INSERT INTO diagrams")) {
-      state.rows.set(params[0], { doc: params[1], history: params[2], future: params[3] });
-    } else if (sql.includes("DELETE FROM diagrams")) {
-      state.rows.delete(params[0]);
-    }
-  }
-}
+const database = memoryDatabase();
+export const { migrate, query, transaction } = database;
 
 /** Test control: put one job in the plugin's queue. */
 export function enqueue(job) {
@@ -123,9 +150,9 @@ export function failNext(message = "the plugin was unloaded") {
 
 /** Test control: make the pending context wait reject. */
 export function failContext(message = "the plugin was unloaded") {
-  const reject = state.contextWaiter;
+  const waiter = state.contextWaiter;
   state.contextWaiter = null;
-  reject?.(new Error(message));
+  waiter?.reject(new Error(message));
 }
 
 export function snapshot() {
@@ -135,9 +162,11 @@ export function snapshot() {
     posted: [...state.posted],
     panels: [...state.panels],
     pastes: [...state.pastes],
+    typed: [...state.typed],
+    chats: [...state.chats],
     clipboard: [...state.clipboard],
     logs: [...state.logs],
-    rows: new Map(state.rows),
+    status: state.status,
   };
 }
 
@@ -148,9 +177,13 @@ export function clear() {
   state.posted.length = 0;
   state.panels.length = 0;
   state.pastes.length = 0;
+  state.typed.length = 0;
+  state.chats.length = 0;
+  state.chatBusy = false;
+  state.panelClosed = false;
   state.clipboard.length = 0;
   state.logs.length = 0;
-  state.rows.clear();
+  if (database.migrated()) database.db.exec("DELETE FROM diagrams; DELETE FROM steps; DELETE FROM thread_canvases");
 }
 
 /** Waits for a condition the plugin reaches after a few microtasks. */
