@@ -71,7 +71,7 @@ export function laterText(where) {
  *   threadId: string,
  *   request: { path?: unknown, line?: unknown, column?: unknown },
  *   folder: string,
- *   otherFolders: () => Promise<string[]>,
+ *   otherFolders: (path: string) => Promise<string[]>,
  *   realpathOf: ((path: string) => Promise<string | null>) | null,
  *   onScreen: (threadId: string) => boolean,
  *   show: () => Promise<void>,
@@ -82,8 +82,9 @@ export function laterText(where) {
  * @throws when the path or position is refused, or the panel cannot be opened
  */
 export async function openFile(env) {
-  const asks = typeof env.request.path === 'string' && isAbsolute(env.request.path.trim());
-  const file = await resolveOpenPath(env.folder, env.request.path, env.realpathOf, asks ? await env.otherFolders() : []);
+  const requested = typeof env.request.path === 'string' ? env.request.path.trim() : '';
+  const also = isAbsolute(requested) ? env.otherFolders : [];
+  const file = await resolveOpenPath(env.folder, env.request.path, env.realpathOf, also);
   const position = openPosition(env.request.line, env.request.column);
   const where = openedWhere(file, position.line, position.column);
   env.queue.put(env.threadId, { path: file, ...position });

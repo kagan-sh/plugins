@@ -3,7 +3,15 @@
 
 import { isAbsolute, normalPath } from './paths.js';
 
-export const POLL_MS = 300;
+export const POLL_DELAYS = [100, 200, 400, 800, 1000];
+
+/**
+ * @param {number} sleeps
+ * @returns {number}
+ */
+export function pollDelay(sleeps) {
+  return POLL_DELAYS[Math.min(sleeps, POLL_DELAYS.length - 1)];
+}
 
 /** First port to try. */
 export const FIRST_PORT = 47321;
@@ -61,12 +69,14 @@ export class StartFailure extends Error {
  */
 export async function awaitStart(attempt, clock, deadlineMs) {
   const startedAt = clock.now();
+  let sleeps = 0;
   for (;;) {
     const ended = clock.ended(attempt);
     if (ended) return { outcome: 'ended', ended };
     if (await clock.listening(attempt.port)) return { outcome: 'ready' };
     if (startExpired(startedAt, clock.now(), deadlineMs)) return { outcome: 'timeout' };
-    await clock.sleep(POLL_MS);
+    await clock.sleep(pollDelay(sleeps));
+    sleeps += 1;
   }
 }
 

@@ -21,7 +21,7 @@ test('a stopped sidecar replaces the editor page with the failure view and Try a
 
   await panel.onPage({ id: 'job_2', kind: 'page', message: { type: 'retry' } });
   await until(() => events.filter((event) => event.startsWith('start ')).length === 2);
-  await flush();
+  await until(() => typeof loads.at(-1) === 'string' && loads.at(-1).startsWith('http://127.0.0.1:47321/'));
   assert.match(loads.at(-1), /^http:\/\/127\.0\.0\.1:47321\//);
   assert.deepEqual(posted.at(-1), { lines: [STARTING], failed: false, busy: true });
 });

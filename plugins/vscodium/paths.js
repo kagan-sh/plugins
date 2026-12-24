@@ -100,7 +100,8 @@ function pathInsideAny(folders, file) {
  * @param {((path: string) => Promise<string | null>) | null} realpathOf answers null when the path
  *   does not resolve, and is null itself on a system without `realpath`: the path is then judged as
  *   written, so the check does not resolve a link, and a missing file opens as an empty editor.
- * @param {string[]} [also] other folders an absolute path may open in
+ * @param {string[] | ((path: string) => Promise<string[]>)} [also] other folders an absolute path may
+ *   open in, or a lookup asked with the written path and again with the real path
  * @returns {Promise<string>} the path to open
  * @throws when the path is empty, has a line break, is missing, or is outside every allowed folder
  */
@@ -115,7 +116,14 @@ export async function resolveOpenPath(folder, file, realpathOf, also = []) {
     throw new Error('This thread has no workspace folder yet.');
   }
   const path = file.trim();
-  const full = pathInside(folder, path) ?? (isAbsolute(path) ? pathInsideAny(also, path) : null);
+  const ask = typeof also === 'function' ? also : () => Promise.resolve(also);
+  /** @type {string[] | null} */
+  let others = null;
+  let full = pathInside(folder, path);
+  if (!full && isAbsolute(path)) {
+    others = await ask(path);
+    full = pathInsideAny(others, path);
+  }
   if (!full) {
     throw new Error(isAbsolute(path)
       ? `${path} is outside this thread's folder.`
@@ -129,8 +137,9 @@ export async function resolveOpenPath(folder, file, realpathOf, also = []) {
   if (real === null) {
     throw new Error(`${path} cannot be opened. It must be an existing file inside this thread's folder.`);
   }
-  const roots = await Promise.all(also.map(realpathOf));
-  if (![realFolder, ...roots].some((root) => root !== null && pathInside(root, real) !== null)) {
+  if (pathInside(realFolder, real) !== null) return full;
+  const roots = others !== null && real === path ? others : await ask(real);
+  if (!roots.some((root) => pathInside(root, real) !== null)) {
     throw new Error(`${path} is outside this thread's folder.`);
   }
   return full;

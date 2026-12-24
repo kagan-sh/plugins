@@ -34,7 +34,7 @@ async function openFor(threadId, request) {
     threadId,
     request,
     folder: await threadFolder(threadId),
-    otherFolders,
+    otherFolders: (path) => otherFolders(path),
     realpathOf,
     onScreen: threadOnScreen,
     show: () => showEditor(threadId),
@@ -93,7 +93,7 @@ function firstLine(text) {
 // Everything above runs before the loop suspends the module; keep the loop last.
 for (;;) {
   const job = await next();
-  const work = job.kind === 'page' ? onPage(job) : answer(job);
+  const work = job.kind === 'page' ? onPage(/** @type {{ message?: unknown }} */ (job)) : answer(job);
   work.then(
     (value) => reply(job.id, value),
     (error) => {

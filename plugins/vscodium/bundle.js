@@ -1,7 +1,8 @@
 // The bundled VSCodium release this plugin downloads, verifies and runs.
 // Pure helpers with no kagan imports, so `node --test` runs them.
-// The installed launcher itself is the source of truth: runtime.js compares
-// `launcher --version` against BUNDLED_VERSION.
+// The installed launcher itself is the source of truth: runtime.js compares its
+// `--version` output against BUNDLED_VERSION when the remembered version is missing or
+// after a start that does not end in a running editor.
 
 import { isAbsolute, normalPath } from './paths.js';
 

@@ -138,6 +138,43 @@ test('a thread folder that cannot be read refuses every path', async () => {
   await assert.rejects(resolveOpenPath('/gone', 'a.ts', disk({})), /cannot be read/);
 });
 
+test('realpath is asked only about the folder and the file', async () => {
+  const own = [];
+  const ownTree = async (file) => { own.push(file); return tree(file); };
+  assert.equal(await resolveOpenPath(workspace, 'src/a.ts', ownTree, [platform, sibling]), `${workspace}/src/a.ts`);
+  assert.deepEqual(own, [workspace, `${workspace}/src/a.ts`]);
+
+  const other = [];
+  const otherTree = async (file) => { other.push(file); return tree(file); };
+  assert.equal(await resolveOpenPath(workspace, `${platform}/src/x.ts`, otherTree, [platform, sibling]), `${platform}/src/x.ts`);
+  assert.deepEqual(other, [workspace, `${platform}/src/x.ts`]);
+
+  const escaped = [];
+  const escapedTree = async (file) => { escaped.push(file); return tree(file); };
+  await assert.rejects(resolveOpenPath(workspace, 'link/passwd', escapedTree, [platform, sibling]), /outside this thread's folder/);
+  assert.deepEqual(escaped, [workspace, `${workspace}/link/passwd`], 'other roots are not spawned when none can hold the real path');
+});
+
+test('the other folders are asked again with the real path of a link', async () => {
+  const linked = disk({
+    [workspace]: workspace,
+    [`${workspace}/link`]: platform,
+    [`${workspace}/link/x.ts`]: `${platform}/src/x.ts`,
+    [platform]: platform,
+    [`${platform}/src/x.ts`]: `${platform}/src/x.ts`,
+  });
+  const asked = [];
+  const also = async (/** @type {string} */ path) => {
+    asked.push(path);
+    return path === `${platform}/src/x.ts` ? [platform] : [];
+  };
+  assert.equal(
+    await resolveOpenPath(workspace, `${workspace}/link/x.ts`, linked, also),
+    `${workspace}/link/x.ts`,
+  );
+  assert.deepEqual(asked, [`${platform}/src/x.ts`]);
+});
+
 test('an empty path is refused', async () => {
   await assert.rejects(resolveOpenPath(workspace, '', tree), /The path is empty/);
   await assert.rejects(resolveOpenPath(workspace, '   ', tree), /The path is empty/);

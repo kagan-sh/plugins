@@ -3,7 +3,7 @@
 
 import { run } from 'kagan/process';
 import { environment, get, project, sidebar } from 'kagan/threads';
-import { worktreeFolders } from './paths.js';
+import { pathInside, worktreeFolders } from './paths.js';
 
 /** How long one `git worktree list` may take. */
 const GIT_TIMEOUT_MS = 5000;
@@ -22,21 +22,34 @@ export async function threadFolder(threadId) {
 
 /**
  * The other folders an absolute path may open in: every project and environment the window lists,
- * and every git worktree of those. A folder that is gone, or not a repo, is skipped. A window that
- * cannot be read has no other folders, which still leaves a path inside the thread's own folder.
+ * and every git worktree of those. A folder that is gone, or not a repo, stays as itself. A window
+ * that cannot be read has no other folders, which still leaves a path inside the thread's own folder.
+ * @param {string} [file] the path being opened; when it is inside a listed folder, git is not asked
  * @returns {Promise<string[]>}
  */
-export async function otherFolders() {
+export async function otherFolders(file) {
   try {
     const list = sidebar();
+    /** @type {Set<string>} */
+    const seen = new Set();
     /** @type {string[]} */
-    const folders = list.projects.map((entry) => entry.path).filter(Boolean);
-    for (const thread of list.threads) {
-      if (!thread.environmentId) continue;
-      const folder = await environment(thread.environmentId).then((entry) => entry.path, () => null);
-      if (folder) folders.push(folder);
-    }
-    return worktreeFolders(folders, gitWorktrees);
+    const folders = [];
+    /** @param {string | null | undefined} folder */
+    const add = (folder) => {
+      if (!folder || seen.has(folder)) return;
+      seen.add(folder);
+      folders.push(folder);
+    };
+    for (const entry of list.projects) add(entry.path);
+    if (file && folders.some((folder) => pathInside(folder, file) !== null)) return folders;
+    const ids = [...new Set(list.threads.map((thread) => thread.environmentId).filter(Boolean))];
+    const environments = await Promise.all(
+      ids.map((id) => environment(/** @type {string} */ (id)).then((entry) => entry.path, () => null)),
+    );
+    for (const folder of environments) add(folder);
+    if (file && folders.some((folder) => pathInside(folder, file) !== null)) return folders;
+    for (const folder of await worktreeFolders(folders, gitWorktrees)) add(folder);
+    return folders;
   } catch {
     return [];
   }

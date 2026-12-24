@@ -23,6 +23,43 @@ test('a request is kept for ten minutes', () => {
   assert.equal(PENDING_MS, 10 * 60 * 1000);
 });
 
+test('adding a request does not walk every pending request', () => {
+  let calls = 0;
+  const queue = createPending(PENDING_MS, () => {
+    calls += 1;
+    return 0;
+  });
+  for (let index = 0; index < 200; index += 1) queue.put(`thr_${index}`, index);
+  assert.ok(calls < 600, `the clock was asked ${calls} times`);
+  assert.equal(queue.size(), 200);
+});
+
+test('only expired entries leave and a newer request keeps a thread alive', () => {
+  const clock = { now: 0 };
+  const queue = createPending(PENDING_MS, () => clock.now);
+  queue.put('thr_1', 'first');
+  clock.now = 6 * 60 * 1000;
+  queue.put('thr_1', 'second');
+  queue.put('thr_2', 'other');
+  clock.now = PENDING_MS + 1;
+  assert.equal(queue.size(), 2, 'thr_1 and thr_2 are still fresh');
+  assert.equal(queue.take('thr_1'), 'second');
+  clock.now = 16 * 60 * 1000 + 1;
+  assert.equal(queue.size(), 0, 'thr_2 expired after ten minutes');
+  assert.equal(queue.take('thr_2'), null);
+});
+
+test('a renewed request does not keep an older one of another thread alive', () => {
+  const clock = { now: 0 };
+  const queue = createPending(PENDING_MS, () => clock.now);
+  queue.put('thr_1', 'first');
+  queue.put('thr_2', 'other');
+  clock.now = 6 * 60 * 1000;
+  queue.put('thr_1', 'second');
+  clock.now = PENDING_MS + 1;
+  assert.equal(queue.take('thr_2'), null);
+});
+
 test('a file request opens only on the thread that made it, and waits while another thread is on screen', () => {
   const queue = createPending(PENDING_MS);
   queue.put('thr_a', { path: '/w/a/src/a.ts', line: 3 });

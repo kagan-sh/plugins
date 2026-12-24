@@ -5,6 +5,7 @@ import {
   PORT_SPAN,
   START_DEADLINE_MS,
   StartFailure,
+  awaitStart,
   bringUp,
   connectionToken,
   crashNotice,
@@ -93,6 +94,25 @@ test('a server that has not answered by the deadline is given up on, with a plai
   assert.equal(startExpired(1000, 1000 + START_DEADLINE_MS), true);
   assert.match(STARTUP_TIMEOUT, /Try again/);
   assert.doesNotMatch(STARTUP_TIMEOUT, /\bport\b|exit|stderr|stdout/);
+});
+
+test('start polling starts fast and backs off to one second', async () => {
+  let now = 0;
+  const sleeps = [];
+  const clock = {
+    now: () => now,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      now += ms;
+    },
+    listening: async () => false,
+    ended: () => null,
+  };
+  const result = await awaitStart({ port: FIRST_PORT, token: 'a'.repeat(32), startedAt: 0 }, clock, START_DEADLINE_MS);
+  assert.equal(result.outcome, 'timeout');
+  assert.deepEqual(sleeps.slice(0, 5), [100, 200, 400, 800, 1000]);
+  assert.equal(sleeps.at(-1), 1000);
+  assert.ok(sleeps.length < 260, `polled ${sleeps.length} times over the deadline`);
 });
 
 test('a missing permission is recognised from the raw message, before anything makes it plain', () => {

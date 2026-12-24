@@ -19,9 +19,11 @@ export const PENDING_MS = 10 * 60 * 1000;
 export function createPending(ttlMs, now = Date.now) {
   /** @type {Map<string, { value: T, at: number }>} */
   const entries = new Map();
-  const sweep = () => {
+  // Oldest entries come first, so expiry is a short prefix of the Map.
+  const prune = () => {
     for (const [threadId, entry] of entries) {
-      if (now() - entry.at > ttlMs) entries.delete(threadId);
+      if (now() - entry.at <= ttlMs) break;
+      entries.delete(threadId);
     }
   };
   return {
@@ -30,7 +32,8 @@ export function createPending(ttlMs, now = Date.now) {
      * @param {T} value
      */
     put(threadId, value) {
-      sweep();
+      prune();
+      entries.delete(threadId);
       entries.set(threadId, { value, at: now() });
     },
     /**
@@ -38,13 +41,13 @@ export function createPending(ttlMs, now = Date.now) {
      * @returns {T | null}
      */
     take(threadId) {
-      sweep();
+      prune();
       const entry = entries.get(threadId);
       entries.delete(threadId);
       return entry?.value ?? null;
     },
     size() {
-      sweep();
+      prune();
       return entries.size;
     },
   };

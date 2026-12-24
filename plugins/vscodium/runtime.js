@@ -2,12 +2,13 @@
 // Server supervision is here; the panel controller that shows the page is in panel.js.
 
 import { randomBytes } from 'crypto';
-import { mkdir, readFile, readdir, unlink, writeFile } from 'fs/promises';
+import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'fs/promises';
 import proc from 'process';
 import { download } from 'kagan/downloads';
 import { run } from 'kagan/process';
 import { changed as sidecarChanged, start as startSidecar, stop as stopSidecar } from 'kagan/sidecar';
 import {
+  BUNDLED_VERSION,
   archiveArgs,
   assetFor,
   bundleDir,
@@ -65,6 +66,15 @@ let session = 0;
 /** Invalidates a `/version` probe after a crash or another restart. */
 let probeTurn = 0;
 
+/** A stop or token cleanup in flight; a new start waits for it. */
+let stopping = Promise.resolve();
+
+const INSTALL_KEY = 'installedVersion';
+
+function forgetInstall() {
+  localStorage.setItem(INSTALL_KEY, '');
+}
+
 /**
  * The progress a sync should show instead of the generic start line, while an install runs.
  * @returns {string | null}
@@ -101,7 +111,10 @@ export function serverActive() {
 export function ensureServer() {
   if (running) return Promise.resolve(running);
   if (starting) return starting;
-  starting = boot().then(
+  starting = (async () => {
+    await stopping;
+    return boot();
+  })().then(
     (server) => {
       running = server;
       starting = null;
@@ -115,6 +128,7 @@ export function ensureServer() {
     (error) => {
       starting = null;
       activeProgress = null;
+      forgetInstall();
       throw error;
     },
   );
@@ -144,8 +158,9 @@ async function boot() {
 /**
  * Patches every extracted serve-web `workbench.js` under `cliDir/serve-web/<commit>` so built-in
  * webview previews load from `{{uuid}}.localhost:<port>` instead of `vscode-cdn.net`.
+ * A marker beside each patched file records the version and file state, so a warm boot reads
+ * no workbench while a cleared or refetched commit is patched again.
  * @param {string} cliDir
- * @returns {Promise<void>}
  */
 async function patchWebviewEndpoints(cliDir) {
   const root = `${cliDir}/serve-web`;
@@ -156,17 +171,29 @@ async function patchWebviewEndpoints(cliDir) {
     return;
   }
   for (const commit of commits) {
-    const file = `${root}/${commit}/out/vs/code/browser/workbench/workbench.js`;
+    const folder = `${root}/${commit}`;
+    const file = `${folder}/out/vs/code/browser/workbench/workbench.js`;
+    const mark = `${folder}/.kagan-webview-patch`;
+    let info = await stat(file).catch(() => null);
+    if (!info || !info.isFile()) continue;
+    const signature = `${BUNDLED_VERSION}:${info.size}:${Math.trunc(info.mtimeMs)}`;
+    const saved = await readFile(mark, 'utf8').catch(() => null);
+    if (saved === signature) continue;
+    /** @type {string} */
     let source;
     try {
-      source = await readFile(file, 'utf8');
+      source = /** @type {string} */ (await readFile(file, 'utf8'));
     } catch {
       continue;
     }
     const patched = patchWorkbenchWebviewEndpoint(source);
     if (patched !== null) {
       await writeFile(file, patched);
+      info = await stat(file).catch(() => null);
+      if (!info || !info.isFile()) continue;
     }
+    const next = `${BUNDLED_VERSION}:${info.size}:${Math.trunc(info.mtimeMs)}`;
+    await writeFile(mark, next).catch(() => {});
   }
 }
 
@@ -198,6 +225,10 @@ async function ensureBundled(dirs) {
       'No bundled VSCodium editor is available for this computer.',
     );
   }
+  const launcherFile = `${dirs.pluginDir.replace(/[\\/]+$/, '')}/${asset.launcher}`;
+  if (localStorage.getItem(INSTALL_KEY) === BUNDLED_VERSION && await stat(launcherFile).then(() => true, () => false)) {
+    return asset;
+  }
   let installed = null;
   try {
     const probe = await run(asset.launcher, ['--version'], { timeoutMs: 15_000 });
@@ -206,7 +237,10 @@ async function ensureBundled(dirs) {
     // A missing permission is real and must surface as denied, not as a reinstall.
     if (isNotGranted(error)) throw error;
   }
-  if (!needsInstall(installed)) return asset;
+  if (!needsInstall(installed)) {
+    localStorage.setItem(INSTALL_KEY, BUNDLED_VERSION);
+    return asset;
+  }
   try {
     reportProgress(DOWNLOADING);
     await download(asset.url, asset.archive, { sha256: asset.sha256, maxBytes: asset.maxBytes });
@@ -218,6 +252,7 @@ async function ensureBundled(dirs) {
       throw new StartFailure('bundle', `the bundled VSCodium editor did not extract (exit code ${extract.exitCode}): ${tail}`);
     }
     await unlink(`${dirs.pluginDir}/${asset.archive}`).catch(() => {});
+    localStorage.setItem(INSTALL_KEY, BUNDLED_VERSION);
     reportProgress(STARTING);
   } catch (error) {
     if (error instanceof StartFailure) throw error;
@@ -296,11 +331,12 @@ function watch(attempt, initial, mine) {
     onFailed: (status) => {
       if (!current()) return;
       probeTurn += 1;
-      removeTokenFile().catch(() => {});
+      queueStop(removeTokenFile).catch(() => {});
+      forgetInstall();
+      const kind = stopKind(status);
       if (running !== attempt) return;
       running = null;
       activeProgress = null;
-      const kind = stopKind(status);
       const notice = kind === 'port'
         ? panelText('port')
         : kind === 'invalid'
@@ -319,7 +355,7 @@ function watch(attempt, initial, mine) {
     onStopped: () => {
       if (!current()) return;
       probeTurn += 1;
-      removeTokenFile().catch(() => {});
+      queueStop(removeTokenFile).catch(() => {});
       if (running !== attempt) return;
       running = null;
       activeProgress = null;
@@ -349,6 +385,7 @@ async function probeAgain(attempt, mine) {
       return;
     }
     if (ran.outcome === 'timeout') {
+      forgetInstall();
       running = null;
       activeProgress = null;
       listener?.({
@@ -360,6 +397,7 @@ async function probeAgain(attempt, mine) {
     }
   } catch (error) {
     if (mine !== session || turn !== probeTurn || running !== attempt) return;
+    forgetInstall();
     const message = error instanceof Error ? error.message : String(error);
     running = null;
     activeProgress = null;
@@ -380,15 +418,27 @@ async function removeTokenFile() {
   }
 }
 
-export async function stopServer() {
-  try {
-    await stopSidecar();
-  } catch (error) {
-    const kind = error !== null && typeof error === 'object' ? /** @type {{ kind?: unknown }} */ (error).kind : undefined;
-    if (kind !== 'unloaded') throw error;
-  } finally {
-    await removeTokenFile();
-  }
+/**
+ * Runs a stop or token cleanup after any already queued, and makes a new start wait for it.
+ * @param {() => Promise<void>} task
+ */
+function queueStop(task) {
+  const next = stopping.then(task);
+  stopping = next.catch(() => {});
+  return next;
+}
+
+export function stopServer() {
+  return queueStop(async () => {
+    try {
+      await stopSidecar();
+    } catch (error) {
+      const kind = error !== null && typeof error === 'object' ? /** @type {{ kind?: unknown }} */ (error).kind : undefined;
+      if (kind !== 'unloaded') throw error;
+    } finally {
+      await removeTokenFile();
+    }
+  });
 }
 
 /**

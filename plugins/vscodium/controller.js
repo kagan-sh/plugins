@@ -17,8 +17,8 @@ const PANEL = 'open';
 /** @typedef {{ lines: string[], failed: boolean, busy: boolean }} ViewState */
 /**
  * @typedef {{
- *   context: () => { threadId?: string | null, props?: unknown },
- *   log: (level: string, message: string) => void,
+ *   context: () => { threadId?: string | null, projectId?: string | null, props?: unknown },
+ *   log: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void,
  *   onContextChanged: () => Promise<unknown>,
  *   load: (panelId: string, url: string | null) => Promise<void>,
  *   post: (panelId: string, message: unknown) => Promise<void>,
@@ -241,6 +241,8 @@ export function createPanel(seams) {
       // The panel closed between steps: keep the queued request for when it is shown again.
       if (spec && threadId) seams.pending.put(threadId, spec);
       busy = false;
+      loadedUrl = '';
+      shown = null;
       return;
     }
     shown = { threadId, folder: current.folder, url, token: server.value.token, open };

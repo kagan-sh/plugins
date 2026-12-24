@@ -33,7 +33,7 @@ Approve these powers:
 | --- | --- |
 | Downloads from `github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com` (up to 300 MB each) | Fetches the pinned VSCodium release. Each file is checked against its SHA-256 before it is unpacked. |
 | Runs `tar` | Unpacks the downloaded editor into the plugin's data folder. |
-| Runs the bundled launcher from the plugin's data folder | Checks the installed editor's version before starting it. |
+| Runs the bundled launcher from the plugin's data folder | Checks the installed editor's version when that record is missing or after a start that does not end in a running editor. |
 | Keeps the bundled launcher from the plugin's data folder running while kagan is open (ports 47321 to 47323) | Starts the editor server. The manifest grants one launcher per system. On Linux it also sets `ELECTRON_OZONE_PLATFORM_HINT=x11`. |
 | Runs `realpath` | Finds where a file really is. Windows has no `realpath`. |
 | Runs `git` | Lists the worktrees of your folders. |
@@ -44,10 +44,12 @@ Approve these powers:
 
 | Step | Action |
 | --- | --- |
-| Open the panel | Click the VSCodium tab in the right sidebar. |
-| Open with the keyboard | Run `VSCodium: open`. |
+| Open the panel | Click **VSCodium: open** in the thread header, add the VSCodium tab from `+` in the right sidebar, or run `VSCodium: open`. |
+| Open with the keyboard | Run `VSCodium: open`, or bind a key to it in Settings. |
 | Open another folder | Run `kg vscodium open [--environment <id>] [<folder>]`. |
 | Change the folder | Select another thread. The panel shows that folder. |
+
+The editor server runs while kagan is open and is shared by every thread. Closing the panel or switching threads does not stop it.
 
 ## For agents
 
@@ -84,10 +86,10 @@ through XWayland without anything set where kagan starts.
 
 The plugin always runs its own downloaded VSCodium: one pinned VSCodium release (see `bundle.js` for
 the version, per-platform downloads and SHA-256 digests). It lives in `codium/` inside the plugin's
-data folder; the staged download is deleted after it is unpacked. The installed launcher's own
-`--version` decides whether a fresh download is needed. When the pinned version changes, the new
-archive extracts over the existing `codium/` folder, so stale files from the old release can be
-left behind.
+data folder; the staged download is deleted after it is unpacked. The plugin remembers the checked
+version and runs the installed launcher's own `--version` when that record is missing or after a
+start that fails or times out. When the pinned version changes, the new archive extracts over the
+existing `codium/` folder, so stale files from the old release can be left behind.
 
 ## Limits
 

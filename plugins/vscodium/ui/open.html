@@ -2,14 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>VSCodium</title>
     <link id="kagan-theme" rel="stylesheet" href="/__kagan/theme.css" />
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
     <main id="vscodium-open">
-      <div id="vscodium-status" class="kagan-empty" role="status" aria-live="polite"></div>
-      <button id="try-again" class="kagan-button primary" type="button" hidden>Try again</button>
+      <section class="kagan-card vscodium-card" aria-label="VSCodium editor">
+        <div class="vscodium-head">
+          <div id="vscodium-state" class="kagan-status" data-status="starting">VSCodium</div>
+          <button id="try-again" class="kagan-button primary" type="button" hidden>Try again</button>
+        </div>
+        <div id="vscodium-status" class="vscodium-status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1">
+          <div class="vscodium-title">Starting VSCodium…</div>
+        </div>
+      </section>
     </main>
     <script type="module" src="app.js"></script>
   </body>

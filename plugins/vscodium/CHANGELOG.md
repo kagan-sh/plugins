@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.9.0
+
+- The editor server keeps running while kagan is open, shared by every thread, including when
+  the panel is closed or another thread is selected, so terminals, tasks and debug sessions keep
+  running.
+- Warm starts reuse the checked editor version and the patched workbench, skipping the launcher
+  `--version` process and repeated multi-megabyte file reads. A start that does not end in a
+  running editor, timeout included, checks the version again; a non-commit file in `serve-web` no
+  longer blocks the patch record, and a cleared or refetched commit is patched again. Readiness
+  polling starts at 100 ms and backs off to once a second.
+- `editor_open` with an absolute path no longer spawns one `realpath` process per project,
+  environment and worktree, dedupes shared environment lookups, skips git worktrees for paths
+  inside a listed folder, asks the other folders again with the real path so links into them
+  open, and keeps non-git and personal folders allowed.
+- Pending off-screen opens prune in constant amortized time instead of scanning the whole map per
+  request.
+- The command has a header button; a key can be bound in Settings.
+- The status page shows a state mark, separates the status line from monospaced output, anchors
+  the card at a fixed top, puts Try again above output that shows in full while the page scrolls,
+  keeps keyboard focus across Try again, and says what to do next when the page cannot reach the
+  plugin.
+
 ## 0.8.3
 
 - A sidecar that stops while the editor is open replaces the panel with the checked failure view

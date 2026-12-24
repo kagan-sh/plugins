@@ -106,6 +106,43 @@ test('a relative path never consults the other local folders', async () => {
   assert.equal(text, 'Opened /w/a/src/a.ts.');
 });
 
+test('an absolute path inside the thread folder does not consult the other local folders', async () => {
+  const world = setup();
+  const text = await openFile(world.env({
+    request: { path: '/w/a/src/a.ts' },
+    otherFolders: async () => { throw new Error('should not be asked'); },
+  }));
+
+  assert.equal(text, 'Opened /w/a/src/a.ts.');
+});
+
+test('an absolute path outside the thread folder asks the other folders with that path', async () => {
+  const world = setup();
+  const asked = [];
+  const text = await openFile(world.env({
+    request: { path: '/w/b/src/b.ts' },
+    otherFolders: async (path) => { asked.push(path); return ['/w/b']; },
+  }));
+
+  assert.equal(text, 'Opened /w/b/src/b.ts.');
+  assert.deepEqual(asked, ['/w/b/src/b.ts']);
+});
+
+test('an absolute path inside the thread folder that links into another listed project opens', async () => {
+  const world = setup({ disk: { '/w/a/link/f.js': '/w/b/src/b.ts' } });
+  const asked = [];
+  const text = await openFile(world.env({
+    request: { path: '/w/a/link/f.js' },
+    otherFolders: async (path) => {
+      asked.push(path);
+      return ['/w/b'];
+    },
+  }));
+
+  assert.equal(text, 'Opened /w/a/link/f.js.');
+  assert.deepEqual(asked, ['/w/b/src/b.ts'], 'the other folders are asked with the real path');
+});
+
 test('a path outside every folder is refused, and nothing is shown or queued', async () => {
   const world = setup();
   await assert.rejects(openFile(world.env({ request: { path: '/etc/passwd' } })), /is outside this thread's folder/);

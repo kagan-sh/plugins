@@ -246,3 +246,123 @@ test('an unknown page message is rejected', async () => {
     /Unknown page message/,
   );
 });
+
+test('a sync that finds the panel closed keeps the queued file and the server', async () => {
+  let closed = false;
+  const pending = createPending(60000);
+  pending.put('thr_a', { path: '/w/a/a.js', line: 3 });
+  const world = setup({
+    pending,
+    serverActive: () => !closed,
+    load: async (_panelId, url) => {
+      if (url && closed) throw new Error('the web panel is not open');
+    },
+  });
+  await world.controller.sync();
+  closed = true;
+  pending.put('thr_a', { path: '/w/a/b.js' });
+  await world.controller.sync();
+  assert.deepEqual(pending.take('thr_a'), { path: '/w/a/b.js' });
+  assert.equal(world.calls.logs.length, 0, 'a closed panel is not a failure');
+});
+
+test('a context change on the same thread does not load the editor again', async () => {
+  let changes = 0;
+  const world = setup({
+    serverActive: () => true,
+    onContextChanged: async () => {
+      changes += 1;
+      if (changes > 2) throw new Error('the script is unloading');
+    },
+  });
+  await world.controller.sync();
+  await world.controller.watchContext();
+  assert.equal(world.calls.load.length, 1);
+});
+
+test('the editor follows the thread on screen after a hop to another thread and back during a start', async () => {
+  let threadId = 'thr_a';
+  let active = false;
+  let change = () => {};
+  let started = () => {};
+  const start = new Promise((resolve) => {
+    started = () => resolve({ port: 47321, token });
+  });
+  const world = setup({
+    context: () => ({ threadId, projectId: 'p1' }),
+    onContextChanged: () => new Promise((resolve) => {
+      change = resolve;
+    }),
+    ensureServer: () => {
+      active = true;
+      return start;
+    },
+    serverActive: () => active,
+    threadFolder: (id) => `/w/${id}`,
+  });
+  const show = async (id) => {
+    threadId = id;
+    change();
+    await flush();
+  };
+  const folder = () => new URL(world.calls.load.at(-1)[1]).searchParams.get('folder');
+
+  world.controller.watchContext();
+  await world.controller.onPage(page({ message: { type: 'ready' } }));
+  await flush();
+  await show('thr_b');
+  await world.controller.onPage(page({ message: { type: 'ready' } }));
+  await flush();
+  await show('thr_a');
+  started();
+  await flush();
+  assert.equal(folder(), '/w/thr_a');
+  await show('thr_b');
+  assert.equal(folder(), '/w/thr_b');
+});
+
+test('a context change after a thread moves to another project reloads the new folder', async () => {
+  let changes = 0;
+  let context = { threadId: 'thr_a', projectId: 'p1' };
+  let folder = '/w/old';
+  const world = setup({
+    context: () => context,
+    threadFolder: async () => folder,
+    onContextChanged: async () => {
+      changes += 1;
+      if (changes === 1) return undefined;
+      if (changes === 2) {
+        context = { threadId: 'thr_a', projectId: 'p2' };
+        folder = '/w/new';
+        return undefined;
+      }
+      throw new Error('the plugin was unloaded');
+    },
+  });
+  await world.controller.watchContext();
+  assert.equal(changes, 3);
+  assert.match(world.calls.load.at(-1)[1], /folder=%2Fw%2Fnew/, 'the same thread id in another project reloaded');
+});
+
+test('a page load that fails forgets the address so the next sync loads the editor again', async () => {
+  let closed = false;
+  const pending = createPending(60000);
+  const world = setup({
+    pending,
+    load: async (_panelId, url) => {
+      if (url && closed) throw new Error('the web panel is not open');
+    },
+  });
+  pending.put('thr_a', { path: '/w/a/a.js' });
+  await world.controller.sync();
+  assert.equal(world.calls.load.length, 1);
+  closed = true;
+  pending.put('thr_a', { path: '/w/a/b.js' });
+  await world.controller.sync();
+  assert.equal(world.calls.load.length, 2, 'the new request tried to load while the panel was closed');
+  pending.take('thr_a');
+  closed = false;
+  await world.controller.sync();
+  assert.equal(world.calls.load.length, 3, 'the reopened panel loads the editor again');
+  assert.match(world.calls.load[2][1], /^http:\/\/127\.0\.0\.1:47321\//);
+});

@@ -23,6 +23,7 @@ export function editorPageUrl(options) {
   // The folder says which system wrote these paths, and a Windows path is written with forward
   // slashes in an address.
   const windows = windowsPath(folder);
+  /** @param {string} path @returns {string} */
   const forward = (path) => (windows ? path.replaceAll('\\', '/') : path);
   const url = new URL(`http://127.0.0.1:${port}/`);
   url.searchParams.set('tkn', token);

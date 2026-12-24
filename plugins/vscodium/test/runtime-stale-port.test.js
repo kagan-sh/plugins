@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flush, until, withPanel } from './runtime-fixture.js';
-import { POLL_MS } from '../server.js';
+import { pollDelay } from '../server.js';
 
 test('a saved port is live-checked before the editor address loads', async (t) => {
   const { loads, panel, events, setVersionReady } = await withPanel(t, {
@@ -14,7 +14,7 @@ test('a saved port is live-checked before the editor address loads', async (t) =
   assert.equal(events[1], 'start 47321');
   assert.equal(loads.length, 0, 'a dead saved port loaded the editor before it answered');
   setVersionReady(true);
-  t.mock.timers.tick(POLL_MS);
+  t.mock.timers.tick(pollDelay(0));
   await running;
   await flush();
   assert.match(loads.at(-1), /^http:\/\/127\.0\.0\.1:47321\//);

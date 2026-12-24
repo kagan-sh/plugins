@@ -9,6 +9,10 @@ The agent tool `editor_open` opens a file at a line and a column. The agent cann
 read the editor, run editor commands, or press keys. A kagan panel gives a plugin no channel to
 the page, so the plugin cannot send commands to the editor.
 
+The editor starts with kagan's fixed environment allowlist: `HOME`, `USERPROFILE`, `APPDATA`,
+`LOCALAPPDATA`, `XDG_*`, `LANG`, `TERM` and the login-shell `PATH`; `SSH_AUTH_SOCK`, `GH_*`,
+`KG_*` and `KAGAN_*` are not passed. On Linux the plugin adds `ELECTRON_OZONE_PLATFORM_HINT=x11`.
+
 ## Folders and panels
 
 The panel shows one folder at a time. A switch to the folder of another thread loads the page
@@ -49,7 +53,12 @@ a link. Windows has no `realpath`, so there the plugin checks the path as writte
 
 ## Server
 
-The plugin keeps one `codium serve-web` running while kagan is open, shared by every thread. If it stops, kagan starts it again, up to three times in ten minutes; after that the panel says so and Try again starts it. It stops when you quit kagan, or turn off or reload the plugin. The plugin always runs its own downloaded VSCodium and never one installed on your computer.
+The plugin keeps one `codium serve-web` running while kagan is open, shared by every thread.
+Closing the panel or switching to a thread without one does not stop it, so terminals, tasks and
+debug sessions keep running, and its memory stays in use until kagan quits. If it stops on its own,
+kagan starts it again, up to three times in ten minutes; after that the panel says so and Try again
+starts it. It also stops when you quit kagan, or turn off or reload the plugin. The plugin always
+runs its own downloaded VSCodium and never one installed on your computer.
 
 The plugin starts the server with `--accept-server-license-terms`. Read the VSCodium license terms
 before you approve the plugin.

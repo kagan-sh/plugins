@@ -59,6 +59,10 @@ export async function until(check) {
 function fakeHost(port, onState) {
   let seq = 0;
   let waiter = null;
+  let runs = 0;
+  let stops = 0;
+  let stopImpl = null;
+  let startError = null;
   const queued = [];
   const status = {
     program: 'codium/bin/codium',
@@ -82,8 +86,14 @@ function fakeHost(port, onState) {
     }
     return next;
   };
-  host.run = async () => ({ exitCode: 0, stdout: `${BUNDLED_VERSION}\n`, stderr: '' });
-  host.start = async (_program, _args, options) => push({ state: 'running', port: options.port });
+  host.run = async () => {
+    runs += 1;
+    return { exitCode: 0, stdout: `${BUNDLED_VERSION}\n`, stderr: '' };
+  };
+  host.start = async (_program, _args, options) => {
+    if (startError) throw startError;
+    return push({ state: 'running', port: options.port });
+  };
   host.changed = (afterSeq) => {
     const index = queued.findIndex((item) => item.seq > afterSeq);
     if (index !== -1) return Promise.resolve(queued.splice(index, 1)[0]);
@@ -92,9 +102,21 @@ function fakeHost(port, onState) {
     });
   };
   host.stop = async () => {
+    stops += 1;
+    if (stopImpl) return stopImpl();
     push({ state: 'stopped' });
   };
-  return { push };
+  return {
+    push,
+    runs: () => runs,
+    stops: () => stops,
+    setStop: (impl) => {
+      stopImpl = impl;
+    },
+    setStartError: (error) => {
+      startError = error;
+    },
+  };
 }
 
 export async function withPanel(t, options = {}) {
@@ -104,9 +126,11 @@ export async function withPanel(t, options = {}) {
   const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   let started = false;
   let versionReady = options.versionReady ?? true;
+  let fetchError = null;
   const events = [];
   globalThis.fetch = async (url) => {
     events.push(`probe ${url}`);
+    if (fetchError) throw fetchError;
     return { status: started && versionReady ? 200 : 404 };
   };
   const storage = new Map();
@@ -119,31 +143,36 @@ export async function withPanel(t, options = {}) {
     },
   });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const world = fakeHost(47321, (state) => {
+    if (state.state === 'stopped' || state.state === 'failed') started = false;
+  });
   t.after(async () => {
+    world.setStop(null);
+    world.push({ state: 'stopped' });
+    await flush();
     globalThis.fetch = savedFetch;
     if (savedStorage) Object.defineProperty(globalThis, 'localStorage', savedStorage);
     else delete globalThis.localStorage;
     await rm(dir, { recursive: true, force: true });
   });
-
-  const world = fakeHost(47321, (state) => {
-    if (state.state === 'stopped') started = false;
-  });
   const startSidecar = host.start;
   host.start = async (...args) => {
-    started = true;
     events.push(`start ${args[2].port}`);
-    return startSidecar(...args);
+    const status = await startSidecar(...args);
+    started = true;
+    return status;
   };
   const posted = [];
   const loads = [];
+  const pending = createPending(60_000);
   const panel = createPanel({
     context: () => ({ threadId: 'thr_a' }),
     log: () => {},
     onContextChanged: () => new Promise(() => {}),
-    load: async (_panelId, url) => {
+    load: async (panelId, url) => {
       events.push(`load ${url}`);
       loads.push(url);
+      if (options.load) return options.load(panelId, url);
     },
     post: async (_panelId, state) => {
       posted.push(state);
@@ -153,7 +182,7 @@ export async function withPanel(t, options = {}) {
     kindOf: runtime.kindOf,
     detailOf: runtime.detailOf,
     noticeOf: runtime.noticeOf,
-    pending: createPending(60_000),
+    pending,
     serverActive: runtime.serverActive,
     threadFolder: async () => '/w/a',
   });
@@ -162,12 +191,21 @@ export async function withPanel(t, options = {}) {
   });
   return {
     world,
+    dir,
+    runs: world.runs,
+    stops: world.stops,
+    setStop: world.setStop,
+    setStartError: world.setStartError,
     posted,
     loads,
+    pending,
     panel,
     events,
     setVersionReady: (value) => {
       versionReady = value;
+    },
+    setFetchError: (error) => {
+      fetchError = error;
     },
   };
 }

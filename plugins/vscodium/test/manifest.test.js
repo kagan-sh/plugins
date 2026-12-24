@@ -45,7 +45,12 @@ test('the manifest names one web panel page in the plugin folder', async () => {
   assert.equal(panel.follows, 'thread');
   assert.equal(panel.store, true);
   assert.equal(panel.icon, 'icons/open.svg');
-  assert.equal(manifest.commands.find((command) => command.id === 'open')?.icon, 'icons/open.svg');
+  const open = manifest.commands.find((command) => command.id === 'open');
+  assert.equal(open?.icon, 'icons/open.svg');
+  assert.equal(open?.header, true);
+  assert.equal(open?.key, undefined, 'no default key clashes with Canvas on Linux and Windows');
+  assert.equal(open?.menu, undefined, 'the header command is already listed in the menu');
+  assert.equal(typeof open?.description, 'string');
   const html = await readFile(join(root, panel.web), 'utf8');
   assert.match(html, /__kagan\/theme\.css/);
   assert.match(html, /id="try-again"/);
