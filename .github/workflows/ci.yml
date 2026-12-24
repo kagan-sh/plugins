@@ -62,10 +62,6 @@ jobs:
             node: "24"
             install: "npm ci"
             cmd: "npm test"
-          - plugin: timeline
-            node: "24"
-            install: "npm ci"
-            cmd: "npm test"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

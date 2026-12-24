@@ -31,12 +31,6 @@
       "description": "Names a thread once, from its prompt and changes.",
       "source": "git:https://github.com/kagan-sh/plugins@main",
       "plugin": "plugins/auto-name"
-    },
-    {
-      "name": "timeline",
-      "description": "A plan as a timeline beside its kagan thread.",
-      "source": "git:https://github.com/kagan-sh/plugins@main",
-      "plugin": "plugins/timeline"
     }
   ]
 }

@@ -11,7 +11,6 @@ Official first-party plugins for [Kagan](https://github.com/kagan-sh/kagan).
 | **VSCodium** (`dev.kagan.vscodium`) | [`plugins/vscodium`](plugins/vscodium) | An editor panel beside a thread. |
 | **ACP Registry** (`dev.kagan.acp-registry`) | [`plugins/acp-registry`](plugins/acp-registry) | Browse and install ACP agents from the registry. |
 | **Auto Name** (`dev.kagan.auto-name`) | [`plugins/auto-name`](plugins/auto-name) | Names a thread once, from its prompt and changes. |
-| **Timeline** (`dev.kagan.timeline`) | [`plugins/timeline`](plugins/timeline) | A plan as a timeline beside its kagan thread. |
 
 ## Install
 
