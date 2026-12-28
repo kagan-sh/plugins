@@ -781,6 +781,21 @@ async function items(browser, theme) {
     await page.keyboard.press("Escape");
     await page.keyboard.press("Shift+Digit1");
     await frames(page);
+    const shown = await page.locator('.cv-item[data-id="v4"]').boundingBox();
+    const foot = await page.evaluate(() => document.querySelector(".cv-root").getBoundingClientRect().bottom);
+    await page.mouse.move(shown.x + 12, shown.y + 12);
+    // Puts the visual's top left corner beside the toolbar, 30px above the bottom edge.
+    await page.mouse.wheel(shown.x - 14, shown.y - (foot - 30));
+    await frames(page);
+    const under = await page.evaluate((y) => document.elementFromPoint(24, y)?.closest("[data-id]")?.dataset.id, foot - 24);
+    const tool = await page.evaluate(() => {
+      const box = document.querySelector(".cv-toolbar").getBoundingClientRect();
+      return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest(".cv-toolbar") !== null;
+    });
+    await page.screenshot({ path: path.join(shotDir, "under-dock.png") });
+    check("m. the drawing goes on behind the dock, and the tools stay on top", under === "v4" && tool, JSON.stringify({ under, tool }));
+    await page.keyboard.press("Shift+Digit1");
+    await frames(page);
     const title = await inside("v4", ".cv-item-title").boundingBox();
     const before = { v: await element("v4"), n: await element("n6"), p: await element("p7") };
     const grab = { x: title.x + 12, y: title.y + title.height / 2 };

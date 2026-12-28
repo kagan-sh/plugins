@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.2
+
+### Fixed
+
+- The drawing goes on behind the tools at the bottom instead of being cut off above them. You can draw and move the canvas there too.
+
 ## 2.1.1
 
 ### Changed
