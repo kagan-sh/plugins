@@ -283,10 +283,10 @@ describe('tracker orchestration & manifest', () => {
     assert.equal(statuses.at(-1)?.text, 'No accounts');
   });
 
-  it('declares valid kagan.json with left panel and ui.status', () => {
+  it('declares valid kagan.json with footer panel and ui.status', () => {
     const manifest = JSON.parse(readFileSync(resolve(ROOT, 'kagan.json'), 'utf8'));
     assert.equal(manifest.id, 'dev.kagan.usage');
-    assert.equal(manifest.ui.panels[0].placement, 'left');
+    assert.equal(manifest.ui.panels[0].placement, 'footer');
     assert.equal(manifest.ui.status.command, 'open');
   });
 });

@@ -33,7 +33,7 @@
         "id": "usage",
         "title": "Usage",
         "web": "ui/index.html",
-        "placement": "left",
+        "placement": "footer",
         "icon": "icons/usage.svg"
       }
     ],
