@@ -203,7 +203,14 @@ export function formatStatusSummary(accounts, { loading = false, now }) {
     tone = 'needs';
   }
 
-  const text = sanitizeStatusLine(parts.join(' · ') || 'No limits') ?? 'Usage';
+  let text = 'No limits';
+  if (maxPercent >= 0) {
+    text = `${Math.round(maxPercent)}%`;
+  } else if (hasExpired) {
+    text = 'Expired';
+  } else if (hasError && !hasOk) {
+    text = 'Error';
+  }
   const tooltip = sanitizeStatusLine(tipParts.join(' · ') || 'Click to open Usage') ?? 'Usage';
   return { text, tone, tooltip };
 }

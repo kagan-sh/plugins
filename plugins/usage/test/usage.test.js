@@ -70,7 +70,7 @@ describe('format helpers', () => {
       ],
       { now: 1400 },
     );
-    assert.equal(ok.text, 'Claude 42%');
+    assert.equal(ok.text, '42%');
     assert.equal(ok.tone, 'quiet');
     assert.match(ok.tooltip, /Claude 5h 42% \(1h 0m left\)/);
 
@@ -275,7 +275,7 @@ describe('tracker orchestration & manifest', () => {
     const snap = tracker.snapshot();
     assert.equal(snap.accounts.length, 1);
     assert.equal(snap.accounts[0].provider, 'agy');
-    assert.equal(statuses.at(-1)?.text, 'Antigravity 40%');
+    assert.equal(statuses.at(-1)?.text, '40%');
     assert.ok(posted.length >= 2);
 
     await tracker.handlePage({ type: 'toggle-provider', provider: 'agy', enabled: false });
