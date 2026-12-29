@@ -1,0 +1,46 @@
+{
+  "id": "dev.kagan.usage",
+  "name": "Usage",
+  "version": "0.1.0",
+  "kagan": ">=0.27.0",
+  "entry": "main.js",
+  "icon": "icons/usage.svg",
+  "powers": {
+    "run": [
+      { "program": "claude" },
+      { "program": "agy" }
+    ],
+    "fetch": [
+      { "host": "chatgpt.com", "methods": ["GET"] },
+      { "host": "opencode.ai", "methods": ["GET"] }
+    ],
+    "read": [
+      "~/.codex",
+      "~/.local/share/opencode"
+    ],
+    "areas": ["process"]
+  },
+  "commands": [
+    { "id": "open", "title": "Usage: Open", "when": "always", "icon": "icons/usage.svg" },
+    { "id": "refresh", "title": "Usage: Refresh", "when": "always" }
+  ],
+  "schedules": [
+    { "id": "refresh", "every": 5 }
+  ],
+  "ui": {
+    "panels": [
+      {
+        "id": "usage",
+        "title": "Usage",
+        "web": "ui/index.html",
+        "placement": "left",
+        "icon": "icons/usage.svg"
+      }
+    ],
+    "status": {
+      "title": "Usage",
+      "icon": "icons/usage.svg",
+      "command": "open"
+    }
+  }
+}
