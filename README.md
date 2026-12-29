@@ -1,6 +1,6 @@
 # Kagan Plugins
 
-Official first-party plugins for [Kagan](https://github.com/kagan-sh/kagan).
+Official first-party plugins for [Kagan](https://github.com/kagan-sh/kagan) — the native Rust/GPUI agentic IDE you extend by asking.
 
 ## Plugins
 
@@ -14,7 +14,7 @@ Official first-party plugins for [Kagan](https://github.com/kagan-sh/kagan).
 
 ## Install
 
-Add the official index once in Kagan Settings → Plugins → Indexes (or via CLI):
+Add the official index once in **Settings → Plugins → Indexes** (or via CLI):
 
 ```sh
 kg plugin index add git:https://github.com/kagan-sh/plugins@main
@@ -27,6 +27,21 @@ Or install any plugin directly from its subfolder:
 kg plugin install git:https://github.com/kagan-sh/plugins@main --plugin plugins/kanban
 ```
 
-## License
+Nothing from a plugin runs until you review its powers card and click **Install**.
 
-MIT
+## Build your own plugin
+
+Inside Kagan, click **New plugin…** and describe what you want — your agent scaffolds, validates, and tests it in an isolated preview window before asking you to install:
+
+```sh
+kg plugin new my-plugin
+kg plugin check ./my-plugin
+kg plugin preview start ./my-plugin
+kg plugin install ./my-plugin
+```
+
+Full guide: [docs.kagan.sh/build-plugin.html](https://docs.kagan.sh/build-plugin.html).
+
+## Ecosystem & License
+
+Part of [kagan-sh](https://github.com/kagan-sh) ([Kagan IDE](https://github.com/kagan-sh/kagan) · [Vocodr](https://github.com/kagan-sh/vocodr)). Licensed under [MIT](LICENSE).
