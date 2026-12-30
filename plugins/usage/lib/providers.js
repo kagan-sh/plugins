@@ -191,8 +191,9 @@ export function parseClaudeOutput(stdout, now) {
 
 /**
  * @param {{
- *   runProcess: (program: string, args: string[], opts?: { stdin?: string, timeoutMs?: number }) => Promise<{ exitCode: number, stdout: string, stderr: string }>,
+ *   runProcess: (program: string, args: string[], opts?: { stdin?: string, timeoutMs?: number, env?: Record<string, string> }) => Promise<{ exitCode: number, stdout: string, stderr: string }>,
  *   writeFile: (path: string, content: string) => Promise<void>,
+ *   homedir?: () => string,
  *   dataDir: () => string,
  * }} deps
  * @param {number} now
@@ -207,6 +208,8 @@ export async function readClaude(deps, now) {
   }
   const base = deps.dataDir();
   const mcpPath = base ? `${base}/${mcpFile}` : mcpFile;
+  const home = deps.homedir ? deps.homedir() : '';
+  const user = home ? home.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '' : '';
   const stdin = [
     JSON.stringify({ type: 'control_request', request_id: 'initialize', request: { subtype: 'initialize' } }),
     JSON.stringify({
@@ -220,6 +223,7 @@ export async function readClaude(deps, now) {
     const out = await deps.runProcess('claude', [...CLAUDE_ARGS, mcpPath], {
       stdin,
       timeoutMs: CLAUDE_TIMEOUT_MS,
+      ...(user ? { env: { USER: user } } : {}),
     });
     return parseClaudeOutput(out.stdout ?? '', now);
   } catch (err) {
@@ -637,9 +641,36 @@ export function parseOpenCodeUsage(reply) {
   return { status: { state: 'ok' }, windows };
 }
 
+const OPENCODE_DB_QUERY =
+  "SELECT value FROM credential WHERE integration_id IN ('opencode-go', 'opencode') ORDER BY COALESCE(active, 0) DESC, time_updated DESC LIMIT 1";
+
+/**
+ * Extract an OpenCode bearer token from either a v1 auth.json entry or v2 credential JSON.
+ * @param {unknown} entry
+ * @param {number} now
+ * @returns {{ token: string | null, expired: boolean }}
+ */
+function extractOpenCodeToken(entry, now) {
+  if (!entry || typeof entry !== 'object') return { token: null, expired: false };
+  const obj = /** @type {Record<string, unknown>} */ (entry);
+  if (obj.type === 'api') {
+    return { token: asText(obj.key), expired: false };
+  }
+  if (obj.type === 'oauth') {
+    const token = asText(obj.access);
+    const expiresAt = parseTime(obj.expires);
+    if (token && expiresAt !== null && now >= expiresAt) {
+      return { token: null, expired: true };
+    }
+    return { token, expired: false };
+  }
+  return { token: null, expired: false };
+}
+
 /**
  * @param {{
  *   readFile: (path: string, encoding: string) => Promise<string>,
+ *   runProcess?: (program: string, args: string[], opts?: { timeoutMs?: number }) => Promise<{ exitCode: number, stdout: string, stderr: string }>,
  *   fetch: typeof fetch,
  *   homedir: () => string,
  * }} deps
@@ -649,37 +680,51 @@ export function parseOpenCodeUsage(reply) {
 export async function readOpenCode(deps, now) {
   const home = deps.homedir();
   if (!home) return null;
-  let text = '';
-  try {
-    text = await deps.readFile(`${home}/.local/share/opencode/auth.json`, 'utf8');
-  } catch (err) {
-    if (isNotFoundError(err)) return null;
-    return plain('opencode', errorStatus('Could not read the OpenCode sign-in.'), now);
-  }
 
-  /** @type {Record<string, unknown>} */
-  let file;
-  try {
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object') throw new Error('invalid');
-    file = /** @type {Record<string, unknown>} */ (parsed);
-  } catch {
-    return plain('opencode', errorStatus('Could not read the OpenCode sign-in.'), now);
-  }
-
+  /** @type {string | null} */
   let token = null;
-  for (const key of ['opencode-go', 'opencode']) {
-    const entry = file[key];
-    if (!entry || typeof entry !== 'object') continue;
-    const obj = /** @type {Record<string, unknown>} */ (entry);
-    if (obj.type !== 'api') continue;
-    const apiKey = asText(obj.key);
-    if (apiKey) {
-      token = apiKey;
-      break;
+  let expired = false;
+
+  try {
+    const text = await deps.readFile(`${home}/.local/share/opencode/auth.json`, 'utf8');
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object') {
+      return plain('opencode', errorStatus('Could not read the OpenCode sign-in.'), now);
+    }
+    const file = /** @type {Record<string, unknown>} */ (parsed);
+    for (const key of ['opencode-go', 'opencode']) {
+      const found = extractOpenCodeToken(file[key], now);
+      if (found.token) {
+        token = found.token;
+        break;
+      }
+      if (found.expired) expired = true;
+    }
+  } catch (err) {
+    if (!isNotFoundError(err)) {
+      return plain('opencode', errorStatus('Could not read the OpenCode sign-in.'), now);
     }
   }
-  if (!token) return null;
+
+  if (!token && !expired && deps.runProcess) {
+    try {
+      const out = await deps.runProcess(
+        'sqlite3',
+        ['-readonly', `${home}/.local/share/opencode/opencode.db`, OPENCODE_DB_QUERY],
+        { timeoutMs: 5000 },
+      );
+      if (out.exitCode === 0 && out.stdout) {
+        const line = out.stdout.trim();
+        if (line) {
+          const found = extractOpenCodeToken(JSON.parse(line), now);
+          token = found.token;
+          expired = found.expired;
+        }
+      }
+    } catch {
+      // Fall through if sqlite3 or opencode.db is unavailable.
+    }
+  }
 
   /**
    * @param {UsageWindow[]} windows
@@ -699,6 +744,9 @@ export async function readOpenCode(deps, now) {
     },
     busy,
   });
+
+  if (expired) return answer([], { state: 'expired' });
+  if (!token) return null;
 
   try {
     const res = await deps.fetch(OPENCODE_KEY_URL, {

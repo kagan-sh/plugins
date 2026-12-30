@@ -7,8 +7,9 @@
   "icon": "icons/usage.svg",
   "powers": {
     "run": [
-      { "program": "claude" },
-      { "program": "agy" }
+      { "program": "claude", "allowEnv": ["USER"] },
+      { "program": "agy" },
+      { "program": "sqlite3" }
     ],
     "fetch": [
       { "host": "chatgpt.com", "methods": ["GET"] },

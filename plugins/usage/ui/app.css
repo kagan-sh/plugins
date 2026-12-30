@@ -60,20 +60,6 @@ body {
   border-bottom: 1px solid var(--line);
 }
 
-.heading {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-h1 {
-  margin: 0;
-  font-size: var(--text-body);
-  font-weight: 600;
-  line-height: 1.25;
-}
-
 .updated {
   font-size: var(--text-caption);
   color: var(--muted);

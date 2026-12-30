@@ -18,7 +18,9 @@ import {
   parseClaudeOutput,
   parseCodexUsage,
   parseOpenCodeUsage,
+  readClaude,
   readCodex,
+  readOpenCode,
 } from '../lib/providers.js';
 import { createTracker } from '../lib/tracker.js';
 
@@ -216,6 +218,78 @@ describe('provider parsers', () => {
     assert.equal(answer.account.status.state, 'expired');
     assert.equal(answer.account.plan, 'pro');
     assert.equal(answer.account.email, 'codex@example.com');
+  });
+
+  it('passes USER derived from homedir when invoking claude', async () => {
+    /** @type {Record<string, string> | undefined} */
+    let passedEnv;
+    const answer = await readClaude(
+      {
+        homedir: () => '/Users/tester',
+        dataDir: () => '/tmp/usage-data',
+        writeFile: async () => {},
+        runProcess: async (_prog, _args, opts) => {
+          passedEnv = opts?.env;
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              type: 'control_response',
+              response: {
+                request_id: 'usage',
+                subtype: 'success',
+                response: {
+                  subscription_type: 'team',
+                  rate_limits: { five_hour: { utilization: 10, resets_at: 2000 } },
+                },
+              },
+            }),
+            stderr: '',
+          };
+        },
+      },
+      1000,
+    );
+    assert.deepEqual(passedEnv, { USER: 'tester' });
+    assert.equal(answer?.account.status.state, 'ok');
+    assert.equal(answer?.account.plan, 'Team');
+  });
+
+  it('reads OpenCode v2 OAuth credentials from opencode.db when auth.json is absent', async () => {
+    const answer = await readOpenCode(
+      {
+        homedir: () => '/Users/tester',
+        readFile: async () => {
+          throw new Error('ENOENT');
+        },
+        runProcess: async (prog) => {
+          assert.equal(prog, 'sqlite3');
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ type: 'oauth', access: 'tok_live', expires: 9999999999000 }),
+            stderr: '',
+          };
+        },
+        fetch: /** @type {typeof fetch} */ (async (_url, init) => {
+          const auth = /** @type {Record<string, string>} */ (init?.headers)?.Authorization;
+          assert.equal(auth, 'Bearer tok_live');
+          return /** @type {Response} */ ({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              usage: {
+                rolling: { status: 'ok', percent: 5, resetsAt: 2000 },
+                weekly: { status: 'ok', percent: 23, resetsAt: 3000 },
+                monthly: { status: 'ok', percent: 52, resetsAt: 4000 },
+              },
+            }),
+          });
+        }),
+      },
+      1000,
+    );
+    assert.ok(answer);
+    assert.equal(answer.account.status.state, 'ok');
+    assert.equal(answer.account.windows[1]?.percent, 23);
   });
 });
 
