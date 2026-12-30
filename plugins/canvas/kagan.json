@@ -7,7 +7,7 @@
   "icon": "icon.svg",
   "instructions": "Canvas: a free-form board beside the thread where you show cards, charts, mockups and diagrams, and the person draws, notes and answers. Load the canvas skill before the first edit, and when a message starts with [Canvas.",
   "powers": {
-    "areas": ["chat", "database", "threads"],
+    "areas": ["database", "threads"],
     "clipboard": {
       "read": false,
       "write": true
