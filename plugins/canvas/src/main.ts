@@ -1,7 +1,6 @@
 import { fail, next, reply, type Job } from "kagan/jobs";
 import { post } from "kagan/panel";
 import { context, log, onContextChanged, openPanel, pasteIntoThread, setStatus, threadOnScreen, writeClipboardPng } from "kagan/host";
-import { send as sendChat } from "kagan/chat";
 import { migrate, query, transaction } from "kagan/database";
 import { get, project, projects, send as sendThread } from "kagan/threads";
 import { mkdir, readFile } from "fs/promises";
@@ -147,12 +146,6 @@ async function showLook(look: Look, threadId: string | undefined): Promise<boole
  * pasted without Enter: in a shell, Enter would run the person's words as a command.
  */
 async function tellAgent(threadId: string, text: string): Promise<Heard> {
-  try {
-    await sendChat(threadId, text);
-    return "sent";
-  } catch (refused) {
-    log("debug", `chat ${threadId}: ${errorMessage(refused)}`);
-  }
   try {
     const { agent } = await get(threadId);
     if (agent !== null) {
