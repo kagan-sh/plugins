@@ -25,9 +25,10 @@ export function editorPageUrl(options) {
   const windows = windowsPath(folder);
   /** @param {string} path @returns {string} */
   const forward = (path) => (windows ? path.replaceAll('\\', '/') : path);
-  const url = new URL(`http://127.0.0.1:${port}/`);
-  url.searchParams.set('tkn', token);
-  url.searchParams.set('folder', forward(normalPath(folder, windows)));
+  const params = [
+    `tkn=${encodeURIComponent(token)}`,
+    `folder=${encodeURIComponent(forward(normalPath(folder, windows)))}`,
+  ];
   if (file !== undefined && file !== null && file !== '') {
     if (typeof file !== 'string' || !isAbsolute(file)) {
       throw new Error('Give an absolute path.');
@@ -47,7 +48,7 @@ export function editorPageUrl(options) {
     /** @type {[string, string][]} */
     const payload = [['openFile', `vscode-remote://127.0.0.1:${port}${target}`]];
     if (position.line !== undefined) payload.push(['gotoLineMode', 'true']);
-    url.searchParams.set('payload', JSON.stringify(payload));
+    params.push(`payload=${encodeURIComponent(JSON.stringify(payload))}`);
   }
-  return url.toString();
+  return `http://127.0.0.1:${port}/?${params.join('&')}`;
 }
