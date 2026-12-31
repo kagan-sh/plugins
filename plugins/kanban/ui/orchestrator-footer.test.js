@@ -75,6 +75,10 @@ async function mountBoard(t, initial, respond, width = 1024) {
   return { ...env, root: env.document.getElementById("app"), actions, last: () => actions.at(-1) };
 }
 
+function pushState(window, state) {
+  window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state } }));
+}
+
 function dragStart(el) {
   const event = new Event("dragstart", { bubbles: true, cancelable: true });
   const dataTransfer = { data: {}, setData(key, value) { this.data[key] = value; }, effectAllowed: "", dropEffect: "" };
@@ -214,6 +218,96 @@ test("orchestrator setup and chat are mutually exclusive and chat renders safe m
   await flush();
   assert.equal(last()?.name, "openThread");
   assert.equal(last()?.payload.threadId, "thr_sup");
+});
+
+test("orchestrator chat reconciles in place and keeps message identity, scroll and composer focus", async (t) => {
+  const initial = boardState();
+  initial.orchestrator.supervisorState = "busy";
+  initial.orchestrator.items = [
+    { kind: "message", id: "m1", role: "assistant", text: "First answer", at: 1000 },
+    { kind: "thought", id: "th1", text: "Checking", at: 1100 },
+  ];
+  const { root, document, window } = await mountBoard(t, initial);
+  /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-toggle")).click();
+  await flush();
+  const footer = root.querySelector(".orchestrator-footer");
+  const chat = /** @type {HTMLElement} */ (document.querySelector(".orchestrator-chat"));
+  const firstMessage = document.querySelector('[data-msg-key="message:m1"]');
+  const firstThought = document.querySelector('[data-msg-key="thought:th1"]');
+  const input = /** @type {HTMLTextAreaElement} */ (document.getElementById("orchestrator-input"));
+  assert.ok(firstMessage);
+  assert.ok(firstThought);
+  assert.equal(firstThought.tagName, "DETAILS");
+  assert.equal(firstThought.open, true);
+  input.focus();
+  input.value = "Still typing";
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(document.activeElement, input);
+  Object.defineProperty(chat, "scrollHeight", { value: 500, configurable: true });
+  Object.defineProperty(chat, "clientHeight", { value: 200, configurable: true });
+  chat.scrollTop = 290;
+
+  const next = boardState({ rev: 2 });
+  next.orchestrator.supervisorState = "busy";
+  next.orchestrator.items = [
+    { kind: "message", id: "m1", role: "assistant", text: "First answer", at: 1000 },
+    { kind: "thought", id: "th1", text: "Checking deeper", at: 1200 },
+  ];
+  pushState(window, next);
+  assert.equal(root.querySelector(".orchestrator-footer"), footer);
+  assert.equal(document.querySelector('[data-msg-key="message:m1"]'), firstMessage);
+  assert.equal(document.querySelector('[data-msg-key="thought:th1"]'), firstThought);
+  assert.equal(firstThought?.querySelector(".orchestrator-thought-text")?.textContent, "Checking deeper");
+  assert.equal(document.getElementById("orchestrator-input"), input);
+  assert.equal(document.activeElement, input);
+  assert.equal(input.value, "Still typing");
+  assert.equal(chat.scrollTop, 300, "near-bottom chats follow new output");
+
+  chat.scrollTop = 10;
+  const third = boardState({ rev: 3 });
+  third.orchestrator.supervisorState = "busy";
+  third.orchestrator.items = [
+    { kind: "message", id: "m1", role: "assistant", text: "First answer", at: 1000 },
+    { kind: "thought", id: "th1", text: "Checking deeper", at: 1200 },
+    { kind: "message", id: "m2", role: "assistant", text: "New output", at: 1300 },
+  ];
+  pushState(window, third);
+  assert.equal(document.querySelector('[data-msg-key="message:m1"]'), firstMessage);
+  assert.equal(document.getElementById("orchestrator-input"), input);
+  assert.equal(document.activeElement, input);
+  assert.equal(chat.scrollTop, 10, "scrolled-up chats keep their position");
+});
+
+test("orchestrator chat renders thinking and tool activity cleanly", async (t) => {
+  const initial = boardState();
+  initial.orchestrator.supervisorState = "busy";
+  initial.orchestrator.items = [
+    { kind: "thought", id: "th1", text: "Inspecting the board", at: 1000 },
+    { kind: "tool", id: "tool_1", title: "read board", status: "running", at: 1100 },
+  ];
+  const { document, window } = await mountBoard(t, initial);
+  /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-toggle")).click();
+  await flush();
+  const thought = /** @type {HTMLDetailsElement} */ (document.querySelector(".orchestrator-thought"));
+  assert.ok(thought);
+  assert.equal(thought.open, true);
+  assert.match(thought.textContent ?? "", /Inspecting the board/);
+  const tool = document.querySelector(".orchestrator-tool");
+  assert.equal(tool?.textContent, "Running: read board");
+  assert.equal(tool?.getAttribute("data-status"), "running");
+
+  const done = boardState({ rev: 2 });
+  done.orchestrator.supervisorState = "idle";
+  done.orchestrator.items = [
+    { kind: "thought", id: "th1", text: "Inspecting the board", at: 1000 },
+    { kind: "tool", id: "tool_1", title: "read board", status: "completed", at: 1200 },
+    { kind: "message", id: "m1", role: "assistant", text: "All done", at: 1300 },
+  ];
+  pushState(window, done);
+  const collapsed = /** @type {HTMLDetailsElement} */ (document.querySelector(".orchestrator-thought"));
+  assert.equal(collapsed.open, false, "older thinking collapses once the turn is over");
+  assert.equal(collapsed.querySelector("summary")?.textContent, "Thought");
+  assert.equal(document.querySelector(".orchestrator-tool")?.textContent, "Tool: read board (completed)");
 });
 
 test("moving a card shows running gates, then the blocked result and its detail", async (t) => {

@@ -251,12 +251,12 @@ function ensureShell() {
 function syncFooter(shell) {
   const node = renderOrchestratorFooter(ctx);
   if (!node) {
-    shell.footer.replaceChildren();
+    if (shell.footer.firstChild) shell.footer.replaceChildren();
     shell.footer.hidden = true;
     return;
   }
   shell.footer.hidden = false;
-  shell.footer.replaceChildren(node);
+  if (node.parentNode !== shell.footer) shell.footer.replaceChildren(node);
 }
 
 function syncColumnState(state, stage, view) {

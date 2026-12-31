@@ -34,6 +34,88 @@ function joinChunk(oldText, next) {
   return next.startsWith(oldText) ? next : oldText + next;
 }
 
+function eventType(event) {
+  return String(event?.type ?? "").replace(/^thread\./, "");
+}
+
+function cleanId(value) {
+  return typeof value === "string" && value ? value : "";
+}
+
+function toolTitle(data) {
+  for (const key of ["title", "name", "tool", "label", "command"]) {
+    const value = data[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "tool";
+}
+
+function foldChat(events, max) {
+  const ordered = [...(events ?? [])].sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0));
+  /** @type {any[]} */
+  const items = [];
+  const byKey = new Map();
+  for (const event of ordered) {
+    const type = eventType(event);
+    const data = event.data && typeof event.data === "object" ? event.data : {};
+    const at = Number(event.at ?? 0);
+    if (type === "message") {
+      const rawRole = String(data.role ?? "").toLowerCase();
+      const role = rawRole === "user" ? "user" : rawRole === "assistant" || rawRole === "agent" ? "assistant" : null;
+      const text = typeof data.text === "string" ? data.text : "";
+      if (!role || !text) continue;
+      const id = cleanId(data.messageId) || `m:${event.seq ?? items.length}`;
+      const key = `message:${id}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.text = joinChunk(existing.text, text);
+        if (at) existing.at = at;
+        continue;
+      }
+      const message = { kind: "message", id, role, text, at };
+      byKey.set(key, message);
+      items.push(message);
+      continue;
+    }
+    if (type === "thought" || type === "thinking") {
+      const text = typeof data.text === "string" ? data.text : typeof data.thought === "string" ? data.thought : "";
+      if (!text) continue;
+      const id = cleanId(data.messageId) || cleanId(data.id) || `t:${event.seq ?? items.length}`;
+      const key = `thought:${id}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.text = joinChunk(existing.text, text);
+        if (at) existing.at = at;
+        continue;
+      }
+      const thought = { kind: "thought", id, text, at };
+      byKey.set(key, thought);
+      items.push(thought);
+      continue;
+    }
+    if (type === "tool") {
+      const rawId = data.id ?? data.callId ?? data.toolCallId ?? data.messageId ?? data.name ?? data.title;
+      const id = cleanId(rawId) || `tool:${event.seq ?? items.length}`;
+      const title = toolTitle(data);
+      const rawStatus = data.status ?? data.state ?? "";
+      const status = typeof rawStatus === "string" ? rawStatus : String(rawStatus ?? "");
+      const key = `tool:${id}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (title && title !== "tool") existing.title = title;
+        else if (!existing.title) existing.title = title;
+        if (status) existing.status = status;
+        if (at) existing.at = at;
+        continue;
+      }
+      const tool = { kind: "tool", id, title, status, at };
+      byKey.set(key, tool);
+      items.push(tool);
+    }
+  }
+  return items.slice(-max);
+}
+
 /**
  * Folds thread message events into a compact chat history.
  * Streamed message chunks share `data.messageId`; the newest chunk wins or extends the previous text.
@@ -41,32 +123,21 @@ function joinChunk(oldText, next) {
  * @param {number} [limit]
  */
 export function foldThreadMessages(events, limit = 20) {
-  const ordered = [...(events ?? [])].sort((a, b) => (Number(a?.seq) || 0) - (Number(b?.seq) || 0));
-  /** @type {any[]} */
-  const messages = [];
-  const byId = new Map();
-  for (const event of ordered) {
-    const type = String(event?.type ?? "").replace(/^thread\./, "");
-    if (type !== "message") continue;
-    const data = event.data && typeof event.data === "object" ? event.data : {};
-    const rawRole = String(data.role ?? "").toLowerCase();
-    const role = rawRole === "user" ? "user" : rawRole === "assistant" || rawRole === "agent" ? "assistant" : null;
-    const text = typeof data.text === "string" ? data.text : "";
-    if (!role || !text) continue;
-    const id = typeof data.messageId === "string" && data.messageId ? data.messageId : `m:${event.seq ?? messages.length}`;
-    const at = Number(event.at ?? 0);
-    const existing = byId.get(id);
-    if (existing) {
-      existing.text = joinChunk(existing.text, text);
-      if (at) existing.at = at;
-      continue;
-    }
-    const message = { id, role, text, at };
-    byId.set(id, message);
-    messages.push(message);
-  }
   const max = Math.max(1, Number(limit) || 20);
-  return messages.slice(-max);
+  return foldChat(events, Number.MAX_SAFE_INTEGER)
+    .filter((item) => item.kind === "message")
+    .slice(-max);
+}
+
+/**
+ * Folds messages, thinking and tool activity into one chronological chat feed.
+ * Consecutive thought and message chunks merge by id; tool events with the same id update in place.
+ * @param {any[]} events
+ * @param {number} [limit]
+ */
+export function foldThreadChat(events, limit = 40) {
+  const max = Math.max(1, Number(limit) || 40);
+  return foldChat(events, max);
 }
 
 /**
