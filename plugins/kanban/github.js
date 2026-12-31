@@ -61,7 +61,7 @@ export function importIssue(projectId, repo, number, options = {}) {
     if (!Number.isSafeInteger(number) || number < 1) throw new Error("Issue number must be a positive integer");
     if (await store.issueTicket(projectId, repo, number)) throw new Error("That issue is already on this board");
     const issue = JSON.parse(await gh(["issue", "view", String(number), "--repo", repo, "--json", "title,body,url,comments"]));
-    const t = await store.createTicketInner({ projectId, title: String(issue.title).slice(0, 200), description: `${issue.body ?? ""}\n\n---\nCopy of ${issue.url}. Nothing syncs back to GitHub.`, issue: { repo, number, url: issue.url }, kind: null, proposed: Boolean(options.proposed) });
+    const t = await store.createTicketInner({ projectId, title: String(issue.title).slice(0, 200), description: `${issue.body ?? ""}\n\n---\nCopy of ${issue.url}. Nothing syncs back to GitHub.`, issue: { repo, number, url: issue.url }, kind: null, proposed: Boolean(options.proposed), actorThreadId: options.actorThreadId ?? null });
     for (const comment of issue.comments ?? []) if (comment.body?.trim()) await store.addCommentInner(t.id, { body: comment.body, githubLogin: comment.author?.login ?? "unknown" });
     return t;
   });

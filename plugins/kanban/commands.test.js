@@ -10,6 +10,8 @@ const store = await import("./store.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
 const processHost = await import("./test/support/kagan-process.js");
+const mode = await import("./mode.js");
+const supervisorWake = await import("./supervisor-wake.js");
 await store.ready();
 
 function context(projectId, threadId = null) {
@@ -83,4 +85,48 @@ test("a repo issue list continues when one repo fails", async () => {
   assert.equal(issues.length, 1);
   assert.equal(issues[0].repo, "good/one");
   processHost.state.handler = null;
+});
+
+test("kanban CLI ticket mutations wake the supervisor unless the supervisor made them", async (t) => {
+  const projectId = await project();
+  const supervisorId = `thr_sup_${Math.random().toString(36).slice(2, 8)}`;
+  const workerId = `thr_worker_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(supervisorId, { projectId, status: "idle" });
+  await mode.setMode(projectId, { mode: "supervised", supervisorThreadId: supervisorId, actorThreadId: null });
+  supervisorWake.resetSupervisorWake();
+  threads.state.sent.length = 0;
+  t.after(() => supervisorWake.resetSupervisorWake());
+
+  const created = await execute({ command: "ticket", argv: ["add", "Command ticket", "--kind", "task", "--json"], projectId, threadId: workerId });
+  await new Promise(resolve => setImmediate(resolve));
+  let flushed = await supervisorWake.flushPending(projectId);
+  assert.equal(flushed.woke, true);
+  assert.equal(threads.state.sent.length, 1);
+  assert.match(threads.state.sent[0].text, /Command ticket was created/);
+
+  await execute({ command: "ticket", argv: ["edit", created.id, "--title", "By supervisor", "--json"], projectId, threadId: supervisorId });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(supervisorWake.pendingWakes(projectId).length, 0);
+  assert.equal(threads.state.sent.length, 1);
+
+  await execute({ command: "ticket", argv: ["edit", created.id, "--title", "By worker", "--json"], projectId, threadId: workerId });
+  await new Promise(resolve => setImmediate(resolve));
+  flushed = await supervisorWake.flushPending(projectId);
+  assert.equal(flushed.woke, true);
+  assert.equal(threads.state.sent.length, 2);
+  assert.match(threads.state.sent[1].text, /By worker was edited/);
+
+  await execute({ command: "move", argv: ["in-progress", created.id, "--json"], projectId, threadId: workerId });
+  await new Promise(resolve => setImmediate(resolve));
+  flushed = await supervisorWake.flushPending(projectId);
+  assert.equal(flushed.woke, true);
+  assert.equal(threads.state.sent.length, 3);
+  assert.match(threads.state.sent[2].text, /moved to in-progress/);
+
+  await execute({ command: "ticket", argv: ["verdict", created.id, "approve", "--note", "Looks good", "--json"], projectId, threadId: workerId });
+  await new Promise(resolve => setImmediate(resolve));
+  flushed = await supervisorWake.flushPending(projectId);
+  assert.equal(flushed.woke, true);
+  assert.equal(threads.state.sent.length, 4);
+  assert.match(threads.state.sent[3].text, /received verdict APPROVE/);
 });

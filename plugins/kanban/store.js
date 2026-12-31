@@ -5,6 +5,7 @@ import { migrate, query, run, transaction } from "kagan/database";
 import * as threads from "kagan/threads";
 import { stage, text, rankFor, rankOrder, failInterruptedHandoff, moveScope, pendingScopeProblem, linkProblem, backlogRank } from "./model.js";
 import { forgetFacts } from "./ticket-facts.js";
+import { emitTicketChange } from "./ticket-changes.js";
 
 function newId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
@@ -340,7 +341,17 @@ export async function createTicketInner(input) {
   if (input.threadId) statements.push({ sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0", params: [input.threadId, id, input.persona ?? null, roleValue(input.role) ?? "writer"] });
   await transaction(statements);
   touch();
-  return ticketRow(id);
+  const created = await ticketRow(id);
+  emitTicketChange({
+    kind: "created",
+    projectId: created.projectId,
+    ticketId: created.id,
+    number: created.number,
+    title: created.title,
+    stage: created.stage,
+    actorThreadId: input.actorThreadId ?? null,
+  });
+  return created;
 }
 
 export function attach(id, threadId, persona = null, role = null) { return serial(() => attachInner(id, threadId, persona, role)); }
@@ -398,7 +409,7 @@ export function detach(threadId) {
   return serial(async () => { await ready(); await run("DELETE FROM ticket_thread WHERE thread_id = ?", [threadId]); touch(); });
 }
 
-export function editTicket(id, fields) {
+export function editTicket(id, fields, options = {}) {
   return serial(async () => {
     const t = await ticketRow(id);
     let description = fields.description === undefined
@@ -426,7 +437,16 @@ export function editTicket(id, fields) {
     params.push(id);
     await run(`UPDATE ticket SET ${update.join(", ")} WHERE id = ?`, params);
     touch();
-    return ticketRow(id);
+    const updated = await ticketRow(id);
+    emitTicketChange({
+      kind: "edited",
+      projectId: updated.projectId,
+      ticketId: updated.id,
+      number: updated.number,
+      title: updated.title,
+      actorThreadId: options.actorThreadId ?? fields.actorThreadId ?? null,
+    });
+    return updated;
   });
 }
 
@@ -546,6 +566,19 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
         if (count > rules.wipLimit) notes.push(`In progress now holds ${count} tickets, over this project's limit of ${rules.wipLimit}. Finish one before starting another.`);
       }
     }
+    if (t.stage !== wanted || t.resolution !== kept) {
+      emitTicketChange({
+        kind: "moved",
+        projectId: moved.projectId,
+        ticketId: moved.id,
+        number: moved.number,
+        title: moved.title,
+        from: t.stage,
+        stage: moved.stage,
+        resolution: moved.resolution,
+        actorThreadId,
+      });
+    }
     return notes.length ? { ...moved, warning: notes.join("\n") } : moved;
   });
 }
@@ -567,13 +600,30 @@ export function followupTicket(doneId, input = {}) {
       budgetTokens: input.budgetTokens,
       maxFixRounds: input.maxFixRounds,
       maxHandoffRollovers: input.maxHandoffRollovers,
+      actorThreadId: input.actorThreadId ?? null,
     });
   });
 }
 
 export async function recordBlocker(ticketId, text, options = {}) { const result = await gates.recordBlocker(ticketId, text, options); touch(); return result; }
 export async function clearBlocker(ticketId) { await gates.clearBlocker(ticketId); touch(); }
-export async function recordVerdict(ticketId, input = {}) { const result = await gates.recordVerdict(ticketId, input); touch(); return result; }
+export async function recordVerdict(ticketId, input = {}) {
+  const result = await gates.recordVerdict(ticketId, input);
+  touch();
+  const ticket = await ticketRow(ticketId).catch(() => null);
+  if (ticket) {
+    emitTicketChange({
+      kind: "verdict",
+      projectId: ticket.projectId,
+      ticketId: ticket.id,
+      number: ticket.number,
+      title: ticket.title,
+      verdict: result.verdict,
+      actorThreadId: input.actorThreadId ?? input.threadId ?? null,
+    });
+  }
+  return result;
+}
 
 export function setParent(id, parentId) {
   return serial(async () => {

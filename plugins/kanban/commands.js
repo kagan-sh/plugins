@@ -11,6 +11,7 @@ import * as brief from "./brief.js";
 import * as stack from "./stack.js";
 import { collectWorktreeInfo } from "./worktree.js";
 import { stage } from "./model.js";
+import "./supervisor-wake.js";
 
 const blockerRefs = (value) => String(value ?? "").split(",").map(part => part.trim()).filter(Boolean);
 
@@ -125,7 +126,7 @@ export async function reposCommand(job, ctx) {
   if (!repo) throw new Error("Name a repository");
   if (action === "link") return store.linkRepo(ctx.project(), await github.normalizeRepo(repo));
   if (action === "unlink") return store.unlinkRepo(ctx.project(), repo);
-  if (action === "import") return github.importIssue(ctx.project(), await github.normalizeRepo(repo), Number(number), { proposed: Boolean(job.threadId && settings().agentAutoApproveAdds !== true) });
+  if (action === "import") return github.importIssue(ctx.project(), await github.normalizeRepo(repo), Number(number), { proposed: Boolean(job.threadId && settings().agentAutoApproveAdds !== true), actorThreadId: job.threadId ?? null });
   throw new Error("Usage: repos <list|link|unlink|issues|import>");
 }
 
@@ -143,7 +144,7 @@ export async function ticketCommand(job, ctx) {
     show: async () => boardData.detail((await ticket(ctx, ref)).id),
     attach: async () => store.attach((await ticket(ctx, ref)).id, ctx.thread(rest[0]), null, ctx.flags.role ?? null),
     delete: () => deleteTicket(job, ctx, ref),
-    edit: () => editTicket(ctx, ref),
+    edit: () => editTicket(ctx, ref, job),
     rank: () => rankTicket(ctx, ref),
     block: () => setBlock(ctx, ref, "block"),
     unblock: () => setBlock(ctx, ref, "unblock"),
@@ -183,6 +184,7 @@ async function addTicket(job, ctx, words) {
   const created = await store.createTicket({
     projectId: ctx.project(), title: words.join(" "), description: ctx.flags.desc, stage: wanted, kind,
     blockerIds: await resolveAll(ctx.flags["blocked-by"], ctx.ticketContext), parentId, proposed, checkStart: true,
+    actorThreadId: job.threadId ?? null,
     ...ticketLimitsFromFlags(ctx.flags),
   });
   return { ...created, note: proposed ? `Proposed #${created.number} ${created.title}. The person accepts it on the board.` : `Created #${created.number} ${created.title}.` };
@@ -196,7 +198,7 @@ async function newTicket(job, ctx, ref) {
   const proposed = Boolean(job.threadId && settings().agentAutoApproveAdds !== true);
   const created = await store.createTicket({
     projectId: ctx.ticketContext.projectId ?? t.projectId, title: t.title, threadId: t.id, stage: ctx.flags.stage, kind, checkStart: true, proposed,
-    role: ctx.flags.role ?? null, ...ticketLimitsFromFlags(ctx.flags),
+    role: ctx.flags.role ?? null, actorThreadId: job.threadId ?? null, ...ticketLimitsFromFlags(ctx.flags),
   });
   return { ...created, note: proposed ? `Proposed #${created.number} ${created.title} with thread ${t.id}. The person accepts it on the board.` : `Created #${created.number} ${created.title} with thread ${t.id}.` };
 }
@@ -212,7 +214,7 @@ async function deleteTicket(job, ctx, ref) {
   return store.deleteTicket((await ticket(ctx, ref)).id);
 }
 
-async function editTicket(ctx, ref) {
+async function editTicket(ctx, ref, job) {
   const hasLimit = ctx.flags["budget-tokens"] !== undefined || ctx.flags["max-fix-rounds"] !== undefined || ctx.flags["max-handoff-rollovers"] !== undefined || ctx.flags.gates !== undefined;
   if (ctx.flags.title === undefined && ctx.flags.desc === undefined && ctx.flags.kind === undefined && !hasLimit) throw new Error("Supply --title, --desc, --kind, --budget-tokens, --max-fix-rounds, --max-handoff-rollovers, or --gates");
   const t = await ticket(ctx, ref);
@@ -220,7 +222,7 @@ async function editTicket(ctx, ref) {
     title: ctx.flags.title, description: ctx.flags.desc,
     kind: ctx.flags.kind === undefined ? undefined : parseKind(ctx.flags.kind, true),
     ...ticketLimitsFromFlags(ctx.flags),
-  });
+  }, { actorThreadId: job?.threadId ?? null });
 }
 
 async function followupTicket(job, ctx, ref, words) {
@@ -228,7 +230,7 @@ async function followupTicket(job, ctx, ref, words) {
   const source = await ticket(ctx, ref);
   const kind = ctx.flags.kind === undefined ? "task" : parseKind(ctx.flags.kind);
   const proposed = Boolean(job.threadId && settings().agentAutoApproveAdds !== true);
-  const created = await store.followupTicket(source.id, { title: words.join(" "), kind, proposed, ...ticketLimitsFromFlags(ctx.flags) });
+  const created = await store.followupTicket(source.id, { title: words.join(" "), kind, proposed, actorThreadId: job.threadId ?? null, ...ticketLimitsFromFlags(ctx.flags) });
   return { ...created, note: `Created follow-up #${created.number} ${created.title} in Backlog under #${source.number}.` };
 }
 
@@ -242,7 +244,7 @@ async function verdictTicket(job, ctx, ref, words) {
   const headSha = ctx.flags.sha ?? (await collectWorktreeInfo(t)).headSha ?? null;
   const note = ctx.flags.note ?? null;
   const body = `${verdict}${headSha ? ` ${headSha}` : ""}${note ? ` — ${note}` : ""}`;
-  return store.recordVerdict(t.id, { verdict, threadId: job.threadId ?? null, headSha, note, commentBody: body });
+  return store.recordVerdict(t.id, { verdict, threadId: job.threadId ?? null, actorThreadId: job.threadId ?? null, headSha, note, commentBody: body });
 }
 
 async function rankTicket(ctx, ref) {
