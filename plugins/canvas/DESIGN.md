@@ -66,7 +66,7 @@ one row, so an edit writes one step and reads none. kagan stops a plugin that co
 
 | Power | Why |
 | --- | --- |
-| `areas: chat, database, threads` | Sends a note, an answer or a press to an agent's chat; saves each canvas in the plugin's own database file; reads a thread's project to name its canvas, and types into its terminal |
+| `areas: database, threads` | Saves each canvas in the plugin's own database file; reads a thread's project to name its canvas, and types a note, an answer or a press into its terminal |
 | `clipboard.write` | Put a PNG of the drawing on the clipboard (`writeClipboardPng`) |
 | no network, no run, no read, no clipboard read | Nothing in the plugin needs them |
 

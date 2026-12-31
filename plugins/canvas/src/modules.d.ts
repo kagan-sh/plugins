@@ -41,10 +41,6 @@ declare module "kagan/database" {
   export function transaction(statements: { sql: string; params: unknown[] }[]): Promise<void>;
 }
 
-declare module "kagan/chat" {
-  export function send(threadId: string, text: string): Promise<void>;
-}
-
 /** kagan's `process` also names the plugin's data folder. */
 declare namespace NodeJS {
   interface Process {

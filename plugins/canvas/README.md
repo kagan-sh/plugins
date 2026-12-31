@@ -23,7 +23,7 @@ Canvas is a [kagan](https://kagan.sh) plugin. It adds one free plane beside a th
 kg plugin install git:https://github.com/kagan-sh/plugins@main --plugin plugins/canvas
 ```
 
-Approve **chat**, **database**, **threads**, **clipboard write** and the **Canvas** line in the activity strip in the window. Kagan enables the plugin. Needs kagan 0.27.0 or later.
+Approve **database**, **threads**, **clipboard write** and the **Canvas** line in the activity strip in the window. Kagan enables the plugin. Needs kagan 0.27.0 or later.
 
 Open the panel with **Canvas** in the thread header, or press ⌘⇧O (Ctrl+Shift+O on Windows and Linux).
 
