@@ -27,10 +27,11 @@
 .orchestrator-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: var(--orch-2);
-  padding: 8px 12px;
-  min-height: var(--control);
+  height: 38px;
+  min-height: 38px;
+  padding: 0 12px;
 }
 
 .orchestrator-dot {
@@ -59,17 +60,20 @@
 }
 
 .orchestrator-label {
+  flex: none;
   font-size: var(--text-small);
   font-weight: 600;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 .orchestrator-state {
-  font-size: var(--text-caption);
+  flex: none;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: var(--text-mono);
   letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 .orchestrator-state[data-state="busy"],
@@ -82,8 +86,8 @@
 }
 
 .orchestrator-title {
-  flex: 1 1 8rem;
-  max-width: 36ch;
+  flex: 0 1 auto;
+  max-width: 24ch;
   font-size: var(--text-caption);
   color: var(--muted);
 }
@@ -91,10 +95,11 @@
 .orchestrator-mode-badge {
   display: inline-flex;
   align-items: center;
-  height: var(--control);
+  flex: none;
+  height: 22px;
   padding: 0 8px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   background: transparent;
   color: var(--muted);
   font-family: var(--font-mono);
@@ -107,77 +112,51 @@
   background: var(--hover);
 }
 
-.orchestrator-bar .text-action,
-.orchestrator-bar .orchestrator-toggle {
-  padding: 0 8px;
+.orchestrator-bar .spacer {
+  flex: 1 1 auto;
+}
+
+.orchestrator-bar .text-action {
+  flex: none;
+  height: 26px;
+  padding: 0 6px;
+  white-space: nowrap;
 }
 
 .orchestrator-toggle {
-  height: var(--control);
-  padding: 0 12px;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
 }
 
 .orchestrator-drawer {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  height: clamp(220px, 38vh, 360px);
+  overflow: hidden;
   border-top: 1px solid var(--line);
   background: var(--bg);
-  max-height: min(46vh, 360px);
   animation: orchestrator-drawer-in 160ms ease-out;
 }
 
-.orchestrator-drawer-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--orch-2);
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-}
-
-.orchestrator-drawer-title {
-  font-size: var(--text-small);
-  font-weight: 600;
-}
-
-.orchestrator-thread-id {
-  max-width: 16ch;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-}
-
-.orchestrator-drawer-head .text-action {
-  padding: 4px 8px;
+.orchestrator-drawer[data-view="setup"] {
+  height: auto;
 }
 
 .orchestrator-setup {
   display: flex;
-  flex-direction: column;
-  gap: var(--orch-2);
-  padding: 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-}
-
-.orchestrator-setup-row {
-  display: flex;
-  align-items: center;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--orch-2);
-}
-
-.orchestrator-setup-label {
-  width: 48px;
-  color: var(--muted);
-  font-size: var(--text-caption);
-  font-weight: 500;
+  padding: 10px 12px;
+  background: var(--surface);
 }
 
 .orchestrator-mode-group {
   display: inline-flex;
   align-items: center;
+  flex: none;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -216,42 +195,47 @@
   max-width: 32rem;
 }
 
+.orchestrator-start {
+  flex: none;
+  height: var(--control);
+  padding: 0 var(--orch-2);
+  white-space: nowrap;
+}
+
 .orchestrator-error {
-  padding: 8px 12px;
+  flex: none;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--line);
 }
 
 .orchestrator-chat {
   flex: 1 1 auto;
-  min-height: 96px;
+  min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 8px 16px;
 }
 
 .orchestrator-chat-inner {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-width: 64ch;
-  margin: 0 auto;
+  gap: var(--orch-2);
+  width: 100%;
+  max-width: none;
+  margin: 0;
 }
 
 .orchestrator-empty {
-  padding: 16px 0;
-  text-align: center;
+  padding: 8px 0;
+  text-align: left;
 }
 
 .orchestrator-message {
   display: flex;
   flex-direction: column;
   gap: var(--orch-1);
-  max-width: 64ch;
-  padding-left: 12px;
-  border-left: 2px solid var(--line);
-}
-
-.orchestrator-message[data-role="user"] {
-  border-left-color: var(--accent);
+  max-width: 72ch;
+  padding: 0;
+  border-left: 0;
 }
 
 .orchestrator-message-meta {
@@ -275,19 +259,45 @@
 }
 
 .orchestrator-message-text {
-  max-width: 64ch;
-  white-space: pre-wrap;
+  max-width: 72ch;
   overflow-wrap: anywhere;
   font-size: var(--text-small);
   line-height: 1.5;
   color: var(--ink);
 }
 
+.orchestrator-message-text .kagan-markdown {
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+
+.orchestrator-message-text .kagan-markdown p {
+  margin: 0 0 var(--orch-1);
+}
+
+.orchestrator-message-text .kagan-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.orchestrator-message-text .kagan-markdown ul,
+.orchestrator-message-text .kagan-markdown ol {
+  margin: 0 0 var(--orch-1);
+}
+
+.orchestrator-message-text .kagan-markdown li {
+  margin: 2px 0;
+}
+
+.orchestrator-message-text .kagan-markdown pre {
+  margin: var(--orch-1) 0;
+}
+
 .orchestrator-composer {
   display: flex;
   flex-direction: column;
-  gap: var(--orch-1);
-  padding: 8px 12px 12px;
+  flex: none;
+  gap: 0;
+  padding: 8px 16px;
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
@@ -297,29 +307,24 @@
   align-items: flex-end;
   gap: var(--orch-2);
   width: 100%;
-  max-width: 64ch;
-  margin: 0 auto;
+  max-width: 72ch;
+  margin: 0;
 }
 
 .orchestrator-composer-row .orchestrator-input {
   flex: 1 1 auto;
-  min-height: 40px;
-  max-height: 120px;
-  padding: 8px;
-  resize: vertical;
+  min-height: 34px;
+  max-height: 96px;
+  padding: 6px 8px;
+  resize: none;
   line-height: 1.4;
+  overflow-y: auto;
 }
 
 .orchestrator-send {
   flex: none;
-  height: var(--control);
-  padding: 0 16px;
-}
-
-.orchestrator-composer > .tiny {
-  width: 100%;
-  max-width: 64ch;
-  margin: 0 auto;
+  height: 34px;
+  padding: 0 14px;
 }
 
 .orchestrator-footer :is(button, select, textarea):focus-visible {
@@ -483,21 +488,14 @@
 }
 
 @container (max-width: 46rem) {
-  .orchestrator-drawer {
-    max-height: min(54vh, 420px);
-  }
-
   .orchestrator-title {
     display: none;
   }
 
-  .orchestrator-drawer-head {
-    padding: 8px 12px;
-  }
-
   .orchestrator-setup,
   .orchestrator-chat,
-  .orchestrator-composer {
+  .orchestrator-composer,
+  .orchestrator-error {
     padding-left: 12px;
     padding-right: 12px;
   }
@@ -506,19 +504,23 @@
 @container (max-width: 22rem) {
   .orchestrator-bar {
     gap: var(--orch-1);
-    padding: 8px;
+    padding: 0 8px;
   }
 
   .orchestrator-label {
     display: none;
   }
 
+  .orchestrator-bar .text-action {
+    padding: 0 4px;
+  }
+
   .orchestrator-bar .orchestrator-toggle {
     padding: 0 8px;
   }
 
-  .orchestrator-setup-label {
-    width: 100%;
+  .orchestrator-setup {
+    padding: 8px;
   }
 }
 

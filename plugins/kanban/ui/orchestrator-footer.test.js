@@ -100,24 +100,32 @@ test("orchestrator footer collapses, expands, sends chat and supports shortcuts"
   const footer = root.querySelector(".orchestrator-footer");
   assert.ok(footer);
   assert.equal(footer.querySelector(".orchestrator-dot")?.dataset.state, "active");
-  assert.equal(footer.querySelector(".orchestrator-state")?.textContent, "Active");
+  assert.equal(footer.querySelector(".orchestrator-state")?.textContent, "Idle");
   assert.equal(footer.querySelector(".orchestrator-mode-badge")?.textContent, "supervised");
   assert.match(footer.querySelector(".orchestrator-title")?.textContent ?? "", /Orchestrator/);
+  assert.ok(footer.querySelector(".orchestrator-bar #orchestrator-open-thread"));
   const toggle = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-toggle"));
+  assert.equal(toggle.textContent, "Show chat");
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal(document.getElementById("orchestrator-drawer"), null);
 
   toggle.click();
   await flush();
+  assert.equal(document.getElementById("orchestrator-toggle")?.textContent, "Hide chat");
   assert.equal(document.getElementById("orchestrator-toggle")?.getAttribute("aria-expanded"), "true");
   const drawer = document.getElementById("orchestrator-drawer");
   assert.ok(drawer);
+  assert.equal(drawer.querySelector(".orchestrator-drawer-head"), null);
+  assert.equal(drawer.querySelector(".orchestrator-setup"), null);
   const log = drawer.querySelector(".orchestrator-chat");
   assert.equal(log?.getAttribute("role"), "log");
   assert.equal(log?.getAttribute("aria-live"), "polite");
   assert.match(drawer.textContent ?? "", /Watching the board/);
 
   const input = /** @type {HTMLTextAreaElement} */ (document.getElementById("orchestrator-input"));
+  assert.equal(input.rows, 1);
+  assert.equal(input.placeholder, "Message orchestrator… (Enter to send, Shift+Enter for newline)");
+  assert.equal(drawer.querySelector(".orchestrator-composer > .tiny"), null);
   input.value = "Hello from the board";
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
   input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
@@ -139,7 +147,12 @@ test("orchestrator setup switches mode, attaches a thread and starts a new threa
   const setupButton = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-setup"));
   setupButton.click();
   await flush();
-  assert.ok(document.getElementById("orchestrator-setup-panel"));
+  const setupPanel = document.getElementById("orchestrator-setup-panel");
+  assert.ok(setupPanel);
+  assert.equal(setupPanel.querySelector(".tiny"), null);
+  assert.equal(document.querySelector(".orchestrator-chat"), null);
+  assert.equal(document.querySelector(".orchestrator-composer"), null);
+  assert.equal(document.getElementById("orchestrator-setup")?.getAttribute("aria-expanded"), "true");
   assert.equal(document.getElementById("orchestrator-mode:supervised")?.getAttribute("aria-pressed"), "true");
   const auto = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-mode:auto"));
   auto.click();
@@ -160,6 +173,47 @@ test("orchestrator setup switches mode, attaches a thread and starts a new threa
   assert.equal(last()?.name, "startOrchestrator");
   assert.ok(root.querySelector(".orchestrator-footer"));
   assert.ok(actions.some((action) => action.name === "setMode"));
+});
+
+test("orchestrator setup and chat are mutually exclusive and chat renders safe markdown", async (t) => {
+  const state = boardState();
+  state.orchestrator.messages = [
+    { id: "m1", role: "assistant", text: "**Or** use `setup`\n\n- one\n- two", at: 1000 },
+    { id: "m2", role: "user", text: "<img src=x onerror=alert(1)>", at: 1001 },
+  ];
+  const { document, window, last } = await mountBoard(t, state);
+  const byId = (id) => /** @type {HTMLButtonElement} */ (document.getElementById(id));
+
+  byId("orchestrator-setup").click();
+  await flush();
+  assert.ok(document.getElementById("orchestrator-setup-panel"));
+  assert.equal(document.querySelector(".orchestrator-chat"), null);
+  assert.equal(byId("orchestrator-toggle").textContent, "Show chat");
+
+  byId("orchestrator-toggle").click();
+  await flush();
+  assert.equal(document.getElementById("orchestrator-setup-panel"), null);
+  const chat = document.querySelector(".orchestrator-chat");
+  assert.ok(chat);
+  const messages = chat.querySelectorAll(".orchestrator-message");
+  assert.equal(messages.length, 2);
+  const first = messages[0].querySelector(".orchestrator-message-text");
+  assert.equal(first.querySelector("strong")?.textContent, "Or");
+  assert.equal(first.querySelector("code")?.textContent, "setup");
+  assert.equal(first.querySelectorAll("li").length, 2);
+  assert.equal(messages[1].querySelector("img"), null);
+  assert.match(messages[1].textContent ?? "", /<img src=x onerror=alert\(1\)>/);
+  assert.equal(byId("orchestrator-toggle").textContent, "Hide chat");
+
+  byId("orchestrator-toggle").click();
+  await flush();
+  assert.equal(document.getElementById("orchestrator-drawer"), null);
+
+  const openThread = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-open-thread"));
+  openThread.click();
+  await flush();
+  assert.equal(last()?.name, "openThread");
+  assert.equal(last()?.payload.threadId, "thr_sup");
 });
 
 test("moving a card shows running gates, then the blocked result and its detail", async (t) => {
