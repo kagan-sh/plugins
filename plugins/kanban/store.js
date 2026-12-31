@@ -255,6 +255,15 @@ export function handoffRecord(row) {
 }
 
 export const THREAD_ROLES = ["writer", "reviewer", "supervisor"];
+const BUSY_THREAD_STATUSES = new Set(["active", "starting", "stopping", "pending"]);
+
+function linkRole(link) {
+  return link.role == null ? "writer" : String(link.role);
+}
+
+function busyThread(thread) {
+  return BUSY_THREAD_STATUSES.has(String(thread?.status));
+}
 
 function ticketLimits(input = {}) {
   /** @type {{budgetTokens?: number | null, maxFixRounds?: number, maxHandoffRollovers?: number}} */
@@ -362,13 +371,56 @@ export async function attachInner(id, threadId, persona = null, role = null) {
   if (thread.projectId !== t.projectId) throw new Error("Attach a thread from the same project as the ticket");
   const wantedRole = roleValue(role);
   const existing = await query("SELECT role FROM ticket_thread WHERE thread_id = ?", [threadId]);
-  const finalRole = wantedRole ?? (existing[0]?.role == null ? "writer" : String(existing[0].role));
-  if (finalRole !== "reviewer" && ["active", "starting", "stopping", "pending"].includes(String(thread.status))) {
+  const finalRole = wantedRole ?? (existing[0]?.role == null ? "writer" : String(existing[0]?.role));
+  if (finalRole !== "reviewer") {
     const conflict = await activeWriterConflict(id, threadId);
     if (conflict) throw new Error(`Single-active-writer invariant: ${conflict} is already writing on this ticket worktree (reviewers are exempt).`);
   }
-  await run("INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0", [threadId, id, persona, finalRole]);
+  const superseded = await supersedeRole(id, threadId, finalRole);
+  const statements = [{
+    sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0",
+    params: [threadId, id, persona, finalRole],
+  }];
+  for (const oldThreadId of superseded) {
+    statements.push({ sql: "DELETE FROM ticket_thread WHERE thread_id = ?", params: [oldThreadId] });
+  }
+  await transaction(statements);
   touch();
+}
+
+/**
+ * Archives and detaches earlier non-busy threads in a role when a new thread takes it over.
+ * Returns the superseded thread ids to detach once the new attachment commits.
+ */
+async function supersedeRole(ticketId, threadId, role) {
+  if (role !== "writer" && role !== "reviewer") return [];
+  const links = await query("SELECT thread_id, role FROM ticket_thread WHERE ticket_id = ?", [ticketId]);
+  const handoffSources = new Set((await query(
+    "SELECT s.thread_id FROM handoff_source s JOIN handoff h ON h.ticket_id = s.ticket_id WHERE s.ticket_id = ?",
+    [ticketId],
+  )).map((row) => String(row.thread_id)));
+  const candidates = links.filter((link) => String(link.thread_id) !== threadId && linkRole(link) === role);
+  if (!candidates.length) return [];
+  const read = await Promise.all(candidates.map((link) => readThread(String(link.thread_id))));
+  const detach = [];
+  for (let index = 0; index < candidates.length; index += 1) {
+    const oldId = String(candidates[index].thread_id);
+    // Handoff sources stay on the ticket until the handoff archives them under its own guards.
+    if (handoffSources.has(oldId)) continue;
+    const oldThread = read[index];
+    if (!oldThread) {
+      detach.push(oldId);
+      continue;
+    }
+    if (oldThread.archivedAt !== null) {
+      detach.push(oldId);
+      continue;
+    }
+    if (busyThread(oldThread)) continue;
+    await threads.archive(oldId);
+    detach.push(oldId);
+  }
+  return detach;
 }
 
 /** The role a thread holds on its ticket, or null when the thread is not attached. */
@@ -379,11 +431,10 @@ export async function activeWriterConflict(ticketId, exceptThreadId = null) {
   for (const link of links) {
     const otherId = String(link.thread_id);
     if (otherId === exceptThreadId) continue;
-    const role = link.role == null ? "writer" : String(link.role);
-    if (role === "reviewer") continue;
+    if (linkRole(link) === "reviewer") continue;
     const thread = await readThread(otherId).catch(() => null);
     if (!thread || thread.archivedAt !== null) continue;
-    if (["active", "starting", "stopping", "pending"].includes(String(thread.status))) return otherId;
+    if (busyThread(thread)) return otherId;
   }
   return null;
 }
@@ -524,6 +575,15 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
       for (const thread of read) {
         if (thread && thread.archivedAt === null) archive.push(thread.id);
       }
+    } else {
+      const retiredRole = stageTransitionArchiveRole(t.stage, wanted);
+      if (retiredRole) {
+        const candidates = links.filter((link) => linkRole(link) === retiredRole && String(link.thread_id) !== actorThreadId);
+        const read = await Promise.all(candidates.map((link) => readThread(String(link.thread_id))));
+        for (const thread of read) {
+          if (thread && thread.archivedAt === null) archive.push(thread.id);
+        }
+      }
     }
     const now = Date.now();
     const kept = wanted === "done" ? resolution : "done";
@@ -553,10 +613,13 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     for (const threadId of outcomes) {
       if (!threadId) continue;
       failed.push(threadId);
-      await run("UPDATE ticket_thread SET archived_by_done = 0 WHERE thread_id = ?", [threadId]);
+      if (wanted === "done") await run("UPDATE ticket_thread SET archived_by_done = 0 WHERE thread_id = ?", [threadId]);
     }
     touch();
-    if (failed.length) notes.push(`Moved to Done, but these threads could not be archived: ${failed.join(", ")}. Move it to Done again to retry.`);
+    if (failed.length) {
+      const destination = stageTitle(wanted);
+      notes.push(`Moved to ${destination}, but these threads could not be archived: ${failed.join(", ")}.${wanted === "done" ? " Move it to Done again to retry." : ""}`);
+    }
     if (wanted === "in-progress") {
       const names = (await query("SELECT t.number FROM ticket t JOIN ticket_block b ON b.blocker_id = t.id WHERE b.blocked_id = ? AND t.stage != 'done' ORDER BY t.number", [id])).map(row => `#${row.number}`);
       if (names.length) notes.push(`Still blocked by ${names.join(", ")}`);
@@ -581,6 +644,17 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     }
     return notes.length ? { ...moved, warning: notes.join("\n") } : moved;
   });
+}
+
+/** The role of threads retired when a ticket enters a new stage, or null. */
+function stageTransitionArchiveRole(from, to) {
+  if (from === "in-progress" && to === "review") return "writer";
+  if (from === "review" && to === "in-progress") return "reviewer";
+  return null;
+}
+
+function stageTitle(name) {
+  return name === "in-progress" ? "In progress" : name[0].toUpperCase() + name.slice(1);
 }
 
 /** A Done ticket is locked; follow-ups are new Backlog tickets that point back at it. */

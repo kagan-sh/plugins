@@ -494,6 +494,23 @@ test("a card moved to another column by a push stays in exactly that column", as
   assert.equal(root.querySelector('[data-column="backlog"]')?.contains(cards[0]), false);
 });
 
+test("a live thread timestamp push does not reorder cards in a non-Backlog column", async (t) => {
+  const initial = boardState();
+  const first = ticket("tkt_r1", 1, { title: "First", stage: "review", stageAt: 10, updatedAt: 10, threads: [thread("thr_r1", "prj_1", { updatedAt: 10 })] });
+  const second = ticket("tkt_r2", 2, { title: "Second", stage: "review", stageAt: 20, updatedAt: 20, threads: [thread("thr_r2", "prj_1", { updatedAt: 20 })] });
+  initial.data.tickets = [first, second];
+  const { root, window } = await mountBoard(t, initial);
+  const order = () => [...root.querySelectorAll('[data-column="review"] [data-ticket-id]')].map((node) => node.getAttribute("data-ticket-id"));
+  assert.deepEqual(order(), ["tkt_r1", "tkt_r2"]);
+  const next = boardState({ rev: 2 });
+  next.data.tickets = [
+    { ...second, updatedAt: 500, threads: [{ ...second.threads[0], updatedAt: 500 }] },
+    { ...first, updatedAt: 1, threads: [{ ...first.threads[0], updatedAt: 1 }] },
+  ];
+  window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state: next } }));
+  assert.deepEqual(order(), ["tkt_r1", "tkt_r2"]);
+});
+
 test("an error banner goes away when the next state is clean", async (t) => {
   const initial = boardState({ error: "database is locked" });
   const { root, window } = await mountBoard(t, initial);

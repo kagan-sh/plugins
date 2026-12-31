@@ -300,7 +300,7 @@ test("shared token budget accumulates across ticket threads and sends one wrap-u
   threads.addThread("thr_b1", { projectId });
   threads.addThread("thr_b2", { projectId });
   await store.attach(ticket.id, "thr_b1");
-  await store.attach(ticket.id, "thr_b2");
+  await store.attach(ticket.id, "thr_b2", null, "reviewer");
   await telemetry.recordUsage("thr_b1", { used: 100, size: 10000 });
   await telemetry.recordUsage("thr_b1", { used: 150, size: 10000 });
   await telemetry.recordUsage("thr_b2", { used: 200, size: 10000 });

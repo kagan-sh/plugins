@@ -156,7 +156,7 @@ test("Done archives live threads and locks them archived", async () => {
   threads.addThread("thr_a", { projectId });
   threads.addThread("thr_b", { projectId, archivedAt: 1 });
   await store.attach(t.id, "thr_a");
-  await store.attach(t.id, "thr_b");
+  await store.attach(t.id, "thr_b", null, "reviewer");
   await store.moveTicket(t.id, "done", "wont-do");
   assert.equal(threads.state.threads.get("thr_a").archivedAt, 1);
   assert.equal((await boardData.detail(t.id)).threads.length, 0);
@@ -172,7 +172,7 @@ test("a thread that cannot be archived leaves the ticket in Done, and a second m
   threads.addThread("thr_a", { projectId });
   threads.addThread("thr_b", { projectId });
   await store.attach(t.id, "thr_a");
-  await store.attach(t.id, "thr_b");
+  await store.attach(t.id, "thr_b", null, "reviewer");
   threads.state.archiveError = new Error("the thread is busy");
   let moved;
   try {
@@ -219,6 +219,71 @@ test("a failed thread read does not move a ticket or drop its thread", async () 
   assert.equal((await store.ticketRow(t.id)).stage, "review");
   assert.equal(threads.state.threads.get("thr_lock").archivedAt, null);
   assert.equal((await boardData.detail(t.id)).threads.length, 1);
+});
+
+test("in-progress to review archives live writers, keeps reviewers, and spares the caller", async () => {
+  const projectId = project();
+  const t = await store.createTicket({ projectId, title: "Review", kind: "task", stage: "in-progress" });
+  threads.addThread("thr_review_writer", { projectId });
+  threads.addThread("thr_review_reviewer", { projectId });
+  await store.attach(t.id, "thr_review_writer", null, "writer");
+  await store.attach(t.id, "thr_review_reviewer", null, "reviewer");
+  await store.moveTicket(t.id, "review");
+  assert.equal(threads.state.threads.get("thr_review_writer").archivedAt, 1);
+  assert.equal(threads.state.threads.get("thr_review_reviewer").archivedAt, null);
+  const detail = await boardData.detail(t.id);
+  assert.deepEqual(detail.threads.map(thread => thread.id), ["thr_review_reviewer"]);
+  assert.equal(detail.archivedByDone.length, 0, "transition archives are not Done archives");
+
+  const own = await store.createTicket({ projectId, title: "Self review", kind: "task", stage: "in-progress" });
+  threads.addThread("thr_self_writer", { projectId });
+  await store.attach(own.id, "thr_self_writer", null, "writer");
+  await store.moveTicket(own.id, "review", "done", { actorThreadId: "thr_self_writer" });
+  assert.equal(threads.state.threads.get("thr_self_writer").archivedAt, null);
+  assert.deepEqual((await boardData.detail(own.id)).threads.map(thread => thread.id), ["thr_self_writer"]);
+});
+
+test("review to in-progress archives live reviewers and keeps the writer", async () => {
+  const projectId = project();
+  const t = await store.createTicket({ projectId, title: "Rework", kind: "task", stage: "review" });
+  threads.addThread("thr_rework_writer", { projectId });
+  threads.addThread("thr_rework_reviewer", { projectId });
+  await store.attach(t.id, "thr_rework_writer", null, "writer");
+  await store.attach(t.id, "thr_rework_reviewer", null, "reviewer");
+  await store.moveTicket(t.id, "in-progress");
+  assert.equal(threads.state.threads.get("thr_rework_reviewer").archivedAt, 1);
+  assert.equal(threads.state.threads.get("thr_rework_writer").archivedAt, null);
+  const detail = await boardData.detail(t.id);
+  assert.deepEqual(detail.threads.map(thread => thread.id), ["thr_rework_writer"]);
+  assert.equal(detail.archivedByDone.length, 0);
+});
+
+test("attaching a new writer archives and detaches the superseded idle writer", async () => {
+  const projectId = project();
+  const t = await store.createTicket({ projectId, title: "Rotate", kind: "task", stage: "in-progress" });
+  threads.addThread("thr_rotate_old", { projectId, status: "idle" });
+  threads.addThread("thr_rotate_new", { projectId, status: "idle" });
+  await store.attach(t.id, "thr_rotate_old", null, "writer");
+  await store.attach(t.id, "thr_rotate_new", null, "writer");
+  assert.equal(threads.state.threads.get("thr_rotate_old").archivedAt, 1);
+  assert.equal(threads.state.threads.get("thr_rotate_new").archivedAt, null);
+  const detail = await boardData.detail(t.id);
+  assert.deepEqual(detail.threads.map(thread => thread.id), ["thr_rotate_new"]);
+  assert.deepEqual(detail.links.map(link => link.threadId), ["thr_rotate_new"]);
+  assert.equal((await boardData.board([projectId])).loose.some(thread => thread.id === "thr_rotate_old"), false);
+});
+
+test("rotating a busy writer keeps the single-active-writer invariant and archives nothing", async () => {
+  const projectId = project();
+  const t = await store.createTicket({ projectId, title: "Busy rotate", kind: "task", stage: "in-progress" });
+  threads.addThread("thr_busy_old", { projectId, status: "active" });
+  threads.addThread("thr_busy_new", { projectId, status: "idle" });
+  await store.attach(t.id, "thr_busy_old", null, "writer");
+  await assert.rejects(() => store.attach(t.id, "thr_busy_new", null, "writer"), /Single-active-writer/);
+  assert.equal(threads.state.threads.get("thr_busy_old").archivedAt, null);
+  const detail = await boardData.detail(t.id);
+  assert.deepEqual(detail.threads.map(thread => thread.id), ["thr_busy_old"]);
+  assert.deepEqual(detail.links.map(link => link.threadId), ["thr_busy_old"]);
 });
 
 test("a proposal can sit under an accepted parent, and a proposal cannot parent or block", async () => {

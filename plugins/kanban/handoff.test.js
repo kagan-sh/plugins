@@ -25,9 +25,9 @@ async function setup(threadIds = ["thr_s"]) {
   host.state.pasted.length = 0;
   host.state.toasts.length = 0;
   host.state.openedThreads.length = 0;
-  for (const id of threadIds) {
+  for (const [index, id] of threadIds.entries()) {
     threads.addThread(id, { projectId, title: id });
-    await store.attach(ticket.id, id);
+    await store.attach(ticket.id, id, null, index === 0 ? "writer" : "reviewer");
   }
   return ticket;
 }
