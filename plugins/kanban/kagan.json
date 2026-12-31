@@ -19,7 +19,7 @@
     "defaultProgram": {
       "type": "select",
       "title": "Program for new threads",
-      "options": ["claude", "codex", "cursor-agent", "opencode", "gemini", "kimi", "amp", "copilot", "agent"],
+      "options": ["claude", "codex", "cursor-agent", "opencode", "gemini", "kimi", "amp", "copilot", "agent", "agy"],
       "default": "claude"
     },
     "autoLinkRemote": { "type": "boolean", "title": "Auto-link GitHub remote", "default": false },
@@ -51,7 +51,7 @@
       { "name": "list", "usage": "list [--project <id>] [--json]" },
       { "name": "move", "usage": "move <backlog|in-progress|review|done> [ticket] [--wont-do] [--json]" },
       { "name": "ticket", "usage": "ticket <add|new|show|attach|detach|remove|delete|edit|comment|parent|start|handoff|consolidate|rank|block|unblock|followup|verdict> ... [--json]" },
-      { "name": "rules", "usage": "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--handoff-warn-ratio <r>] [--handoff-turn-end-ratio <r>] [--handoff-hard-ratio <r>] [--handoff-scope <s>] [--project <id>] [--json]" },
+      { "name": "rules", "usage": "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--handoff-{warn,turn-end,hard}-ratio <r>] [--handoff-scope <s>] [--role-profiles <json>] [--project <id>] [--json]" },
       { "name": "repos", "usage": "repos <list|link|unlink|issues|import> [repo] [number] [--project <id>] [--query <text>] [--label <label>] [--assignee <login>] [--author <login>] [--json]" },
       { "name": "brief", "usage": "brief [--project <id>] [--json]" },
       { "name": "mode", "usage": "mode [manual|supervised|auto] [--supervisor <thread-id|none>] [--reason <text>] [--project <id>] [--json]" },

@@ -53,6 +53,7 @@ the `openUrl` power (opens links in your browser).
 | Reviewer threads | Threads tagged `reviewer` (or started with the review persona or `--role reviewer`) may read, comment and post verdicts, but cannot move Done, move In progress to Backlog, edit or delete tickets, archive threads, or change rules or mode. |
 | History | Each ticket keeps its comments, blockers, sub-tickets and stage history. |
 | Stacks | Tickets link to pull requests and stack parents; stable patch-id verdicts survive restacks, and `kg kanban stack status` reports the verified ceiling. |
+| Role profiles | `kg kanban rules --role-profiles '<json>'` sets per-role thread launch `{ program, link, options }` for `implementer`, `writer`, `reviewer`, `backlog` and `supervisor`. `writer` and `implementer` fall back to each other; `""` or `null` clears the profiles. |
 
 | Task | How |
 | --- | --- |
@@ -76,6 +77,7 @@ kg kanban ticket verdict '#1' approve --note "Checked the diff"
 kg kanban move review '#1'
 kg kanban move done '#1' --wont-do
 kg kanban rules --gates '{"in-progress->review":["clean-worktree","unproven-completion"]}'
+kg kanban rules --role-profiles '{"implementer":{"program":"agent-cli","link":"acp","options":{"mode":"fast"}}}'
 kg kanban stack link '#1' --pr 12 --parent-ticket '#2' --base main
 kg kanban stack verdict '#1' pass --notes "Checked the diff"
 kg kanban stack status --json
@@ -96,7 +98,7 @@ Default gates are `backlog->in-progress`: `ticket-shape`; `in-progress->review`:
 {"in-progress->review":["clean-worktree",{"type":"receipt","path":".git/checks.json","baseBranch":"origin/main"}]}
 ```
 
-The receipt JSON must contain `base_sha`, `head_sha` and `status: "PASSED"`, matching the worktree HEAD and the merge-base. Receipt and command paths never leave the repository. Context rollover thresholds default to warn `0.35`, turn end `0.50`, hard `0.70`, with a `24000` token reserve for `after-prefix` scope; override them per project with `kg kanban rules` or per role (`supervisor`, `backlog`, `implementer`, `reviewer`).
+The receipt JSON must contain `base_sha`, `head_sha` and `status: "PASSED"`, matching the worktree HEAD and the merge-base. Receipt and command paths never leave the repository. Context rollover thresholds default to warn `0.35`, turn end `0.50`, hard `0.70`, with a `24000` token reserve for `after-prefix` scope; override them per project with `kg kanban rules` or per role (`supervisor`, `backlog`, `implementer`, `reviewer`). Per-project role profiles set `{ program, link, options }` for thread starts and rollover successors; `kg kanban rules --json` and `kg kanban brief --json` include them as `roleProfiles`. When a profile omits `program`, the default program setting is used.
 
 - `#N` is a ticket number in the project. A ticket id and a thread id also work.
 - Add `--json` for one JSON document.

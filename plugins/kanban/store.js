@@ -1,5 +1,5 @@
 // @ts-check
-import { KINDS, BUG_TEMPLATE, isGated, startProblem, newStartProblem, stageInvariantProblem } from "./rules.js";
+import { KINDS, BUG_TEMPLATE, isGated, startProblem, newStartProblem, stageInvariantProblem, normalizeRoleProfiles } from "./rules.js";
 import * as gates from "./gates.js";
 import { migrate, query, run, transaction } from "kagan/database";
 import * as threads from "kagan/threads";
@@ -92,6 +92,7 @@ export const MIGRATIONS = [
   `ALTER TABLE ticket ADD COLUMN pr_number INTEGER`,
   `ALTER TABLE ticket ADD COLUMN stack_parent_ticket_id TEXT REFERENCES ticket(id) ON DELETE SET NULL`,
   `ALTER TABLE ticket ADD COLUMN stack_base_branch TEXT`,
+  `ALTER TABLE board_rules ADD COLUMN role_profiles_json TEXT`,
 ];
 
 // A released version edited these two statements in place, so a board that opened before the
@@ -695,11 +696,11 @@ function validateRolloverConfig(config, partial = true) {
 
 export async function boardRules(projectId) {
   await ready();
-  const rows = await query("SELECT age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides FROM board_rules WHERE project_id = ?", [projectId]);
+  const rows = await query("SELECT age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides, role_profiles_json FROM board_rules WHERE project_id = ?", [projectId]);
   if (!rows.length) return {
     ageWarnDays: 14, wipLimit: null, gates: null,
     handoffWarnRatio: null, handoffTurnEndRatio: null, handoffHardRatio: null,
-    handoffReserveTokens: null, handoffScope: null, handoffRoleOverrides: null,
+    handoffReserveTokens: null, handoffScope: null, handoffRoleOverrides: null, roleProfiles: null,
   };
   const row = rows[0];
   return {
@@ -711,6 +712,7 @@ export async function boardRules(projectId) {
     handoffReserveTokens: row.handoff_reserve_tokens == null ? null : Number(row.handoff_reserve_tokens),
     handoffScope: row.handoff_scope == null ? null : String(row.handoff_scope),
     handoffRoleOverrides: parseJson(row.handoff_role_overrides, null),
+    roleProfiles: parseJson(row.role_profiles_json, null),
   };
 }
 
@@ -723,7 +725,11 @@ export function setBoardRules(projectId, rules) {
         { ...(current.handoffRoleOverrides[role] ?? {}), ...(rules.handoffRoleOverrides[role] ?? {}) },
       ]))
       : rules.handoffRoleOverrides;
-    const next = { ...current, ...rules, ...(mergedRoleOverrides !== undefined ? { handoffRoleOverrides: mergedRoleOverrides } : {}) };
+    const next = {
+      ...current, ...rules,
+      ...(mergedRoleOverrides !== undefined ? { handoffRoleOverrides: mergedRoleOverrides } : {}),
+      ...(rules.roleProfiles !== undefined ? { roleProfiles: normalizeRoleProfiles(rules.roleProfiles) } : {}),
+    };
     if (!Number.isInteger(next.ageWarnDays) || next.ageWarnDays < 1 || next.ageWarnDays > 365) throw new Error("Warning days must be a whole number from 1 to 365");
     if (next.wipLimit !== null && (!Number.isInteger(next.wipLimit) || next.wipLimit < 1 || next.wipLimit > 999)) throw new Error("Work-in-progress limit must be a whole number from 1 to 999, or off");
     if (rules.gates !== undefined && rules.gates !== null) {
@@ -737,16 +743,18 @@ export function setBoardRules(projectId, rules) {
     const hard = merged.handoffHardRatio ?? 0.7;
     if (warn > turn || turn > hard) throw new Error("Handoff ratios must satisfy warn <= turn-end <= hard");
     await run(
-      `INSERT INTO board_rules (project_id, age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO board_rules (project_id, age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides, role_profiles_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(project_id) DO UPDATE SET age_warn_days = excluded.age_warn_days, wip_limit = excluded.wip_limit, gates_json = excluded.gates_json,
        handoff_warn_ratio = excluded.handoff_warn_ratio, handoff_turn_end_ratio = excluded.handoff_turn_end_ratio, handoff_hard_ratio = excluded.handoff_hard_ratio,
-       handoff_reserve_tokens = excluded.handoff_reserve_tokens, handoff_scope = excluded.handoff_scope, handoff_role_overrides = excluded.handoff_role_overrides`,
+       handoff_reserve_tokens = excluded.handoff_reserve_tokens, handoff_scope = excluded.handoff_scope, handoff_role_overrides = excluded.handoff_role_overrides,
+       role_profiles_json = excluded.role_profiles_json`,
       [projectId, merged.ageWarnDays, merged.wipLimit,
         merged.gates === null || merged.gates === undefined ? null : JSON.stringify(merged.gates),
         merged.handoffWarnRatio ?? null, merged.handoffTurnEndRatio ?? null, merged.handoffHardRatio ?? null,
         merged.handoffReserveTokens ?? null, merged.handoffScope ?? null,
-        merged.handoffRoleOverrides == null ? null : JSON.stringify(merged.handoffRoleOverrides)],
+        merged.handoffRoleOverrides == null ? null : JSON.stringify(merged.handoffRoleOverrides),
+        merged.roleProfiles == null ? null : JSON.stringify(merged.roleProfiles)],
     );
     touch();
     return merged;

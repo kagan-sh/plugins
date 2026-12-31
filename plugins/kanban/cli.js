@@ -6,7 +6,7 @@ export function parse(argv) {
   const args = [];
   /** @type {Record<string, any>} */
   const flags = {};
-  const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit", "reason", "supervisor", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role", "budget-tokens", "max-fix-rounds", "max-handoff-rollovers", "sha", "note", "verdict", "pr", "parent-ticket", "base", "notes", "head", "timeout-minutes"]);
+  const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit", "reason", "supervisor", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role-profiles", "role", "budget-tokens", "max-fix-rounds", "max-handoff-rollovers", "sha", "note", "verdict", "pr", "parent-ticket", "base", "notes", "head", "timeout-minutes"]);
   const bools = new Set(["json", "wont-do", "top", "bottom", "none", "override"]);
   for (let ix = 0; ix < argv.length; ix++) {
     const arg = argv[ix];

@@ -1,5 +1,5 @@
 // @ts-check
-import { parseKind } from "./rules.js";
+import { normalizeRoleProfiles, parseKind } from "./rules.js";
 import { settings } from "kagan/host";
 import * as threads from "kagan/threads";
 import * as store from "./store.js";
@@ -33,7 +33,7 @@ async function assertNotReviewer(job, action) {
   return false;
 }
 
-const RULE_FLAGS = ["warn-days", "wip-limit", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates"];
+const RULE_FLAGS = ["warn-days", "wip-limit", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role-profiles"];
 
 export async function listCommand(_job, ctx) {
   return boardData.board([ctx.project()]);
@@ -48,11 +48,17 @@ export async function rulesCommand(job, ctx) {
   const changing = RULE_FLAGS.some(flag => ctx.flags[flag] !== undefined);
   if (!changing) return store.boardRules(id);
   await assertNotReviewer(job, "change board rules");
-  /** @type {{ageWarnDays?: number, wipLimit?: number | null, gates?: any, handoffWarnRatio?: number, handoffTurnEndRatio?: number, handoffHardRatio?: number, handoffReserveTokens?: number, handoffScope?: string, handoffRoleOverrides?: any}} */
+  /** @type {{ageWarnDays?: number, wipLimit?: number | null, gates?: any, handoffWarnRatio?: number, handoffTurnEndRatio?: number, handoffHardRatio?: number, handoffReserveTokens?: number, handoffScope?: string, handoffRoleOverrides?: any, roleProfiles?: any}} */
   const change = {};
   if (ctx.flags["warn-days"] !== undefined) change.ageWarnDays = Number(ctx.flags["warn-days"]);
   if (ctx.flags["wip-limit"] !== undefined) change.wipLimit = ctx.flags["wip-limit"] === "off" ? null : Number(ctx.flags["wip-limit"]);
   if (ctx.flags.gates !== undefined) change.gates = parseJsonFlag(ctx.flags.gates, "--gates");
+  if (ctx.flags["role-profiles"] !== undefined) {
+    const raw = String(ctx.flags["role-profiles"]).trim();
+    change.roleProfiles = raw === "" || raw.toLowerCase() === "null"
+      ? null
+      : normalizeRoleProfiles(parseJsonFlag(raw, "--role-profiles"));
+  }
   const thresholds = {};
   if (ctx.flags["handoff-warn-ratio"] !== undefined) thresholds.handoffWarnRatio = Number(ctx.flags["handoff-warn-ratio"]);
   if (ctx.flags["handoff-turn-end-ratio"] !== undefined) thresholds.handoffTurnEndRatio = Number(ctx.flags["handoff-turn-end-ratio"]);

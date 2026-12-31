@@ -16,13 +16,14 @@ const NEW_MIGRATIONS = [
 ];
 
 test("Track 4A statements are appended verbatim without editing prior migrations", () => {
-  assert.equal(store.MIGRATIONS.length > NEW_MIGRATIONS.length, true);
-  assert.deepEqual(store.MIGRATIONS.slice(-NEW_MIGRATIONS.length), NEW_MIGRATIONS);
-  assert.equal(store.MIGRATIONS[store.MIGRATIONS.length - NEW_MIGRATIONS.length - 1], "ALTER TABLE handoff_source ADD COLUMN window_id TEXT");
+  const start = store.MIGRATIONS.indexOf(NEW_MIGRATIONS[0]);
+  assert.ok(start > 0);
+  assert.deepEqual(store.MIGRATIONS.slice(start, start + NEW_MIGRATIONS.length), NEW_MIGRATIONS);
+  assert.equal(store.MIGRATIONS[start - 1], "ALTER TABLE handoff_source ADD COLUMN window_id TEXT");
 });
 
 test("a Track 3B board upgrades cleanly with pr_verdict and stack columns", async () => {
-  const prior = store.MIGRATIONS.slice(0, store.MIGRATIONS.length - NEW_MIGRATIONS.length);
+  const prior = store.MIGRATIONS.slice(0, store.MIGRATIONS.indexOf(NEW_MIGRATIONS[0]));
   seedMigrations(prior);
   await run(
     "INSERT INTO ticket (id, project_id, number, title, stage, description, created_at, updated_at, kind, resolution) VALUES ('tkt_t3b', 'prj_t3b', 1, 'Track 3B ticket', 'backlog', '', 1, 1, 'task', 'done')",

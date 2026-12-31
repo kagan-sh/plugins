@@ -77,6 +77,7 @@ export function rulesLines(rules) {
   if (rules.handoffScope) lines.push(`Handoff scope: ${rules.handoffScope} (reserve ${rules.handoffReserveTokens ?? 24000})`);
   if (rules.gates) lines.push(`Gates: ${JSON.stringify(rules.gates)}`);
   if (rules.handoffRoleOverrides) lines.push(`Role overrides: ${JSON.stringify(rules.handoffRoleOverrides)}`);
+  if (rules.roleProfiles) lines.push(`Role profiles: ${JSON.stringify(rules.roleProfiles)}`);
   return lines.join("\n");
 }
 
