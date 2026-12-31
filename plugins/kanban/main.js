@@ -12,6 +12,7 @@ import { handlePageJob, startWeb } from "./web.js";
 import * as boardWeb from "./web-board.js";
 import * as listWeb from "./web-list.js";
 import * as supervisorWake from "./supervisor-wake.js";
+import * as autoMode from "./auto-mode.js";
 
 /** A thread a ticket's thread started joins that ticket, unless it is already on another. */
 export async function joinParentTicket(threadId) {
@@ -24,6 +25,7 @@ export async function joinParentTicket(threadId) {
     const parent = await store.ticketOfThread(thread.parentThreadId);
     if (!parent || parent.stage === "done" || parent.proposed) return;
     await store.attachInner(parent.id, threadId);
+    await autoMode.applyForThread(threadId, { projectId: parent.projectId });
   });
 }
 
@@ -104,6 +106,7 @@ export async function handleEvent(job) {
       if (job.threadId) await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
     }
     if (job.type === "thread.created") await joinParentTicket(job.threadId);
+    if (job.type === "thread.started" && job.threadId) await autoMode.applyForThread(job.threadId);
     const turn = job.type === "thread.turn.started" || job.type === "thread.turn.ended";
     if (!turn || changed) store.touch();
   } catch (error) {

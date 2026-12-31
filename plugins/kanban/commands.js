@@ -8,6 +8,7 @@ import * as handoff from "./handoff.js";
 import * as github from "./github.js";
 import * as mode from "./mode.js";
 import * as brief from "./brief.js";
+import * as autoMode from "./auto-mode.js";
 import * as stack from "./stack.js";
 import { collectWorktreeInfo } from "./worktree.js";
 import { stage } from "./model.js";
@@ -142,7 +143,13 @@ export async function ticketCommand(job, ctx) {
     detach: () => store.detach(ctx.thread(ref)),
     remove: () => removeThread(job, ctx, ref),
     show: async () => boardData.detail((await ticket(ctx, ref)).id),
-    attach: async () => store.attach((await ticket(ctx, ref)).id, ctx.thread(rest[0]), null, ctx.flags.role ?? null),
+    attach: async () => {
+      const target = await ticket(ctx, ref);
+      const threadId = ctx.thread(rest[0]);
+      const result = await store.attach(target.id, threadId, null, ctx.flags.role ?? null);
+      await autoMode.applyForThread(threadId, { projectId: target.projectId });
+      return result;
+    },
     delete: () => deleteTicket(job, ctx, ref),
     edit: () => editTicket(ctx, ref, job),
     rank: () => rankTicket(ctx, ref),
@@ -200,6 +207,7 @@ async function newTicket(job, ctx, ref) {
     projectId: ctx.ticketContext.projectId ?? t.projectId, title: t.title, threadId: t.id, stage: ctx.flags.stage, kind, checkStart: true, proposed,
     role: ctx.flags.role ?? null, actorThreadId: job.threadId ?? null, ...ticketLimitsFromFlags(ctx.flags),
   });
+  await autoMode.applyForThread(t.id, { projectId: created.projectId ?? t.projectId });
   return { ...created, note: proposed ? `Proposed #${created.number} ${created.title} with thread ${t.id}. The person accepts it on the board.` : `Created #${created.number} ${created.title} with thread ${t.id}.` };
 }
 

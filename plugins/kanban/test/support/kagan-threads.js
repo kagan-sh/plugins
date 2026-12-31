@@ -7,6 +7,8 @@ export const state = {
   sent: [],
   pasted: [],
   spawned: [],
+  optionCalls: [],
+  optionError: null,
   unarchived: [],
   restored: [],
   reparented: [],
@@ -27,6 +29,8 @@ export function reset() {
   state.sent.length = 0;
   state.pasted.length = 0;
   state.spawned.length = 0;
+  state.optionCalls.length = 0;
+  state.optionError = null;
   state.unarchived.length = 0;
   state.restored.length = 0;
   state.reparented.length = 0;
@@ -72,6 +76,12 @@ export async function spawn(options) {
   return thread;
 }
 export async function stop(id) { await get(id); }
+export async function setOption(id, key, value) {
+  await get(id);
+  if (state.optionError) throw state.optionError;
+  state.optionCalls.push({ id, key, value });
+  return { id, key, value };
+}
 export async function send(id, text) { await get(id); state.sent.push({ id, text }); }
 export async function sendIfIdle(id, text, options = {}) {
   const thread = await get(id);
