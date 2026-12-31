@@ -8,8 +8,6 @@ export function failNext(message?: string): void;
 export function failContext(message?: string): void;
 export function openPanel(panelId: string): Promise<void>;
 export function pasteIntoThread(threadId: string, text: string): Promise<void>;
-export function send(threadId: string, text: string): Promise<void>;
-export function setChatBusy(busy: boolean): void;
 export function threadOnScreen(threadId: string): boolean;
 export function setPanelClosed(closed: boolean): void;
 export function writeClipboardPng(base64: string): void;
@@ -31,7 +29,6 @@ export function snapshot(): {
   panels: any[];
   pastes: any[];
   typed: any[];
-  chats: any[];
   clipboard: any[];
   logs: { level: string; message: string }[];
   status: { text: string; tone?: string; tooltip?: string } | null;

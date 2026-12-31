@@ -56,8 +56,9 @@ test("a page reply, a command, a note, and a picture reach the host", async () =
   host.enqueue(page(14, "apply", { name: "board", ops: [{ op: "add", element: { type: "note", text: "tidy up" } }] }));
   host.enqueue(page(11, "note", { name: "board", element: "n1" }));
   await host.until(() => host.snapshot().posted.some((item) => item.message?.reply === 11));
-  assert.equal(host.snapshot().chats[0].threadId, "thr_1");
-  assert.match(host.snapshot().chats[0].text, /Note n1: "tidy up"/);
+  assert.equal(host.snapshot().typed.length, 0);
+  assert.equal(host.snapshot().pastes[0].threadId, "thr_1");
+  assert.match(host.snapshot().pastes[0].text, /Note n1: "tidy up"/);
 
   host.enqueue({ id: "12", kind: "command", command: "open" });
   await host.until(() => host.snapshot().panels.includes("canvas"));
@@ -127,7 +128,7 @@ test("the activity strip counts the open cards on the canvas of the thread on sc
   await host.until(() => host.snapshot().status?.text === "2 cards need you");
 });
 
-test("a press goes to the chat of the agent that drew it, and into its terminal when it has none", async () => {
+test("a press goes to the terminal of the agent that drew it, and pastes when it has none", async () => {
   await start();
   host.enqueue(page(30, "open", { name: "board" }));
   host.enqueue({ id: "31", kind: "tool", name: "canvas_edit", input: { name: "board", ops: [{ op: "add", element: { type: "visual", html: "<b>x</b>" } }] }, threadId: "thr_2" });
@@ -139,16 +140,15 @@ test("a press goes to the chat of the agent that drew it, and into its terminal 
   };
   host.enqueue(press(32));
   assert.equal(await heard(32), "sent");
-  assert.equal(host.snapshot().chats[0].threadId, "thr_2");
-  host.setChatBusy(true);
+  assert.equal(host.snapshot().typed[0].threadId, "thr_2");
   host.enqueue(press(33));
   assert.equal(await heard(33), "sent");
-  assert.equal(host.snapshot().typed[0].threadId, "thr_2");
+  assert.equal(host.snapshot().typed[1].threadId, "thr_2");
   // thr_1 runs a shell: Enter would run the note as a command.
   host.enqueue(page(34, "apply", { name: "board", ops: [{ op: "add", element: { type: "note", text: "$(rm x)" } }] }));
   host.enqueue(page(35, "note", { name: "board", element: "n2" }));
   assert.equal(await heard(35), "pasted");
-  assert.equal(host.snapshot().typed.length, 1);
+  assert.equal(host.snapshot().typed.length, 2);
   assert.equal(host.snapshot().pastes[0].threadId, "thr_1");
 });
 

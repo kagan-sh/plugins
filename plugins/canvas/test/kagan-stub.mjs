@@ -12,8 +12,6 @@ const state = {
   panels: [],
   pastes: [],
   typed: [],
-  chats: [],
-  chatBusy: false,
   panelClosed: false,
   clipboard: [],
   logs: [],
@@ -68,19 +66,9 @@ export async function pasteIntoThread(threadId, text) {
   state.pastes.push({ threadId, text });
 }
 
-/** kagan/chat: a chat takes the prompt unless the test says it is busy. */
-export async function send(threadId, text) {
-  if (state.chatBusy) throw new Error("a reply is still open");
-  state.chats.push({ threadId, text });
-}
-
 /** kagan/threads: types the text and presses Enter. */
 export async function sendThread(threadId, text) {
   state.typed.push({ threadId, text });
-}
-
-export function setChatBusy(busy) {
-  state.chatBusy = busy;
 }
 
 export function setPanelClosed(closed) {
@@ -163,7 +151,6 @@ export function snapshot() {
     panels: [...state.panels],
     pastes: [...state.pastes],
     typed: [...state.typed],
-    chats: [...state.chats],
     clipboard: [...state.clipboard],
     logs: [...state.logs],
     status: state.status,
@@ -178,8 +165,6 @@ export function clear() {
   state.panels.length = 0;
   state.pastes.length = 0;
   state.typed.length = 0;
-  state.chats.length = 0;
-  state.chatBusy = false;
   state.panelClosed = false;
   state.clipboard.length = 0;
   state.logs.length = 0;
