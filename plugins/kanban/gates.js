@@ -230,9 +230,8 @@ async function runGateCheck(ticket, spec, options = {}) {
     const max = ticket.maxFixRounds ?? 2;
     if ((ticket.fixRounds ?? 0) >= max) {
       const actor = options.actorThreadId ?? null;
-      const supervisor = options.supervisorThreadId ?? null;
-      const canOverride = options.override === true && (actor === null || actor === supervisor);
-      if (!canOverride) problem = `Needs you: maximum fix rounds (${max}) reached. A person or the project supervisor can override with --override.`;
+      const canOverride = options.override === true && actor === null;
+      if (!canOverride) problem = `Needs you: maximum fix rounds (${max}) reached. Only a person can override with --override.`;
     }
   } else if (spec.type === "review-verdict") problem = await checkReviewVerdict(ticket);
   else if (spec.type === "ci-green") problem = await checkCiGreen(ticket);

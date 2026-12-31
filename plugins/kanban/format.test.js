@@ -2,7 +2,7 @@
 import { newStartProblem, USER_STORY_WARNING } from "./rules.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { boardLines, formatResult, noteTitle, prose, rulesLines, ticketLines } from "./format.js";
+import { boardLines, formatResult, helpText, noteTitle, prose, rulesLines, ticketLines } from "./format.js";
 
 const story = { kind: "story", stage: "backlog", description: "" };
 
@@ -90,4 +90,15 @@ test("a ticket detail prints ticket lines, not the rules summary", () => {
   assert.match(lines, /In review for 2 days/);
   assert.equal(lines.includes("Age warning after 14 days"), false);
   assert.match(prose({ ageWarnDays: 14, wipLimit: null }), /Age warning after 14 days/);
+});
+
+test("helpText covers commands, ticket actions and unknown commands", () => {
+  assert.match(helpText("list"), /^Usage: kg kanban list \[--project <id>\]/);
+  assert.match(helpText("move", ["--help"]), /--override/);
+  assert.match(helpText("ticket"), /kg kanban ticket start/);
+  assert.match(helpText("ticket", ["start"]), /--send/);
+  assert.match(helpText("ticket", ["nope"]), /Unknown ticket action nope/);
+  assert.match(helpText(""), /Every command accepts --help or -h/);
+  assert.match(helpText("nope"), /Unknown command nope/);
+  assert.equal(formatResult({ help: helpText("brief") }, true), `${helpText("brief")}\n`);
 });

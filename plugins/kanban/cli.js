@@ -1,5 +1,5 @@
 // @ts-check
-import { formatResult } from "./format.js";
+import { formatResult, helpText } from "./format.js";
 import { briefCommand, listCommand, modeCommand, moveCommand, reposCommand, rulesCommand, stackCommand, ticketCommand } from "./commands.js";
 
 export function parse(argv) {
@@ -7,10 +7,15 @@ export function parse(argv) {
   /** @type {Record<string, any>} */
   const flags = {};
   const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit", "reason", "supervisor", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role-profiles", "role", "budget-tokens", "max-fix-rounds", "max-handoff-rollovers", "sha", "note", "verdict", "pr", "parent-ticket", "base", "notes", "head", "timeout-minutes"]);
-  const bools = new Set(["json", "wont-do", "top", "bottom", "none", "override"]);
+  const bools = new Set(["json", "wont-do", "top", "bottom", "none", "override", "send", "help"]);
   for (let ix = 0; ix < argv.length; ix++) {
     const arg = argv[ix];
     if (arg === "--") { args.push(...argv.slice(ix + 1)); break; }
+    if (arg === "-h") {
+      if (Object.hasOwn(flags, "help")) throw new Error("Repeated option -h");
+      flags.help = true;
+      continue;
+    }
     if (!arg.startsWith("--")) { args.push(arg); continue; }
     const key = arg.slice(2);
     if (Object.hasOwn(flags, key)) throw new Error(`Repeated option ${arg}`);
@@ -36,13 +41,22 @@ function contextOf(job, parsed) {
       return projectId;
     },
     thread(ref) {
-      if (!ref && !job.threadId) throw new Error("Name a thread");
-      return ref ?? job.threadId;
+      const named = typeof ref === "string" ? ref.trim() : ref;
+      const current = typeof job.threadId === "string" ? job.threadId.trim() : job.threadId;
+      if (!named && !current) throw new Error("Name a thread or pass a thread id");
+      return named || current;
     },
   };
 }
 
 export async function execute(job, parsed = parse(job.argv)) {
+  const rawCommand = job.command === undefined || job.command === null ? "" : String(job.command);
+  const helpAlias = rawCommand === "--help" || rawCommand === "-h";
+  if (parsed.flags.help === true || rawCommand === "help" || helpAlias) {
+    const target = rawCommand === "help" ? String(parsed.args[0] ?? "") : helpAlias ? "" : rawCommand;
+    const rest = rawCommand === "help" ? parsed.args.slice(1) : parsed.args;
+    return { help: helpText(target, rest) };
+  }
   const ctx = contextOf(job, parsed);
   if (job.command === "list") return listCommand(job, ctx);
   if (job.command === "brief") return briefCommand(job, ctx);
