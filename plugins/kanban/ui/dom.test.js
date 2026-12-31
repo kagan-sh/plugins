@@ -638,6 +638,26 @@ test("markdown view renders headings, checklists, bold, code and links", async (
   assert.equal(/** @type {HTMLInputElement} */ (boxes[1]).checked, false);
 });
 
+test("checklist items wrap inline markdown in one text flex child", async () => {
+  setupDom();
+  const { markdownView } = await import(moduleUrl("./markdown.js"));
+  const view = markdownView("- [x] Verify `alpha`, `beta` and `gamma` with `delta`.\n- plain item\n", () => {});
+  const task = view.querySelector("li.md-task");
+  assert.ok(task);
+  const children = [...task.children];
+  assert.equal(children.length, 2, "only the checkbox and one wrapper are direct flex children");
+  assert.equal(children[0].tagName, "INPUT");
+  assert.equal(children[1].tagName, "SPAN");
+  assert.equal(children[1].className, "md-task-text");
+  assert.equal(task.querySelectorAll(":scope > code").length, 0);
+  const wrapper = children[1];
+  assert.deepEqual([...wrapper.querySelectorAll("code")].map((code) => code.textContent), ["alpha", "beta", "gamma", "delta"]);
+  assert.equal(wrapper.textContent, "Verify alpha, beta and gamma with delta.");
+  const plain = [...view.querySelectorAll("li")].find((item) => item.textContent === "plain item");
+  assert.ok(plain);
+  assert.equal(plain.querySelector(".md-task-text"), null);
+});
+
 
 async function realBoardState(seed, overrides = {}) {
   const projectId = `prj_page_${Math.random().toString(36).slice(2, 8)}`;

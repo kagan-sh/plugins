@@ -58,8 +58,13 @@ function blockNodes(blocks, onLink) {
           box.checked = item.checked;
           box.setAttribute("aria-label", item.checked ? "Done" : "Not done");
           row.append(box);
+          const text = document.createElement("span");
+          text.className = "md-task-text";
+          text.append(...inlineNodes(item.children, onLink));
+          row.append(text);
+        } else {
+          row.append(...inlineNodes(item.children, onLink));
         }
-        row.append(...inlineNodes(item.children, onLink));
         list.append(row);
       }
       return [list];
