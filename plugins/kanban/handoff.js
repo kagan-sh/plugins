@@ -5,7 +5,7 @@ import * as threads from "kagan/threads";
 import { log, openThread, pasteIntoThread, settings, toast } from "kagan/host";
 import { personaBody } from "./personas.js";
 import { moveScope, planHandoff, resolveHandoffOptions, threadStartupInput, withSettleStep } from "./model.js";
-import { authoritativeState, composeHandoffBody, extractHandoff, handoffResumes, handoffSection, successorPrompt } from "./handoff-model.js";
+import { authoritativeState, composeHandoffBody, extractHandoff, handoffResumes, handoffSection, successorPrompt, supervisorHandoffSummary, supervisorSuccessorPrompt } from "./handoff-model.js";
 import * as store from "./store.js";
 import * as handoffStore from "./store-handoff.js";
 import * as effects from "./effects.js";
@@ -93,10 +93,11 @@ async function stateForTicket(ticket) {
   return { worktree, moveScope: scope, prChecks: checks };
 }
 
-/** @param {any} ticket @param {any} thread @param {{persona?: string | null, prompt?: string, personaText?: string, announce?: boolean, progress?: Record<string, boolean>, onProgress?: (progress: Record<string, boolean>) => Promise<void> | void}} [options] */
+/** @param {any} ticket @param {any} thread @param {{persona?: string | null, role?: string | null, prompt?: string, personaText?: string, announce?: boolean, autoSend?: boolean, progress?: Record<string, boolean>, onProgress?: (progress: Record<string, boolean>) => Promise<void> | void}} [options] */
 async function settleSpawnedThread(ticket, thread, options = {}) {
   const persona = options.persona ?? null;
   const role = options.role ?? null;
+  const autoSend = options.autoSend === true;
   let progress = { ...(options.progress ?? {}) };
   const save = async (step) => {
     progress = withSettleStep(progress, step);
@@ -124,22 +125,107 @@ async function settleSpawnedThread(ticket, thread, options = {}) {
     await openThread(thread.id);
     await save("opened");
   }
-  if (!progress.pasted) {
+  if (!progress.pasted && !progress.sent) {
     const personaText = options.personaText !== undefined ? options.personaText : await personaBody(persona);
     const input = threadStartupInput({ personaText, prompt: options.prompt ?? "", ticketId: ticket.id });
-    // The person presses Enter, so a pasted handoff never counts as sent work.
-    await pasteIntoThread(thread.id, input);
-    await telemetry.markPromptInjected(thread.id, { ticketId: ticket.id, projectId: ticket.projectId });
-    await save("pasted");
+    if (autoSend) {
+      // Autonomous rollover and explicit send commands start work without a manual Enter.
+      await threads.send(thread.id, input);
+      await telemetry.markPromptInjected(thread.id, { ticketId: ticket.id, projectId: ticket.projectId });
+      await save("sent");
+    } else {
+      // The person presses Enter, so a pasted handoff never counts as sent work.
+      await pasteIntoThread(thread.id, input);
+      await telemetry.markPromptInjected(thread.id, { ticketId: ticket.id, projectId: ticket.projectId });
+      await save("pasted");
+    }
   }
-  if (options.announce !== false && !progress.toasted) {
+  if (!autoSend && options.announce !== false && !progress.toasted) {
     await toast(`Started #${ticket.number}. Press Enter in the new thread to send the pasted prompt.`);
     await save("toasted");
   }
   return progress;
 }
 
-/** @param {any} ticket @param {{persona?: string | null, prompt?: string, role?: string | null, onSpawned?: (thread: any) => Promise<void> | void, progress?: Record<string, boolean>, onProgress?: (progress: Record<string, boolean>) => Promise<void> | void}} [options] */
+/** Spawns a project supervisor successor with the supervisor role profile and its environment. */
+export async function spawnSupervisorThread(projectId, options = {}) {
+  const rules = await store.boardRules(projectId);
+  const profile = resolveRoleProfile(rules.roleProfiles, "supervisor");
+  const project = await threads.project(projectId);
+  const spawnOptions = profile?.options ?? null;
+  const program = String(profile?.program || settings().defaultProgram || "claude");
+  const environment = project.kind === "personal" ? { kind: "personal" } : { kind: "project-default" };
+  const title = options.title ?? `Supervisor: ${project.name ?? projectId}`;
+  return threads.spawn({
+    projectId,
+    program,
+    ...(profile?.link ? { link: profile.link } : {}),
+    ...(spawnOptions ? { options: spawnOptions } : {}),
+    title,
+    environment,
+    metadata: {
+      kanbanRole: "supervisor",
+      role: "supervisor",
+      kanbanSupervisorProjectId: projectId,
+      ...(options.sourceThreadId ? { kanbanPreviousSupervisorThreadId: String(options.sourceThreadId) } : {}),
+    },
+  });
+}
+
+/** Opens and dispatches the supervisor's startup prompt, sending or pasting per autoSend. */
+export async function settleSupervisorThread(thread, options = {}) {
+  const projectId = String(options.projectId ?? "");
+  const autoSend = options.autoSend === true;
+  const personaText = options.personaText ?? null;
+  const prompt = options.prompt ?? "";
+  if (options.open !== false) await openThread(thread.id);
+  const parts = [];
+  if (personaText && String(personaText).trim()) parts.push(String(personaText).trim());
+  if (prompt && String(prompt).trim()) parts.push(String(prompt).trim());
+  parts.push(`Run \`kg kanban brief --project ${projectId} --json\` first.`);
+  const input = parts.join("\n\n");
+  if (autoSend) await threads.send(thread.id, input);
+  else await pasteIntoThread(thread.id, input);
+  await telemetry.markPromptInjected(thread.id, { projectId });
+  if (!autoSend && options.announce !== false) {
+    await toast("Started the project supervisor. Press Enter in the new thread to send the pasted prompt.");
+  }
+  return input;
+}
+
+/** Latest `## Handoff` from the supervisor's output, or a structured fallback summary. */
+export async function collectSupervisorHandoff(threadId, options = {}) {
+  const snippets = [];
+  try {
+    const response = await threads.output(threadId);
+    const output = String(response?.output ?? "");
+    if (output.trim()) snippets.push(output);
+  } catch {
+    // Scrollback may be unavailable; the last assistant message or fallback still works.
+  }
+  if (options.lastAssistantText && String(options.lastAssistantText).trim()) {
+    snippets.push(String(options.lastAssistantText));
+  }
+  for (const snippet of snippets) {
+    const extracted = extractHandoff(snippet);
+    if (extracted.structured) return extracted.text;
+  }
+  return supervisorHandoffSummary({
+    projectId: options.projectId ?? "",
+    threadId,
+    usedTokens: options.usedTokens ?? 0,
+    contextSize: options.contextSize ?? 0,
+    ratio: options.ratio ?? 0,
+    mode: options.mode ?? null,
+  });
+}
+
+/** Builds the replacement supervisor's startup prompt from its handoff text. */
+export function supervisorPrompt(projectId, handoffText, options = {}) {
+  return supervisorSuccessorPrompt(projectId, handoffText, options);
+}
+
+/** @param {any} ticket @param {{persona?: string | null, prompt?: string, role?: string | null, autoSend?: boolean, onSpawned?: (thread: any) => Promise<void> | void, progress?: Record<string, boolean>, onProgress?: (progress: Record<string, boolean>) => Promise<void> | void}} [options] */
 export async function spawnForTicket(ticket, options = {}) {
   const personaText = await personaBody(options.persona);
   const requestedRole = options.role ?? (options.persona && settings().personaReview && options.persona === settings().personaReview ? "reviewer" : "writer");
@@ -193,6 +279,7 @@ export async function spawnForTicket(ticket, options = {}) {
     role,
     prompt: options.prompt ?? "",
     personaText,
+    autoSend: options.autoSend === true,
     announce: true,
     progress: options.progress,
     onProgress: options.onProgress,
@@ -383,14 +470,13 @@ async function finishSuccessorInner(id, job) {
     await saveJob(id, job, "failed", "Stale handoff window: a newer window has started");
     throw new Error("Stale handoff window: a newer window has started");
   }
-  if (rollover?.auto && job.modeEpoch != null) {
-    const projectMode = await mode.getMode(ticket.projectId);
-    if (projectMode.modeEpoch !== Number(job.modeEpoch)) {
-      const message = `Mode changed since this action was queued (epoch ${job.modeEpoch} -> ${projectMode.modeEpoch})`;
-      await saveJob(id, job, "failed", message);
-      throw new Error(message);
-    }
+  const projectMode = await mode.getMode(ticket.projectId);
+  if (rollover?.auto && job.modeEpoch != null && projectMode.modeEpoch !== Number(job.modeEpoch)) {
+    const message = `Mode changed since this action was queued (epoch ${job.modeEpoch} -> ${projectMode.modeEpoch})`;
+    await saveJob(id, job, "failed", message);
+    throw new Error(message);
   }
+  const autoSend = Boolean(rollover?.auto) && projectMode.mode === "auto";
   const progress = await handoffStore.readSettleProgress(id, job.windowId ?? null);
   const text = comments.map(comment => comments.length > 1 ? `### From ${comment.thread_id}\n\n${comment.body}` : comment.body).join("\n\n");
   const state = await stateForTicket(ticket);
@@ -410,6 +496,7 @@ async function finishSuccessorInner(id, job) {
         persona: job.persona,
         role: job.role ?? null,
         prompt,
+        autoSend,
         progress,
         onProgress: (nextProgress) => handoffStore.writeSettleProgress(id, nextProgress, job.windowId ?? null),
         onSpawned: async (thread) => {
@@ -426,6 +513,7 @@ async function finishSuccessorInner(id, job) {
       persona: job.persona,
       role: job.role ?? null,
       prompt,
+      autoSend,
       progress,
       onProgress: (nextProgress) => handoffStore.writeSettleProgress(id, nextProgress, job.windowId ?? null),
     });

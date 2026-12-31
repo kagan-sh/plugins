@@ -4,6 +4,7 @@ import { query, run } from "kagan/database";
 import { settings } from "kagan/host";
 import * as threads from "kagan/threads";
 import * as store from "./store.js";
+import { normalizeEventType } from "./events.js";
 
 export const ROLLOVER_DEFAULTS = {
   handoffWarnRatio: 0.35,
@@ -193,7 +194,7 @@ export async function recordTurnEvent(threadId, type, data = {}) {
   await store.ready();
   await ensureRow(threadId);
   const now = Date.now();
-  const kind = String(type ?? "").replace(/^thread\./, "");
+  const kind = normalizeEventType(type).replace(/^thread\./, "");
   if (kind === "turn.started" || kind === "started") {
     await run("UPDATE thread_telemetry SET busy = 1, last_event = ?, last_turn_started_at = ?, updated_at = ? WHERE thread_id = ?", [String(type), now, now, threadId]);
   } else if (kind === "turn.ended") {
