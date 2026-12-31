@@ -2,7 +2,7 @@
 // Pure board and list view-model helpers shared by the pages and tests.
 import { STAGES, needsYou, sortColumn, threadMatches, ticketMatches, commentWhen } from "./model.js";
 
-export const HANDING_OFF = new Set(["handing-off", "running"]);
+export const HANDING_OFF = new Set(["handing-off", "running", "requested", "collecting", "spawning", "verifying"]);
 export const STATUS_WORD = {
   pending: "Pending",
   idle: "Idle",

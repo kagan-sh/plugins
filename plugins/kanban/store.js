@@ -1,5 +1,6 @@
 // @ts-check
-import { KINDS, BUG_TEMPLATE, isGated, startProblem, newStartProblem } from "./rules.js";
+import { KINDS, BUG_TEMPLATE, isGated, startProblem, newStartProblem, stageInvariantProblem } from "./rules.js";
+import * as gates from "./gates.js";
 import { migrate, query, run, transaction } from "kagan/database";
 import * as threads from "kagan/threads";
 import { stage, text, rankFor, rankOrder, failInterruptedHandoff, moveScope, pendingScopeProblem, linkProblem, backlogRank } from "./model.js";
@@ -51,6 +52,40 @@ export const MIGRATIONS = [
   `CREATE INDEX ticket_thread_ticket ON ticket_thread(ticket_id)`,
   `CREATE INDEX handoff_source_thread ON handoff_source(thread_id)`,
   `CREATE INDEX ticket_project_stage ON ticket(project_id, stage)`,
+  // Track 3B: project supervisor modes, effect ledger, telemetry, gates, roles and review verdicts.
+  `CREATE TABLE project_mode (project_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'manual' CHECK(mode IN ('manual','supervised','auto')), mode_epoch INTEGER NOT NULL DEFAULT 0, supervisor_thread_id TEXT, updated_at INTEGER NOT NULL)`,
+  `CREATE TABLE mode_transition (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, mode TEXT NOT NULL, mode_epoch INTEGER NOT NULL, supervisor_thread_id TEXT, reason TEXT, actor_thread_id TEXT, at INTEGER NOT NULL)`,
+  `CREATE INDEX mode_transition_project ON mode_transition(project_id, id)`,
+  `CREATE TABLE effect_ledger (effect_id TEXT PRIMARY KEY, ticket_id TEXT REFERENCES ticket(id) ON DELETE CASCADE, project_id TEXT NOT NULL, kind TEXT NOT NULL, mode_epoch INTEGER, status TEXT NOT NULL CHECK(status IN ('pending','running','done','failed')), attempts INTEGER NOT NULL DEFAULT 0, last_attempt_at INTEGER, result_json TEXT, error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+  `CREATE INDEX effect_ledger_ticket ON effect_ledger(ticket_id, kind)`,
+  `CREATE TABLE thread_telemetry (thread_id TEXT PRIMARY KEY, ticket_id TEXT REFERENCES ticket(id) ON DELETE CASCADE, project_id TEXT NOT NULL, role TEXT, used_tokens INTEGER NOT NULL DEFAULT 0, context_size INTEGER NOT NULL DEFAULT 0, context_pct REAL, last_usage_at INTEGER, last_event TEXT, last_seq INTEGER, last_assistant_text TEXT, last_assistant_seq INTEGER, last_outcome TEXT, last_error TEXT, busy INTEGER NOT NULL DEFAULT 0, idle_since INTEGER, waiting_since INTEGER, last_turn_started_at INTEGER, last_turn_ended_at INTEGER, injected_at INTEGER, prompt_pending_turn INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`,
+  `CREATE INDEX thread_telemetry_ticket ON thread_telemetry(ticket_id)`,
+  `ALTER TABLE ticket ADD COLUMN gates_json TEXT`,
+  `ALTER TABLE ticket ADD COLUMN budget_tokens INTEGER`,
+  `ALTER TABLE ticket ADD COLUMN max_fix_rounds INTEGER NOT NULL DEFAULT 2`,
+  `ALTER TABLE ticket ADD COLUMN max_handoff_rollovers INTEGER NOT NULL DEFAULT 3`,
+  `ALTER TABLE ticket ADD COLUMN rollover_json TEXT`,
+  `ALTER TABLE ticket ADD COLUMN fix_rounds INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE ticket ADD COLUMN handoff_rollovers INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE ticket ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE ticket ADD COLUMN budget_limited INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE ticket ADD COLUMN blocked_reason TEXT`,
+  `ALTER TABLE ticket ADD COLUMN blocker_history TEXT`,
+  `ALTER TABLE board_rules ADD COLUMN gates_json TEXT`,
+  `ALTER TABLE board_rules ADD COLUMN handoff_warn_ratio REAL`,
+  `ALTER TABLE board_rules ADD COLUMN handoff_turn_end_ratio REAL`,
+  `ALTER TABLE board_rules ADD COLUMN handoff_hard_ratio REAL`,
+  `ALTER TABLE board_rules ADD COLUMN handoff_reserve_tokens INTEGER`,
+  `ALTER TABLE board_rules ADD COLUMN handoff_scope TEXT`,
+  `ALTER TABLE board_rules ADD COLUMN handoff_role_overrides TEXT`,
+  `ALTER TABLE ticket_thread ADD COLUMN role TEXT NOT NULL DEFAULT 'writer'`,
+  `ALTER TABLE handoff ADD COLUMN window_id TEXT`,
+  `ALTER TABLE handoff ADD COLUMN source_seq INTEGER`,
+  `ALTER TABLE handoff ADD COLUMN mode_epoch INTEGER`,
+  `CREATE TABLE review_verdict (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL REFERENCES ticket(id) ON DELETE CASCADE, thread_id TEXT, verdict TEXT NOT NULL, head_sha TEXT, note TEXT, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX review_verdict_ticket ON review_verdict(ticket_id, id)`,
+  `ALTER TABLE handoff ADD COLUMN role TEXT`,
+  `ALTER TABLE handoff_source ADD COLUMN window_id TEXT`,
 ];
 
 // A released version edited these two statements in place, so a board that opened before the
@@ -79,7 +114,7 @@ export function ready() {
 }
 
 async function failInterruptedHandoffs() {
-  const rows = await query("SELECT * FROM handoff WHERE status IN ('running', 'handing-off')", []);
+  const rows = await query("SELECT * FROM handoff WHERE status IN ('running', 'handing-off', 'requested', 'collecting', 'spawning', 'verifying')", []);
   for (const row of rows) {
     const next = failInterruptedHandoff(row);
     await run("UPDATE handoff SET status = ?, error = ? WHERE ticket_id = ?", [next.status, next.error, row.ticket_id]);
@@ -128,6 +163,11 @@ export async function kvJson(key, fallback) {
   }
 }
 
+function parseJson(raw, fallback) {
+  if (raw == null || raw === "") return fallback;
+  try { return JSON.parse(String(raw)); } catch { return fallback; }
+}
+
 export function ticket(row) {
   return {
     id: String(row.id), projectId: String(row.project_id), number: Number(row.number), title: String(row.title), stage: String(row.stage),
@@ -135,6 +175,14 @@ export function ticket(row) {
     issue: row.issue_repo ? { repo: row.issue_repo, number: row.issue_number, url: row.issue_url } : null,
     kind: row.kind == null ? null : String(row.kind), resolution: row.resolution == null ? "done" : String(row.resolution),
     stageAt: row.stage_at == null ? null : Number(row.stage_at), rank: row.rank == null ? null : Number(row.rank),
+    gates: parseJson(row.gates_json, null), budgetTokens: row.budget_tokens == null ? null : Number(row.budget_tokens),
+    maxFixRounds: row.max_fix_rounds == null ? 2 : Number(row.max_fix_rounds),
+    maxHandoffRollovers: row.max_handoff_rollovers == null ? 3 : Number(row.max_handoff_rollovers),
+    rollover: parseJson(row.rollover_json, null), fixRounds: row.fix_rounds == null ? 0 : Number(row.fix_rounds),
+    handoffRollovers: row.handoff_rollovers == null ? 0 : Number(row.handoff_rollovers),
+    tokensUsed: row.tokens_used == null ? 0 : Number(row.tokens_used), budgetLimited: Boolean(row.budget_limited),
+    blockedReason: row.blocked_reason == null || String(row.blocked_reason).trim() === "" ? null : String(row.blocked_reason),
+    blockerHistory: parseJson(row.blocker_history, []),
     createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
   };
 }
@@ -170,17 +218,61 @@ export async function resolveTicket(ref, context) {
   return own;
 }
 
+export const HANDOFF_STATUSES = ["idle", "requested", "collecting", "spawning", "verifying", "awaiting-archive", "done", "failed"];
+export const LEGACY_HANDOFF_STATUS = { "handing-off": "collecting", running: "collecting" };
+
+export function normalizeHandoffStatus(status) {
+  const raw = String(status ?? "");
+  return LEGACY_HANDOFF_STATUS[raw] ?? raw;
+}
+
 export function handoffRecord(row) {
   if (!row) return null;
   const error = row.error == null || String(row.error).trim() === "" ? null : String(row.error);
   return {
-    status: String(row.status ?? ""),
+    status: normalizeHandoffStatus(row.status),
     error,
     persona: row.persona == null ? null : String(row.persona),
     prompt: row.prompt == null ? "" : String(row.prompt),
     consolidate: Number(row.consolidate) === 1,
     nextThreadId: row.next_thread_id == null || row.next_thread_id === "" ? null : String(row.next_thread_id),
+    windowId: row.window_id == null || row.window_id === "" ? null : String(row.window_id),
+    sourceSeq: row.source_seq == null ? 0 : Number(row.source_seq),
+    modeEpoch: row.mode_epoch == null ? 0 : Number(row.mode_epoch),
+    role: row.role == null || row.role === "" ? null : String(row.role),
   };
+}
+
+export const THREAD_ROLES = ["writer", "reviewer", "supervisor"];
+
+function ticketLimits(input = {}) {
+  /** @type {{budgetTokens?: number | null, maxFixRounds?: number, maxHandoffRollovers?: number}} */
+  const out = {};
+  if (input.budgetTokens !== undefined) {
+    if (input.budgetTokens === null || input.budgetTokens === "") out.budgetTokens = null;
+    else {
+      const value = Number(input.budgetTokens);
+      if (!Number.isInteger(value) || value < 0) throw new Error("Token budget must be a whole number, or none");
+      out.budgetTokens = value;
+    }
+  }
+  if (input.maxFixRounds !== undefined) {
+    const value = Number(input.maxFixRounds);
+    if (!Number.isInteger(value) || value < 0 || value > 999) throw new Error("Maximum fix rounds must be a whole number from 0 to 999");
+    out.maxFixRounds = value;
+  }
+  if (input.maxHandoffRollovers !== undefined) {
+    const value = Number(input.maxHandoffRollovers);
+    if (!Number.isInteger(value) || value < 0 || value > 999) throw new Error("Maximum handoff rollovers must be a whole number from 0 to 999");
+    out.maxHandoffRollovers = value;
+  }
+  return out;
+}
+
+function roleValue(role) {
+  if (role == null || role === "") return null;
+  if (!THREAD_ROLES.includes(role)) throw new Error("Thread role must be writer, reviewer, or supervisor");
+  return role;
 }
 
 export function createTicket(input) { return serial(() => createTicketInner(input)); }
@@ -216,26 +308,81 @@ export async function createTicketInner(input) {
     params: [id, input.projectId, title, wanted, description, input.proposed ? 1 : 0, input.issue?.repo ?? null, input.issue?.number ?? null, input.issue?.url ?? null, now, now, kind, now, wanted, parentId, input.projectId],
   }];
   statements.push({ sql: "INSERT INTO stage_history (ticket_id, stage, resolution, at) VALUES (?, ?, 'done', ?)", params: [id, wanted, now] });
+  const limits = ticketLimits(input);
+  if (limits.budgetTokens !== undefined) {
+    statements.push({ sql: "UPDATE ticket SET budget_tokens = ? WHERE id = ?", params: [limits.budgetTokens, id] });
+  }
+  if (limits.maxFixRounds !== undefined) {
+    statements.push({ sql: "UPDATE ticket SET max_fix_rounds = ? WHERE id = ?", params: [limits.maxFixRounds, id] });
+  }
+  if (limits.maxHandoffRollovers !== undefined) {
+    statements.push({ sql: "UPDATE ticket SET max_handoff_rollovers = ? WHERE id = ?", params: [limits.maxHandoffRollovers, id] });
+  }
+  if (input.gates !== undefined) {
+    statements.push({ sql: "UPDATE ticket SET gates_json = ? WHERE id = ?", params: [input.gates === null ? null : JSON.stringify(input.gates), id] });
+  }
   for (const blockerId of input.blockerIds ?? []) {
     const blocker = await ticketRow(blockerId);
     if (blocker.projectId !== input.projectId) throw new Error("A blocker has to be a ticket in the same project");
     if (blocker.proposed) throw new Error("Accept a ticket before it can block another");
     statements.push({ sql: "INSERT INTO ticket_block (blocked_id, blocker_id) VALUES (?, ?)", params: [id, blocker.id] });
   }
-  if (input.threadId) statements.push({ sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona) VALUES (?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, archived_by_done = 0", params: [input.threadId, id, input.persona ?? null] });
+  if (input.threadId) statements.push({ sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0", params: [input.threadId, id, input.persona ?? null, roleValue(input.role) ?? "writer"] });
   await transaction(statements);
   touch();
   return ticketRow(id);
 }
 
-export function attach(id, threadId, persona = null) { return serial(() => attachInner(id, threadId, persona)); }
-export async function attachInner(id, threadId, persona = null) {
+export function attach(id, threadId, persona = null, role = null) { return serial(() => attachInner(id, threadId, persona, role)); }
+export async function attachInner(id, threadId, persona = null, role = null) {
   const t = await ticketRow(id);
   if (t.proposed || t.stage === "done") throw new Error("Accept or reopen the ticket before attaching a thread");
   const thread = await threads.get(threadId);
   if (thread.projectId !== t.projectId) throw new Error("Attach a thread from the same project as the ticket");
-  await run("INSERT INTO ticket_thread(thread_id, ticket_id, persona) VALUES (?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, archived_by_done = 0", [threadId, id, persona]);
+  const wantedRole = roleValue(role);
+  const existing = await query("SELECT role FROM ticket_thread WHERE thread_id = ?", [threadId]);
+  const finalRole = wantedRole ?? (existing[0]?.role == null ? "writer" : String(existing[0].role));
+  if (finalRole !== "reviewer" && ["active", "starting", "stopping", "pending"].includes(String(thread.status))) {
+    const conflict = await activeWriterConflict(id, threadId);
+    if (conflict) throw new Error(`Single-active-writer invariant: ${conflict} is already writing on this ticket worktree (reviewers are exempt).`);
+  }
+  await run("INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0", [threadId, id, persona, finalRole]);
   touch();
+}
+
+/** The role a thread holds on its ticket, or null when the thread is not attached. */
+
+/** Another live, active writer on the same ticket, or null. Reviewers are exempt. */
+export async function activeWriterConflict(ticketId, exceptThreadId = null) {
+  const links = await query("SELECT thread_id, role FROM ticket_thread WHERE ticket_id = ?", [ticketId]);
+  for (const link of links) {
+    const otherId = String(link.thread_id);
+    if (otherId === exceptThreadId) continue;
+    const role = link.role == null ? "writer" : String(link.role);
+    if (role === "reviewer") continue;
+    const thread = await readThread(otherId).catch(() => null);
+    if (!thread || thread.archivedAt !== null) continue;
+    if (["active", "starting", "stopping", "pending"].includes(String(thread.status))) return otherId;
+  }
+  return null;
+}
+
+export async function threadRole(threadId) {
+  await ready();
+  const rows = await query("SELECT role FROM ticket_thread WHERE thread_id = ?", [threadId]);
+  if (!rows.length) return null;
+  return rows[0].role == null ? "writer" : String(rows[0].role);
+}
+
+export async function setThreadRole(threadId, role) {
+  return serial(async () => {
+    await ready();
+    const value = roleValue(role);
+    if (!value) throw new Error("Thread role must be writer, reviewer, or supervisor");
+    const { changes } = await run("UPDATE ticket_thread SET role = ? WHERE thread_id = ?", [value, threadId]);
+    if (!changes) throw new Error(`${threadId} is not on a ticket`);
+    touch();
+  });
 }
 export function detach(threadId) {
   return serial(async () => { await ready(); await run("DELETE FROM ticket_thread WHERE thread_id = ?", [threadId]); touch(); });
@@ -250,7 +397,24 @@ export function editTicket(id, fields) {
     const kind = fields.kind === undefined ? t.kind : fields.kind;
     if (kind !== null && !KINDS.includes(kind)) throw new Error("Kind must be story, bug, or task");
     if (fields.kind === "bug" && !description.trim()) description = BUG_TEMPLATE;
-    await run("UPDATE ticket SET title = ?, description = ?, kind = ?, updated_at = ? WHERE id = ?", [text(fields.title ?? t.title, "Title"), description, kind, Date.now(), id]);
+    const limits = ticketLimits(fields);
+    const update = [
+      "title = ?", "description = ?", "kind = ?", "updated_at = ?",
+    ];
+    const params = [text(fields.title ?? t.title, "Title"), description, kind, Date.now()];
+    if (limits.budgetTokens !== undefined) { update.push("budget_tokens = ?"); params.push(limits.budgetTokens); }
+    if (limits.maxFixRounds !== undefined) { update.push("max_fix_rounds = ?"); params.push(limits.maxFixRounds); }
+    if (limits.maxHandoffRollovers !== undefined) { update.push("max_handoff_rollovers = ?"); params.push(limits.maxHandoffRollovers); }
+    if (fields.gates !== undefined) {
+      if (fields.gates !== null) {
+        if (typeof fields.gates !== "object" || Array.isArray(fields.gates)) throw new Error("Gates must be an object by transition");
+        gates.normalizeGateConfig(fields.gates);
+      }
+      update.push("gates_json = ?");
+      params.push(fields.gates === null ? null : JSON.stringify(fields.gates));
+    }
+    params.push(id);
+    await run(`UPDATE ticket SET ${update.join(", ")} WHERE id = ?`, params);
     touch();
     return ticketRow(id);
   });
@@ -270,12 +434,16 @@ async function scopeTicket(id) {
   return { ...t, links: links.map(link => ({ threadId: String(link.thread_id) })), blockedBy: blockedBy.map(row => ({ id: String(row.id), stage: String(row.stage) })) };
 }
 
-export function proposeMove(id, wanted) {
+export function proposeMove(id, wanted, options = {}) {
   return serial(async () => {
     const t = await ticketRow(id);
     if (t.proposed) throw new Error("Accept the proposed ticket before proposing a move");
     const next = stage(wanted);
     if (next === t.stage) throw new Error(`#${t.number} is already in ${next}`);
+    const supervisorRows = await query("SELECT supervisor_thread_id FROM project_mode WHERE project_id = ?", [t.projectId]);
+    const supervisorThreadId = supervisorRows[0]?.supervisor_thread_id ? String(supervisorRows[0].supervisor_thread_id) : null;
+    const invariant = stageInvariantProblem(t.stage, next, { resolution: "done", actorThreadId: options.actorThreadId ?? null, supervisorThreadId });
+    if (invariant) throw new Error(invariant);
     const problem = isGated(t.stage, next, "done") ? startProblem(t) : null;
     if (problem) throw new Error(`Can't start #${t.number}: ${problem}.`);
     await run("UPDATE ticket SET pending_stage = ?, pending_scope = ? WHERE id = ?", [next, moveScope(await scopeTicket(id)), id]);
@@ -291,7 +459,7 @@ export function dismissMove(id) {
   });
 }
 
-export function moveTicket(id, wanted, resolution = "done") {
+export function moveTicket(id, wanted, resolution = "done", options = {}) {
   return serial(async () => {
     stage(wanted);
     if (resolution !== "done" && resolution !== "wont-do") throw new Error("Unknown resolution");
@@ -302,8 +470,22 @@ export function moveTicket(id, wanted, resolution = "done") {
       const problem = pendingScopeProblem(await scopeTicket(id));
       if (problem) throw new Error(problem);
     }
-    const problem = isGated(t.stage, wanted, resolution) ? startProblem(t) : null;
-    if (problem) throw new Error(`Can't start #${t.number}: ${problem}.`);
+    const supervisorRow = await query("SELECT supervisor_thread_id FROM project_mode WHERE project_id = ?", [t.projectId]);
+    const supervisorThreadId = supervisorRow[0]?.supervisor_thread_id ? String(supervisorRow[0].supervisor_thread_id) : null;
+    const actorThreadId = options.actorThreadId ?? null;
+    if (t.stage !== wanted) {
+      const invariant = stageInvariantProblem(t.stage, wanted, { resolution, actorThreadId, supervisorThreadId });
+      if (invariant) throw new Error(invariant);
+      if (!(wanted === "done" && resolution === "wont-do")) {
+        const gateProblem = await gates.checkTransition(t, t.stage, wanted, { actorThreadId, supervisorThreadId, override: options.override === true });
+        if (gateProblem) {
+          if (/^Needs you:/.test(gateProblem)) await run("UPDATE ticket SET blocked_reason = ?, updated_at = ? WHERE id = ?", [gateProblem, Date.now(), id]);
+          throw new Error(gateProblem);
+        }
+      }
+    } else if (resolution === "done" && wanted === "done") {
+      // Retrying Done to finish archiving is allowed; the ticket stays where it is.
+    }
     const links = await query("SELECT * FROM ticket_thread WHERE ticket_id = ?", [id]);
     const archive = [];
     if (wanted === "done") {
@@ -312,41 +494,6 @@ export function moveTicket(id, wanted, resolution = "done") {
       for (const thread of read) {
         if (thread && thread.archivedAt === null) archive.push(thread.id);
       }
-    }
-    if (t.stage === "done" && wanted !== "done") {
-      const restore = [];
-      for (const link of links.filter(l => l.archived_by_done)) {
-        const threadId = String(link.thread_id);
-        const thread = await readThread(threadId);
-        if (!thread) { await run("DELETE FROM ticket_thread WHERE thread_id = ?", [threadId]); continue; }
-        // The mark can outlive a move that died before its archive, so a live thread is left alone.
-        if (thread.archivedAt !== null) restore.push(thread);
-      }
-      const byId = new Map(restore.map(thread => [String(thread.id), thread]));
-      const ordered = [];
-      const placed = new Set();
-      const place = (thread) => {
-        const id = String(thread.id);
-        if (placed.has(id)) return;
-        const owner = thread.lifecycleOwnerThreadId ? byId.get(String(thread.lifecycleOwnerThreadId)) : null;
-        if (owner) place(owner);
-        placed.add(id);
-        ordered.push(thread);
-      };
-      for (const thread of restore) place(thread);
-      for (const thread of ordered) {
-        const threadId = String(thread.id);
-        try {
-          if (thread.environmentId) {
-            const env = await threads.environment(thread.environmentId);
-            if (env.status === "destroyed" || env.status === "error") await threads.restoreEnvironment(threadId);
-          }
-          await threads.unarchive(threadId);
-        } catch (error) {
-          throw new Error(`Couldn't restore thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
-      await run("UPDATE ticket_thread SET archived_by_done = 0 WHERE ticket_id = ?", [id]);
     }
     const now = Date.now();
     const kept = wanted === "done" ? resolution : "done";
@@ -358,9 +505,11 @@ export function moveTicket(id, wanted, resolution = "done") {
       statements.push(
         { sql: "DELETE FROM handoff WHERE ticket_id = ?", params: [id] },
         { sql: "DELETE FROM kv WHERE key = ?", params: [`handoff-settle:${id}`] },
+        { sql: "DELETE FROM effect_ledger WHERE ticket_id = ? AND kind IN ('settle', 'handoff', 'spawn', 'reparent', 'wrap-up')", params: [id] },
       );
     }
-    statements.push({ sql: "UPDATE ticket SET stage_at = CASE WHEN stage = ? THEN stage_at ELSE ? END, stage = ?, resolution = ?, pending_stage = NULL, pending_scope = NULL, rank = CASE WHEN ? = 'backlog' AND rank IS NULL THEN (SELECT COALESCE(MAX(other.rank), 0) + 1 FROM ticket other WHERE other.project_id = ticket.project_id) ELSE rank END, updated_at = ? WHERE id = ?", params: [wanted, now, wanted, kept, wanted, now, id] });
+    const fixRound = t.stage === "review" && wanted === "in-progress";
+    statements.push({ sql: `UPDATE ticket SET stage_at = CASE WHEN stage = ? THEN stage_at ELSE ? END, stage = ?, resolution = ?, pending_stage = NULL, pending_scope = NULL, fix_rounds = fix_rounds + ?, blocked_reason = CASE WHEN ? = 1 THEN NULL ELSE blocked_reason END, rank = CASE WHEN ? = 'backlog' AND rank IS NULL THEN (SELECT COALESCE(MAX(other.rank), 0) + 1 FROM ticket other WHERE other.project_id = ticket.project_id) ELSE rank END, updated_at = ? WHERE id = ?`, params: [wanted, now, wanted, kept, fixRound ? 1 : 0, options.override === true ? 1 : 0, wanted, now, id] });
     if (t.stage !== wanted || t.resolution !== kept) statements.push({ sql: "INSERT INTO stage_history (ticket_id, stage, resolution, at) VALUES (?, ?, ?, ?)", params: [id, wanted, kept, now] });
     await transaction(statements);
     const moved = await ticketRow(id);
@@ -390,6 +539,31 @@ export function moveTicket(id, wanted, resolution = "done") {
     return notes.length ? { ...moved, warning: notes.join("\n") } : moved;
   });
 }
+
+/** A Done ticket is locked; follow-ups are new Backlog tickets that point back at it. */
+export function followupTicket(doneId, input = {}) {
+  return serial(async () => {
+    const parent = await ticketRow(doneId);
+    if (parent.stage !== "done") throw new Error(`#${parent.number} is not Done yet. Add a regular ticket instead.`);
+    const kind = input.kind ?? "task";
+    return createTicketInner({
+      projectId: parent.projectId,
+      title: input.title,
+      description: input.description,
+      stage: "backlog",
+      kind,
+      parentId: parent.id,
+      proposed: Boolean(input.proposed),
+      budgetTokens: input.budgetTokens,
+      maxFixRounds: input.maxFixRounds,
+      maxHandoffRollovers: input.maxHandoffRollovers,
+    });
+  });
+}
+
+export async function recordBlocker(ticketId, text, options = {}) { const result = await gates.recordBlocker(ticketId, text, options); touch(); return result; }
+export async function clearBlocker(ticketId) { await gates.clearBlocker(ticketId); touch(); }
+export async function recordVerdict(ticketId, input = {}) { const result = await gates.recordVerdict(ticketId, input); touch(); return result; }
 
 export function setParent(id, parentId) {
   return serial(async () => {
@@ -473,22 +647,100 @@ export async function backlogPlace(id) {
   return backlogRank(rows, id);
 }
 
+const ROLLOVER_ROLES = ["supervisor", "backlog", "implementer", "reviewer"];
+
+function validateRolloverConfig(config, partial = true) {
+  const out = {};
+  for (const key of ["handoffWarnRatio", "handoffTurnEndRatio", "handoffHardRatio"]) {
+    if (config[key] === undefined) continue;
+    const value = Number(config[key]);
+    if (!Number.isFinite(value) || value <= 0 || value > 1) throw new Error("Handoff ratios must be greater than 0 and at most 1");
+    out[key] = value;
+  }
+  if (config.handoffReserveTokens !== undefined) {
+    const value = Number(config.handoffReserveTokens);
+    if (!Number.isInteger(value) || value < 0 || value > 1_000_000) throw new Error("Handoff reserve tokens must be a whole number from 0 to 1000000");
+    out.handoffReserveTokens = value;
+  }
+  if (config.handoffScope !== undefined) {
+    if (config.handoffScope !== "total" && config.handoffScope !== "after-prefix") throw new Error("Handoff scope must be total or after-prefix");
+    out.handoffScope = config.handoffScope;
+  }
+  if (config.handoffRoleOverrides !== undefined) {
+    if (config.handoffRoleOverrides === null) out.handoffRoleOverrides = null;
+    else if (typeof config.handoffRoleOverrides !== "object" || Array.isArray(config.handoffRoleOverrides)) throw new Error("Handoff role overrides must be an object by role");
+    else {
+      const roleOut = {};
+      for (const [role, value] of Object.entries(config.handoffRoleOverrides)) {
+        if (!ROLLOVER_ROLES.includes(role)) throw new Error(`Unknown handoff role ${role}`);
+        if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("A handoff role override must be an object");
+        roleOut[role] = validateRolloverConfig(value, true);
+      }
+      out.handoffRoleOverrides = roleOut;
+    }
+  }
+  if (config.handoffWarnRatio !== undefined && config.handoffTurnEndRatio !== undefined && Number(config.handoffWarnRatio) > Number(config.handoffTurnEndRatio)) throw new Error("The warn ratio cannot be above the turn-end ratio");
+  if (config.handoffTurnEndRatio !== undefined && config.handoffHardRatio !== undefined && Number(config.handoffTurnEndRatio) > Number(config.handoffHardRatio)) throw new Error("The turn-end ratio cannot be above the hard ratio");
+  return out;
+}
+
 export async function boardRules(projectId) {
   await ready();
-  const rows = await query("SELECT age_warn_days, wip_limit FROM board_rules WHERE project_id = ?", [projectId]);
-  if (!rows.length) return { ageWarnDays: 14, wipLimit: null };
-  return { ageWarnDays: Number(rows[0].age_warn_days), wipLimit: rows[0].wip_limit == null ? null : Number(rows[0].wip_limit) };
+  const rows = await query("SELECT age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides FROM board_rules WHERE project_id = ?", [projectId]);
+  if (!rows.length) return {
+    ageWarnDays: 14, wipLimit: null, gates: null,
+    handoffWarnRatio: null, handoffTurnEndRatio: null, handoffHardRatio: null,
+    handoffReserveTokens: null, handoffScope: null, handoffRoleOverrides: null,
+  };
+  const row = rows[0];
+  return {
+    ageWarnDays: Number(row.age_warn_days), wipLimit: row.wip_limit == null ? null : Number(row.wip_limit),
+    gates: parseJson(row.gates_json, null),
+    handoffWarnRatio: row.handoff_warn_ratio == null ? null : Number(row.handoff_warn_ratio),
+    handoffTurnEndRatio: row.handoff_turn_end_ratio == null ? null : Number(row.handoff_turn_end_ratio),
+    handoffHardRatio: row.handoff_hard_ratio == null ? null : Number(row.handoff_hard_ratio),
+    handoffReserveTokens: row.handoff_reserve_tokens == null ? null : Number(row.handoff_reserve_tokens),
+    handoffScope: row.handoff_scope == null ? null : String(row.handoff_scope),
+    handoffRoleOverrides: parseJson(row.handoff_role_overrides, null),
+  };
 }
 
 export function setBoardRules(projectId, rules) {
   return serial(async () => {
     const current = await boardRules(projectId);
-    const next = { ...current, ...rules };
+    const mergedRoleOverrides = rules.handoffRoleOverrides && current.handoffRoleOverrides && typeof rules.handoffRoleOverrides === "object" && typeof current.handoffRoleOverrides === "object"
+      ? Object.fromEntries([...new Set([...Object.keys(current.handoffRoleOverrides), ...Object.keys(rules.handoffRoleOverrides)])].map(role => [
+        role,
+        { ...(current.handoffRoleOverrides[role] ?? {}), ...(rules.handoffRoleOverrides[role] ?? {}) },
+      ]))
+      : rules.handoffRoleOverrides;
+    const next = { ...current, ...rules, ...(mergedRoleOverrides !== undefined ? { handoffRoleOverrides: mergedRoleOverrides } : {}) };
     if (!Number.isInteger(next.ageWarnDays) || next.ageWarnDays < 1 || next.ageWarnDays > 365) throw new Error("Warning days must be a whole number from 1 to 365");
     if (next.wipLimit !== null && (!Number.isInteger(next.wipLimit) || next.wipLimit < 1 || next.wipLimit > 999)) throw new Error("Work-in-progress limit must be a whole number from 1 to 999, or off");
-    await run("INSERT INTO board_rules (project_id, age_warn_days, wip_limit) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET age_warn_days = excluded.age_warn_days, wip_limit = excluded.wip_limit", [projectId, next.ageWarnDays, next.wipLimit]);
+    if (rules.gates !== undefined && rules.gates !== null) {
+      if (typeof rules.gates !== "object" || Array.isArray(rules.gates)) throw new Error("Gates must be an object by transition");
+      gates.normalizeGateConfig(rules.gates);
+    }
+    const rollover = validateRolloverConfig(rules, true);
+    const merged = { ...next, ...rollover };
+    const warn = merged.handoffWarnRatio ?? 0.35;
+    const turn = merged.handoffTurnEndRatio ?? 0.5;
+    const hard = merged.handoffHardRatio ?? 0.7;
+    if (warn > turn || turn > hard) throw new Error("Handoff ratios must satisfy warn <= turn-end <= hard");
+    await run(
+      `INSERT INTO board_rules (project_id, age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET age_warn_days = excluded.age_warn_days, wip_limit = excluded.wip_limit, gates_json = excluded.gates_json,
+       handoff_warn_ratio = excluded.handoff_warn_ratio, handoff_turn_end_ratio = excluded.handoff_turn_end_ratio, handoff_hard_ratio = excluded.handoff_hard_ratio,
+       handoff_reserve_tokens = excluded.handoff_reserve_tokens, handoff_scope = excluded.handoff_scope, handoff_role_overrides = excluded.handoff_role_overrides`,
+      [projectId, merged.ageWarnDays, merged.wipLimit,
+        merged.gates === null || merged.gates === undefined ? null : JSON.stringify(merged.gates),
+        merged.handoffWarnRatio ?? null, merged.handoffTurnEndRatio ?? null, merged.handoffHardRatio ?? null,
+        merged.handoffReserveTokens ?? null, merged.handoffScope ?? null,
+        merged.handoffRoleOverrides == null ? null : JSON.stringify(merged.handoffRoleOverrides)],
+    );
     touch();
-    return next;
+    return merged;
   });
 }
 

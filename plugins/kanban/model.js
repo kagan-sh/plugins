@@ -1,6 +1,6 @@
 // @ts-check
 
-import { acceptanceCriteria, isGated, startProblem } from "./rules.js";
+import { acceptanceCriteria, isGated, startProblem, stageInvariantProblem } from "./rules.js";
 
 export const STAGES = ["backlog", "in-progress", "review", "done"];
 export const TITLES = { backlog: "Backlog", "in-progress": "In progress", review: "Review", done: "Done" };
@@ -32,7 +32,7 @@ export function needsYou(ticket) {
   const handoff = ticket.handoff;
   const failed = Boolean(handoff && (handoff.status === "failed" || handoff.error));
   const archive = handoff?.status === "awaiting-archive";
-  return Boolean(ticket.proposed || ticket.pendingStage || failed || archive || ticket.threads.some(attention));
+  return Boolean(ticket.proposed || ticket.pendingStage || failed || archive || ticket.blockedReason || ticket.budgetLimited || ticket.threads.some(attention));
 }
 
 export function target(threads) {
@@ -93,6 +93,8 @@ export function planMove(ticket, stage, resolution = "done") {
   if (resolution !== "done" && resolution !== "wont-do") return { action: "refuse", reason: "Unknown resolution" };
   if (resolution === "wont-do" && stage !== "done") return { action: "refuse", reason: "Won't do only applies to a move to Done" };
   if (ticket.stage === stage && (stage !== "done" || (ticket.resolution ?? "done") === resolution)) return { action: "ignore" };
+  const invariant = stageInvariantProblem(ticket.stage, stage, { resolution });
+  if (invariant) return { action: "refuse", reason: invariant };
   const problem = isGated(ticket.stage, stage, resolution) ? startIssue(ticket) : null;
   if (problem) return { action: "refuse", reason: `Can't start #${ticket.number}: ${problem}.` };
   const live = handoffSources(ticket).length > 0 || Boolean(ticket.threadsUnknown);
@@ -196,7 +198,7 @@ export function moveWarning(moved) {
 
 /** A handoff left as running when the process died becomes a failed job Retry can finish. */
 export function failInterruptedHandoff(row) {
-  if (!["running", "handing-off"].includes(String(row.status))) return row;
+  if (!["running", "handing-off", "requested", "collecting", "spawning", "verifying"].includes(String(row.status))) return row;
   const error = row.error == null || String(row.error).trim() === ""
     ? "Interrupted before the handoff finished"
     : String(row.error);
@@ -432,6 +434,8 @@ function projectOfThread(threadId, tickets, loose, index) {
 function moveDecision(ticket, stage) {
   if (ticket.proposed) return refuse("Accept the proposed ticket first");
   if (ticket.stage === stage) return IGNORE;
+  const invariant = stageInvariantProblem(ticket.stage, stage, { resolution: "done" });
+  if (invariant) return refuse(invariant);
   const problem = isGated(ticket.stage, stage, "done") ? startIssue(ticket) : null;
   if (problem) return refuse(`Can't start #${ticket.number}: ${problem}.`);
   return { action: "move", id: ticket.id, stage, label: `Drop to move to ${TITLES[stage]}` };

@@ -95,7 +95,7 @@ test("compact board pushes start facts and archived Done marks without loading a
   const done = await store.createTicket({ projectId, title: "Done", kind: "task" });
   threads.addThread("thr_done_archived", { projectId, title: "Archived work" });
   await store.attach(done.id, "thr_done_archived");
-  await store.moveTicket(done.id, "done");
+  await store.moveTicket(done.id, "done", "wont-do");
   threads.state.calls.get = 0;
   threads.state.calls.list = 0;
   threads.state.listOptions.length = 0;
@@ -120,6 +120,8 @@ test("a linked thread moved to another project is read by id and shown", async (
   const one = await project();
   const two = await project();
   const t = await store.createTicket({ projectId: one, title: "Moved", kind: "task" });
+  await store.moveTicket(t.id, "in-progress");
+  await store.moveTicket(t.id, "review");
   threads.addThread("thr_moved_project", { projectId: one, title: "Moved thread", status: "active" });
   await store.attach(t.id, "thr_moved_project");
   threads.state.threads.get("thr_moved_project").projectId = two;
@@ -138,6 +140,8 @@ test("a failed thread lookup is unknown, not gone, and Done asks", async () => {
   const one = await project();
   const two = await project();
   const t = await store.createTicket({ projectId: one, title: "Unknown", kind: "task" });
+  await store.moveTicket(t.id, "in-progress");
+  await store.moveTicket(t.id, "review");
   threads.addThread("thr_unknown_project", { projectId: one, title: "Unknown thread", status: "active" });
   await store.attach(t.id, "thr_unknown_project");
   threads.state.threads.get("thr_unknown_project").projectId = two;
@@ -159,6 +163,8 @@ test("a thread kagan says is gone counts as gone", async () => {
   const { planMove } = await import("./model.js");
   const one = await project();
   const t = await store.createTicket({ projectId: one, title: "Gone", kind: "task" });
+  await store.moveTicket(t.id, "in-progress");
+  await store.moveTicket(t.id, "review");
   threads.addThread("thr_gone", { projectId: one });
   await store.attach(t.id, "thr_gone");
   await threads.remove("thr_gone");
@@ -195,6 +201,7 @@ test("a non-backlog bug does not parse its Backlog start facts", async () => {
   await boardData.board([projectId], { compact: true });
   const entry = factCache.get(bug.id);
   assert.equal(entry.bugParsed, false);
+  await store.moveTicket(bug.id, "in-progress");
   await store.moveTicket(bug.id, "backlog");
   await boardData.board([projectId], { compact: true });
   assert.equal(factCache.get(bug.id).bugParsed, true);

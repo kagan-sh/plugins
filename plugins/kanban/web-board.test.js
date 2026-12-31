@@ -119,7 +119,7 @@ test("an action error survives a state refresh and clears only on dismiss or the
   threads.state.readError = new Error("database locked");
   let failed;
   try {
-    failed = await web.handleBoardPage({ type: "action", name: "finishMove", payload: { id: ticket.id, stage: "done" } });
+    failed = await web.handleBoardPage({ type: "action", name: "finishMove", payload: { id: ticket.id, stage: "done", resolution: "wont-do" } });
   } finally {
     threads.state.readError = null;
   }

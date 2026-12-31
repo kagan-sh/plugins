@@ -598,3 +598,9 @@ export async function onContextChange(value) {
 export function onStoreChange() {
   if (board.initialized && board.attached) scheduleBoardRefresh();
 }
+
+export function onPanelClosed(panelId) {
+  if (String(panelId) === BOARD_PANEL) {
+    board.attached = false;
+  }
+}

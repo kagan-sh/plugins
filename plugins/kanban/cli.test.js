@@ -63,7 +63,7 @@ test("Done needs its setting for an agent, and won't-do is refused while moves w
   const refused = await cli({ kind: "cli", command: "move", argv: ["done", t.id], projectId, threadId: "thr_agent" });
   assert.equal(refused.exitCode, 1);
   assert.match(refused.stderr, /Agents can move tickets to Done is off/);
-  const person = await cli({ kind: "cli", command: "move", argv: ["done", t.id], projectId, threadId: null });
+  const person = await cli({ kind: "cli", command: "move", argv: ["done", t.id, "--wont-do"], projectId, threadId: null });
   assert.equal(person.exitCode, 0);
   host.state.values.agentMoveToDone = true;
   host.state.values.agentAutoApproveMoves = false;

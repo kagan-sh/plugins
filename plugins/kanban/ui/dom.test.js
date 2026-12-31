@@ -655,13 +655,13 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
   let done;
   const initial = await realBoardState(async (projectId) => {
     story = await store.createTicket({ projectId, title: "Ready story", kind: "story", description: "## Acceptance criteria\n\n- [ ] One\n" });
-    bug = await store.createTicket({ projectId, title: "Filled bug", kind: "bug", description: "## Steps to reproduce\nDo it\n\n## Expected\nWorks\n\n## Actual\nFails\n" });
+    bug = await store.createTicket({ projectId, title: "Filled bug", kind: "bug", stage: "in-progress", description: "## Steps to reproduce\nDo it\n\n## Expected\nWorks\n\n## Actual\nFails\n" });
     pending = await store.createTicket({ projectId, title: "Pending story", kind: "story", description: "## Acceptance criteria\n\n- [x] Done\n" });
     await store.proposeMove(pending.id, "in-progress");
     done = await store.createTicket({ projectId, title: "Done ticket", kind: "task" });
     threads.addThread("thr_page_done", { projectId, title: "Done work" });
     await store.attach(done.id, "thr_page_done");
-    await store.moveTicket(done.id, "done");
+    await store.moveTicket(done.id, "done", "wont-do");
   });
   const compact = new Map(initial.data.tickets.map((ticket) => [ticket.id, ticket]));
   assert.equal(compact.get(story.id).description, undefined);
@@ -695,16 +695,12 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
   assert.equal(actions.at(-1)?.payload.id, pending.id);
   assert.equal(actions.at(-1)?.payload.stage, "in-progress");
 
-  const beforeDone = actions.length;
   document.getElementById(`card-menu:${done.id}`)?.click();
   const reopen = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Move to In progress");
   reopen?.click();
   await flush();
-  assert.equal(actions.length, beforeDone);
-  assert.ok(document.getElementById(`cancel-move:${done.id}`));
-  assert.match(document.querySelector(".dialog")?.textContent ?? "", /Move #\d+ to In progress\?/);
-  const escape = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-  document.querySelector(".dialog-backdrop")?.dispatchEvent(escape);
+  assert.equal(actions.some((action) => action.name === "finishMove" && action.payload.id === done.id), false, "Done is locked");
+  assert.equal(document.getElementById(`cancel-move:${done.id}`), null, "Done is locked, so no move dialog opens");
 });
 
 test("the search field keeps its text and keyboard while filtering", async (t) => {
@@ -927,8 +923,8 @@ test("Move to Done asks for a thread moved to another project, running or idle",
   let running;
   let idle;
   const initial = await realBoardState(async (projectId) => {
-    running = await store.createTicket({ projectId, title: "Running moved", kind: "task" });
-    idle = await store.createTicket({ projectId, title: "Idle moved", kind: "task" });
+    running = await store.createTicket({ projectId, title: "Running moved", kind: "task", stage: "review" });
+    idle = await store.createTicket({ projectId, title: "Idle moved", kind: "task", stage: "review" });
     threads.addThread("thr_moved_running", { projectId, title: "Moved running", status: "active" });
     threads.addThread("thr_moved_idle", { projectId, title: "Moved idle", status: "idle" });
     await store.attach(running.id, "thr_moved_running");
@@ -1115,13 +1111,13 @@ function typeTitle(window, composer, title) {
 test("a dialog opened from a menu holds the keyboard, and Escape closes it", async (t) => {
   let id;
   const initial = await realBoardState(async (projectId) => {
-    id = (await store.createTicket({ projectId, title: "Dialogs", kind: "task" })).id;
+    id = (await store.createTicket({ projectId, title: "Dialogs", kind: "task", stage: "review" })).id;
     await store.createTicket({ projectId, title: "Peer", kind: "task" });
     threads.addThread("thr_dialogs", { projectId, title: "Live" });
     await store.attach(id, "thr_dialogs");
   });
   const { document, window } = await mountBoard(t, initial);
-  for (const label of ["Move to Done", "Set parent…", "Rank above…", "Delete ticket…"]) {
+  for (const label of ["Move to Done", "Set parent…", "Delete ticket…"]) {
     document.getElementById(`card-menu:${id}`)?.click();
     const item = menuItem(document, label);
     assert.ok(item, `${label} is in ${[...document.querySelectorAll(".kagan-menu-item")].map((node) => node.textContent).join(", ")}`);

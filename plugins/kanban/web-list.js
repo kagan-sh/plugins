@@ -178,3 +178,9 @@ export function onContextChange() {
 export function onStoreChange() {
   if (list.initialized && list.attached) scheduleListRefresh();
 }
+
+export function onPanelClosed(panelId) {
+  if (String(panelId) === LIST_PANEL) {
+    list.attached = false;
+  }
+}

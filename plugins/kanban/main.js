@@ -6,7 +6,11 @@ import { cli } from "./cli.js";
 import * as store from "./store.js";
 import * as handoff from "./handoff.js";
 import * as busy from "./busy.js";
+import * as telemetry from "./telemetry.js";
+import * as rollover from "./rollover.js";
 import { handlePageJob, startWeb } from "./web.js";
+import * as boardWeb from "./web-board.js";
+import * as listWeb from "./web-list.js";
 
 /** A thread a ticket's thread started joins that ticket, unless it is already on another. */
 export async function joinParentTicket(threadId) {
@@ -40,15 +44,61 @@ function settleFail(id, message) {
   }
 }
 
+async function evaluateForThread(threadId) {
+  const ticket = await store.ticketOfThread(threadId).catch(() => null);
+  if (!ticket) return;
+  await rollover.evaluateRollover(ticket.id, threadId);
+}
+
 export async function handleEvent(job) {
   try {
+    if (job.type === "panel.closed") {
+      const panelId = job.data?.panelId ?? job.panelId ?? null;
+      if (panelId) {
+        boardWeb.onPanelClosed(String(panelId));
+        listWeb.onPanelClosed(String(panelId));
+      }
+      return;
+    }
     const changed = busy.record(job.type, job.threadId);
     if (job.type === "thread.deleted") await store.detach(job.threadId);
-    if (job.type === "thread.waiting") {
-      await handoff.collectHandoff(job.threadId);
+    if (job.type === "thread.usage") {
+      if (job.threadId) {
+        await telemetry.recordUsage(job.threadId, job.data ?? {});
+        store.touch();
+        await evaluateForThread(job.threadId);
+      }
+      return;
+    }
+    if (job.type === "thread.turn.started") {
+      if (job.threadId) await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+    }
+    if (job.type === "thread.turn.ended" && job.threadId) {
+      await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+      await handoff.collectHandoff(job.threadId, job.data ?? null);
+      await handoff.expireHandoffs();
+      await evaluateForThread(job.threadId);
+    }
+    if (job.type === "thread.waiting" && job.threadId) {
+      await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+      await handoff.collectHandoff(job.threadId, job.data ?? null);
+      await handoff.expireHandoffs();
+      await evaluateForThread(job.threadId);
+    }
+    if (job.type === "thread.idle" && job.threadId) {
+      await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+      await handoff.collectHandoff(job.threadId, job.data ?? null);
+      await handoff.expireHandoffs();
+      await evaluateForThread(job.threadId);
+    }
+    if (job.type === "thread.exited" && job.threadId) {
+      await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+      await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
     }
-    if (job.type === "thread.idle") await handoff.expireHandoffs();
+    if (job.type === "thread.failed" || job.type === "thread.stopped") {
+      if (job.threadId) await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+    }
     if (job.type === "thread.created") await joinParentTicket(job.threadId);
     const turn = job.type === "thread.turn.started" || job.type === "thread.turn.ended";
     if (!turn || changed) store.touch();
@@ -103,7 +153,7 @@ async function run() {
     // ready() is retryable; each job will surface the real error until the cause clears.
     log("error", `Kanban database: ${error}`);
   }
-  startWeb();
+  void startWeb();
   for (;;) {
     let job;
     try {

@@ -24,6 +24,8 @@ export function prose(result) {
   if (Array.isArray(result.tickets) && Array.isArray(result.loose)) return boardLines(result);
   if (result.number != null && result.stage) return ticketLines(result);
   if (Object.hasOwn(result, "ageWarnDays")) return rulesLines(result);
+  if (Object.hasOwn(result, "quiet") && Array.isArray(result.active)) return briefLines(result);
+  if (typeof result.mode === "string" && Object.hasOwn(result, "modeEpoch")) return modeLines(result);
   return "";
 }
 
@@ -37,10 +39,36 @@ export function boardLines(board) {
 }
 
 export function rulesLines(rules) {
-  return [
+  const lines = [
     `Age warning after ${rules.ageWarnDays} days in In progress or Review`,
     rules.wipLimit === null ? "No work-in-progress limit" : `Work-in-progress limit: ${rules.wipLimit} tickets in In progress`,
-  ].join("\n");
+  ];
+  if (rules.handoffWarnRatio != null || rules.handoffTurnEndRatio != null || rules.handoffHardRatio != null) {
+    lines.push(`Handoff thresholds: warn ${rules.handoffWarnRatio ?? 0.35}, turn end ${rules.handoffTurnEndRatio ?? 0.5}, hard ${rules.handoffHardRatio ?? 0.7}`);
+  }
+  if (rules.handoffScope) lines.push(`Handoff scope: ${rules.handoffScope} (reserve ${rules.handoffReserveTokens ?? 24000})`);
+  if (rules.gates) lines.push(`Gates: ${JSON.stringify(rules.gates)}`);
+  if (rules.handoffRoleOverrides) lines.push(`Role overrides: ${JSON.stringify(rules.handoffRoleOverrides)}`);
+  return lines.join("\n");
+}
+
+export function modeLines(result) {
+  const lines = [`Mode: ${result.mode} (epoch ${result.modeEpoch})`];
+  lines.push(result.supervisorThreadId ? `Supervisor: ${result.supervisorThreadId}` : "Supervisor: none");
+  return lines.join("\n");
+}
+
+export function briefLines(snapshot) {
+  const lines = [];
+  lines.push(`${snapshot.quiet ? "Quiet" : "Update"} · mode ${snapshot.mode} (epoch ${snapshot.modeEpoch})${snapshot.supervisorThreadId ? ` · supervisor ${snapshot.supervisorThreadId}` : ""}`);
+  if (snapshot.wip) lines.push(`In progress: ${snapshot.wip.count}${snapshot.wip.limit != null ? ` of ${snapshot.wip.limit}` : ""}${snapshot.wip.over ? " (over limit)" : ""}`);
+  if (snapshot.backlogTop?.length) lines.push(`Backlog top: ${snapshot.backlogTop.map(ticket => `#${ticket.number} ${ticket.title}`).join(", ")}`);
+  for (const item of snapshot.active ?? []) {
+    lines.push(`Active #${item.number} ${item.title} [${item.stage}] used ${item.usedTokens}/${item.contextSize} tokens${item.attention ? ` · ${item.attention}` : ""}${item.budgetLimited ? " · budget limited" : ""}${item.blockedReason ? ` · blocked: ${item.blockedReason}` : ""}`);
+  }
+  for (const escalation of snapshot.escalations ?? []) lines.push(`Escalation: ${escalation.text}`);
+  for (const warning of snapshot.warnings ?? []) lines.push(`Warning: ${warning}`);
+  return lines.join("\n");
 }
 
 export function ticketLines(result) {
@@ -62,6 +90,11 @@ export function ticketLines(result) {
     lines.push(`${where} for ${result.daysInStage} day${result.daysInStage === 1 ? "" : "s"}${stale ? `, past the ${result.ageWarnDays}-day warning` : ""}`);
   }
   if (result.wip) lines.push(`In progress holds ${result.wip.count} of a limit of ${result.wip.limit}${result.wip.count > result.wip.limit ? ", over the limit" : ""}`);
+  if (typeof result.fixRounds === "number") lines.push(`Fix rounds: ${result.fixRounds} of ${result.maxFixRounds ?? 2}`);
+  if (typeof result.handoffRollovers === "number") lines.push(`Handoff rollovers: ${result.handoffRollovers} of ${result.maxHandoffRollovers ?? 3}`);
+  if (result.budgetTokens != null) lines.push(`Token budget: ${result.tokensUsed ?? 0} of ${result.budgetTokens}${result.budgetLimited ? " (limited)" : ""}`);
+  if (result.blockedReason) lines.push(`Blocked: ${result.blockedReason}`);
+  if (result.handoff?.status) lines.push(`Handoff: ${result.handoff.status}${result.handoff.error ? ` — ${result.handoff.error}` : ""}`);
   if (result.titleWarning) lines.push(result.titleWarning);
   if (result.parent) lines.push(`Sub-ticket of #${result.parent.number} ${result.parent.title} (${result.parent.stage})`);
   for (const blocker of result.blockedBy ?? []) if (blocker?.number != null) lines.push(`Blocked by #${blocker.number} ${blocker.title} (${blocker.stage})`);
