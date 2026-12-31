@@ -13,7 +13,7 @@ export function reset() {
 export async function run(program, args, options) {
   // The host refuses a program the manifest does not grant, so a test fails when a grant is lost.
   if (!granted.has(program)) throw new Error(`program ${program} is not granted for run`);
-  state.calls.push({ program, args, options });
+  state.calls.push({ program, args, options, stdin: options?.stdin });
   if (state.handler) return state.handler(program, args, options);
   return state.result;
 }

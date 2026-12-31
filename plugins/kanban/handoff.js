@@ -336,7 +336,8 @@ async function isSourceGuardClear(ticket, job, sourceIds) {
 
 async function reparentLiveChildren(ticket, job, nextId) {
   if (typeof threads.reparent !== "function") return;
-  const sourceSet = new Set((job.sources ?? []).filter(id => id !== nextId));
+  const sourceIds = job.sources ?? job.sourceThreadIds ?? [];
+  const sourceSet = new Set(sourceIds.filter(id => id !== nextId));
   if (!sourceSet.size) return;
   const live = await threads.list({ projectId: ticket.projectId, archived: false }).catch(() => []);
   const children = live.filter(thread => sourceSet.has(String(thread.parentThreadId ?? "")) && String(thread.id) !== nextId && thread.archivedAt === null);
@@ -419,8 +420,8 @@ async function finishSuccessorInner(id, job) {
   }
   await saveJob(id, { ...job, nextThreadId: next.id }, "verifying", null);
   await verifySuccessor(next.id);
-  await reparentLiveChildren(ticket, { ...job, sources: job.sources }, next.id);
-  const sources = (job.sources ?? []).filter(threadId => threadId !== next.id);
+  const sources = (job.sources ?? job.sourceThreadIds ?? []).filter(threadId => threadId !== next.id);
+  await reparentLiveChildren(ticket, { ...job, sources }, next.id);
   const guard = await isSourceGuardClear(ticket, job, sources);
   if (!guard.ok) {
     const message = `Pre-archive guard: ${guard.error}`;

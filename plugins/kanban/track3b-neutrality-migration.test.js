@@ -61,16 +61,19 @@ test("a board migrated through the original 25 upgrades cleanly to Track 3B colu
   assert.equal(ticket.budgetTokens, null);
   assert.equal(ticket.gates, null);
   assert.equal(ticket.rollover, null);
+  assert.equal(ticket.prNumber, null);
+  assert.equal(ticket.stackParentTicketId, null);
+  assert.equal(ticket.stackBaseBranch, null);
   assert.equal(await store.threadRole("thr_old"), "writer");
   const job = await import("./store-handoff.js").then(mod => mod.readHandoff("tkt_old"));
   assert.equal(job.status, "failed");
   assert.match(job.error, /Interrupted/);
   const tables = (await query("SELECT name FROM sqlite_master WHERE type = 'table'", [])).map(row => String(row.name));
-  for (const name of ["project_mode", "mode_transition", "effect_ledger", "thread_telemetry", "review_verdict"]) {
+  for (const name of ["project_mode", "mode_transition", "effect_ledger", "thread_telemetry", "review_verdict", "pr_verdict"]) {
     assert.ok(tables.includes(name), `${name} exists`);
   }
   const indexes = (await query("SELECT name FROM sqlite_master WHERE type = 'index'", [])).map(row => String(row.name));
-  for (const name of ["mode_transition_project", "effect_ledger_ticket", "thread_telemetry_ticket", "review_verdict_ticket"]) {
+  for (const name of ["mode_transition_project", "effect_ledger_ticket", "thread_telemetry_ticket", "review_verdict_ticket", "pr_verdict_ticket"]) {
     assert.ok(indexes.includes(name), `${name} exists`);
   }
 });
@@ -89,6 +92,9 @@ test("product sources and docs contain zero stack-specific strings", async () =>
     new URL("./skills/kanban/SKILL.md", import.meta.url),
   );
   assert.ok(files.length > 20);
+  for (const required of ["stack.js", "policy.js"]) {
+    assert.ok(files.some(file => file.pathname.endsWith(`/${required}`)), `${required} is covered by the neutrality scan`);
+  }
   for (const file of files) {
     const text = await readFile(file, "utf8");
     const lower = text.toLowerCase();

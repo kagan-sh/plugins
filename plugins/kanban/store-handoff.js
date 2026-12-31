@@ -1,7 +1,7 @@
 // @ts-check
 // The handoff job's rows, kept apart from the ticket store they point at.
 import { query, run, transaction } from "kagan/database";
-import { addCommentInner, handoffRecord, kvJson, normalizeHandoffStatus, ready, touch, HANDOFF_STATUSES } from "./store.js";
+import { addCommentInner, handoffRecord, normalizeHandoffStatus, ready, touch, HANDOFF_STATUSES } from "./store.js";
 import { effectId } from "./effects.js";
 
 function storedStatus(status) {

@@ -8,6 +8,7 @@ import * as handoff from "./handoff.js";
 import * as github from "./github.js";
 import * as mode from "./mode.js";
 import * as brief from "./brief.js";
+import * as stack from "./stack.js";
 import { collectWorktreeInfo } from "./worktree.js";
 import { stage } from "./model.js";
 
@@ -272,4 +273,54 @@ async function parentTicket(ctx, ref) {
   const parent = clear ? null : (await store.resolveTicket(ctx.flags.to, ctx.ticketContext)).id;
   const t = await ticket(ctx, ref);
   return store.setParent(t.id, parent);
+}
+
+export async function stackCommand(job, ctx) {
+  const [action, ...rest] = ctx.args;
+  if (action === "status") {
+    if (rest.length) throw new Error("Usage: stack status [--project <id>] [--json]");
+    return stack.stackStatus(ctx.project());
+  }
+  if (action === "link") {
+    const ref = rest[0];
+    if (!ref || rest.length > 1) throw new Error("Usage: stack link <ticket> --pr <number> [--parent-ticket <ticket>] [--base <branch>]");
+    await assertNotReviewer(job, "link a stacked pull request");
+    const ticket = await store.resolveTicket(ref, ctx.ticketContext);
+    const rawParent = ctx.flags["parent-ticket"];
+    const parentTicketId = rawParent === undefined
+      ? undefined
+      : rawParent === null || rawParent === "" || rawParent === "none"
+        ? null
+        : (await store.resolveTicket(rawParent, ctx.ticketContext)).id;
+    return stack.linkStack(ticket.id, {
+      prNumber: ctx.flags.pr,
+      parentTicketId,
+      baseBranch: ctx.flags.base,
+    });
+  }
+  if (action === "verdict") {
+    const [ref, raw] = rest;
+    if (!ref || !raw || rest.length > 2) throw new Error("Usage: stack verdict <ticket> <pass|pass-notes|fail> [--notes <text>] [--base <branch>] [--head <sha>]");
+    const ticket = await store.resolveTicket(ref, ctx.ticketContext);
+    return stack.recordPrVerdict(ticket.id, {
+      verdict: raw,
+      notes: ctx.flags.notes ?? ctx.flags.note ?? null,
+      base: ctx.flags.base,
+      baseBranch: ctx.flags.base,
+      head: ctx.flags.head,
+      threadId: job.threadId ?? null,
+      human: !job.threadId,
+    });
+  }
+  if (action === "watch") {
+    if (rest.length) throw new Error("Usage: stack watch [--project <id>] [--timeout-minutes <n>] [--json]");
+    let timeoutMs = 30 * 60_000;
+    if (ctx.flags["timeout-minutes"] !== undefined) {
+      const minutes = Number(ctx.flags["timeout-minutes"]);
+      if (!Number.isFinite(minutes) || minutes < 0) throw new Error("--timeout-minutes must be a non-negative number");
+      timeoutMs = minutes * 60_000;
+    }
+    return stack.runStackWatch(ctx.project(), { timeoutMs });
+  }
+  throw new Error("Usage: stack <status|link|verdict|watch> ...");
 }
