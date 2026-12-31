@@ -188,6 +188,7 @@ export async function brief(projectId, options = {}) {
     modeEpoch: projectMode.modeEpoch,
     supervisorThreadId: projectMode.supervisorThreadId,
     rules,
+    roleProfiles: rules.roleProfiles,
     backlogTop,
     active,
     wip,

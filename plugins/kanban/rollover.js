@@ -95,7 +95,8 @@ export async function evaluateRollover(ticketId, threadId, options = {}) {
   }
   const capturedEpoch = projectMode.modeEpoch;
   const links = await handoffStore.ticketThreads(ticket.id);
-  const persona = links.find(link => link.threadId === threadId)?.persona ?? null;
+  const source = links.find(link => link.threadId === threadId);
+  const persona = source?.persona ?? null;
   const reason = ratio >= config.handoffHardRatio ? "hard" : "turn-end";
   let queued;
   try {
@@ -103,6 +104,7 @@ export async function evaluateRollover(ticketId, threadId, options = {}) {
       auto: true,
       sourceThreadIds: [threadId],
       persona,
+      ...(source?.role ? { role: source.role } : {}),
       prompt: "",
       reason,
       modeEpoch: capturedEpoch,

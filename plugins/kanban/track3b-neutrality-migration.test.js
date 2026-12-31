@@ -79,7 +79,7 @@ test("a board migrated through the original 25 upgrades cleanly to Track 3B colu
 });
 
 test("product sources and docs contain zero stack-specific strings", async () => {
-  const forbidden = ["car" + "go", "xt" + "ask", "verify-" + "receipt.json", "k" + "go", "ms-build" + "-slot", "kagan-sh" + "/kagan"];
+  const forbidden = ["car" + "go", "xt" + "ask", "verify-" + "receipt.json", "k" + "go", "ms-build" + "-slot", "kagan-sh" + "/kagan", "deep" + "seek", "claude-" + "opus", "gpt-" + "4", "gpt-" + "5"];
   const files = [];
   for (const entry of await readdir(new URL("./", import.meta.url), { withFileTypes: true })) {
     if (entry.isFile() && entry.name.endsWith(".js")) files.push(new URL(`./${entry.name}`, import.meta.url));

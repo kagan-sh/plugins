@@ -17,6 +17,7 @@ import * as github from "./github.js";
 import { collectWorktreeInfo } from "./worktree.js";
 export { HANDOFF_STATUSES, normalizeHandoffStatus } from "./store.js";
 import { classifyError } from "./failure.js";
+import { resolveRoleProfile } from "./rules.js";
 
 export const HANDOFF_INSTRUCTIONS = `The person is handing this ticket's work to a new thread. Reply now with a handoff for it and do no other work in this reply. The board saves only this section, as a comment on the ticket that later threads read, so it must stand on its own.
 
@@ -140,7 +141,11 @@ async function settleSpawnedThread(ticket, thread, options = {}) {
 /** @param {any} ticket @param {{persona?: string | null, prompt?: string, role?: string | null, onSpawned?: (thread: any) => Promise<void> | void, progress?: Record<string, boolean>, onProgress?: (progress: Record<string, boolean>) => Promise<void> | void}} [options] */
 export async function spawnForTicket(ticket, options = {}) {
   const personaText = await personaBody(options.persona);
-  const program = String(settings().defaultProgram || "claude");
+  const requestedRole = options.role ?? (options.persona && settings().personaReview && options.persona === settings().personaReview ? "reviewer" : "writer");
+  const role = requestedRole === "implementer" || requestedRole === "backlog" ? "writer" : requestedRole;
+  const rules = await store.boardRules(ticket.projectId);
+  const profile = resolveRoleProfile(rules.roleProfiles, requestedRole);
+  const program = String(profile?.program || settings().defaultProgram || "claude");
   const project = await threads.project(ticket.projectId);
   /** @type {import("kagan/threads").EnvironmentSpec} */
   let environment;
@@ -161,10 +166,11 @@ export async function spawnForTicket(ticket, options = {}) {
       : { kind: "project-default" };
   }
   const title = `#${ticket.number} ${ticket.title}`;
-  const role = options.role ?? (options.persona && settings().personaReview && options.persona === settings().personaReview ? "reviewer" : "writer");
   const thread = await threads.spawn({
     projectId: ticket.projectId,
     program,
+    ...(profile?.link ? { link: profile.link } : {}),
+    ...(profile?.options ? { options: { ...profile.options } } : {}),
     title,
     environment,
     metadata: {

@@ -2,6 +2,65 @@
 // Delivery rules shared by the CLI, the store and the board.
 
 export const KINDS = ["story", "bug", "task"];
+export const ROLE_PROFILE_ROLES = ["implementer", "writer", "reviewer", "backlog", "supervisor"];
+export const ROLE_PROFILE_LINKS = ["acp", "terminal"];
+const ROLE_PROFILE_FIELDS = ["program", "link", "options"];
+
+function plainObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Validates and normalizes per-project role profiles; null clears them. */
+export function normalizeRoleProfiles(value) {
+  if (value === null) return null;
+  if (!plainObject(value)) throw new Error("Role profiles must be an object by role");
+  const out = {};
+  for (const [role, raw] of Object.entries(value)) {
+    if (!ROLE_PROFILE_ROLES.includes(role)) throw new Error(`Unknown role profile role ${role}`);
+    if (!plainObject(raw)) throw new Error(`Role profile for ${role} must be an object`);
+    for (const key of Object.keys(raw)) {
+      if (!ROLE_PROFILE_FIELDS.includes(key)) throw new Error(`Unknown role profile field ${key}`);
+    }
+    const profile = {};
+    if (raw.program !== undefined) {
+      if (typeof raw.program !== "string" || !raw.program.trim() || raw.program.length > 200) throw new Error(`Role profile program for ${role} must be a non-empty string`);
+      profile.program = raw.program.trim();
+    }
+    if (raw.link !== undefined) {
+      if (!ROLE_PROFILE_LINKS.includes(raw.link)) throw new Error(`Role profile link for ${role} must be acp or terminal`);
+      profile.link = raw.link;
+    }
+    if (raw.options !== undefined) {
+      if (!plainObject(raw.options)) throw new Error(`Role profile options for ${role} must be an object of strings`);
+      const options = {};
+      for (const [key, val] of Object.entries(raw.options)) {
+        if (!key.trim()) throw new Error(`Role profile options for ${role} need non-empty keys`);
+        if (typeof val !== "string") throw new Error(`Role profile options for ${role} must be a string map`);
+        options[key] = val;
+      }
+      profile.options = options;
+    }
+    out[role] = profile;
+  }
+  return out;
+}
+
+/** The profile for a role, with writer and implementer falling back to each other. */
+export function resolveRoleProfile(roleProfiles, role) {
+  if (!plainObject(roleProfiles) || role == null || role === "") return null;
+  const name = String(role);
+  const names = name === "writer" ? ["writer", "implementer"]
+    : name === "implementer" ? ["implementer", "writer"]
+      : [name];
+  for (const candidate of names) {
+    const profile = roleProfiles[candidate];
+    if (plainObject(profile)) return profile;
+  }
+  return null;
+}
+
 export const GATE_DEFAULTS = {
   "backlog->in-progress": ["ticket-shape"],
   "in-progress->review": ["clean-worktree", "unproven-completion"],
