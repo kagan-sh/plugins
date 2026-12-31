@@ -247,7 +247,7 @@ export function evaluateVerdictFreshness(latest, current = {}) {
   const currentPatch = current.patchId ?? null;
   const sameHead = Boolean(currentHead && latestHead && String(currentHead) === String(latestHead));
   const samePatch = Boolean(currentPatch && latestPatch && String(currentPatch) === String(latestPatch));
-  const preserved = sameHead || samePatch;
+  const preserved = currentPatch && latestPatch ? samePatch : sameHead;
   const stale = !preserved;
   const staleReason = stale ? "patch-id-changed" : null;
   return {
@@ -475,6 +475,10 @@ export async function stackStatus(projectId, options = {}) {
 /** Non-null refusal when a stacked ticket sits above an unmerged or unverified lower PR. */
 export async function stackCeilingProblem(ticket, options = {}) {
   const chain = await stackChain(ticket.id);
+  const chainTickets = await Promise.all(chain.map(id => store.ticketRow(id)));
+  const hasPr = chainTickets.some(item => item.prNumber != null);
+  const hasLink = chainTickets.some(item => item.stackParentTicketId != null);
+  if (!hasPr && !hasLink) return null;
   const lowerIds = chain.slice(0, -1);
   if (!lowerIds.length) return null;
   for (const lowerId of lowerIds) {

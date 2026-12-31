@@ -286,9 +286,12 @@ export async function stackCommand(job, ctx) {
     if (!ref || rest.length > 1) throw new Error("Usage: stack link <ticket> --pr <number> [--parent-ticket <ticket>] [--base <branch>]");
     await assertNotReviewer(job, "link a stacked pull request");
     const ticket = await store.resolveTicket(ref, ctx.ticketContext);
-    const parentTicketId = ctx.flags["parent-ticket"] === undefined
+    const rawParent = ctx.flags["parent-ticket"];
+    const parentTicketId = rawParent === undefined
       ? undefined
-      : (await store.resolveTicket(ctx.flags["parent-ticket"], ctx.ticketContext)).id;
+      : rawParent === null || rawParent === "" || rawParent === "none"
+        ? null
+        : (await store.resolveTicket(rawParent, ctx.ticketContext)).id;
     return stack.linkStack(ticket.id, {
       prNumber: ctx.flags.pr,
       parentTicketId,

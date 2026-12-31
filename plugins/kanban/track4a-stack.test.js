@@ -9,6 +9,7 @@ const store = await import("./store.js");
 const stack = await import("./stack.js");
 const threads = await import("./test/support/kagan-threads.js");
 const proc = await import("./test/support/kagan-process.js");
+const { execute } = await import("./cli.js");
 await store.ready();
 
 async function project() {
@@ -131,6 +132,17 @@ test("patch-id verdict survives a restack with matching patch_id and goes stale 
   assert.equal(stale.stale, true);
   assert.equal(stale.staleReason, "patch-id-changed");
   assert.equal(stale.valid, false);
+
+  const sameHeadChangedPatch = await stack.prVerdictFreshness(t.id, { headSha: "sha1", patchId: "def456" });
+  assert.equal(sameHeadChangedPatch.preserved, false);
+  assert.equal(sameHeadChangedPatch.stale, true);
+  assert.equal(sameHeadChangedPatch.staleReason, "patch-id-changed");
+  assert.equal(sameHeadChangedPatch.valid, false);
+
+  const sameHeadNoPatch = await stack.prVerdictFreshness(t.id, { headSha: "sha1" });
+  assert.equal(sameHeadNoPatch.preserved, true);
+  assert.equal(sameHeadNoPatch.stale, false);
+  assert.equal(sameHeadNoPatch.valid, true);
 
   const open = { state: "OPEN", mergedAt: null, baseRefName: "origin/main" };
   const freshStatus = await stack.stackStatus(projectId, {
@@ -307,4 +319,28 @@ test("ceiling stops at the first unverified unmerged PR and move done refuses un
   } finally {
     proc.reset();
   }
+});
+
+test("a plain blocked ticket with no PRs or stack links can still move to done", async () => {
+  const projectId = await project();
+  await store.setBoardRules(projectId, { gates: { "review->done": [] } });
+  const blocker = await ticket(projectId, "Plain blocker", { stage: "review" });
+  const blocked = await ticket(projectId, "Plain blocked", { stage: "review" });
+  await store.blockTicket(blocked.id, blocker.id);
+  assert.deepEqual(await stack.stackChain(blocked.id), [blocker.id, blocked.id]);
+  assert.equal(await stack.stackCeilingProblem(await store.ticketRow(blocked.id)), null);
+  const moved = await store.moveTicket(blocked.id, "done");
+  assert.equal(moved.stage, "done");
+});
+
+test("stack link --parent-ticket none unlinks the parent through the CLI", async () => {
+  const projectId = await project();
+  const parent = await ticket(projectId, "Parent");
+  const child = await ticket(projectId, "Child");
+  await stack.linkStack(child.id, { prNumber: 31, parentTicketId: parent.id, baseBranch: "main" });
+  const linked = await store.ticketRow(child.id);
+  assert.equal(linked.stackParentTicketId, parent.id);
+  const unlinked = await execute({ command: "stack", argv: ["link", child.id, "--parent-ticket", "none", "--json"], projectId, threadId: null });
+  assert.equal(unlinked.stackParentTicketId, null);
+  assert.equal(unlinked.prNumber, 31);
 });
