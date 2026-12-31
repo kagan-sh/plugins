@@ -101,13 +101,19 @@ function cleanWorktreeError(status) {
   return `Worktree has uncommitted changes: ${lines.join(", ")}`;
 }
 
+/** @typedef {{ problem: string | null, witness: string | null }} GateOutcome */
+
 async function checkCleanWorktree(ticket) {
   const { path, fromWorktree } = await ticketGitDir(ticket);
-  if (!path) return null;
+  if (!path) return { problem: null, witness: "No worktree to check" };
   const result = await runGit(path, ["status", "--porcelain"]);
-  if (result.exitCode !== 0) return fromWorktree ? "Could not read the worktree status" : null;
-  if (String(result.stdout).trim()) return cleanWorktreeError(result);
-  return null;
+  if (result.exitCode !== 0) {
+    return fromWorktree
+      ? { problem: "Could not read the worktree status", witness: null }
+      : { problem: null, witness: "No worktree to check" };
+  }
+  if (String(result.stdout).trim()) return { problem: cleanWorktreeError(result), witness: null };
+  return { problem: null, witness: "git status clean" };
 }
 
 async function checkReviewVerdict(ticket) {
@@ -149,13 +155,14 @@ async function checkReviewVerdict(ticket) {
       accepted.push({ body: comment.body });
     }
   }
-  if (!accepted.length) return "An independent reviewer or human must approve the current revision";
-  return null;
+  if (!accepted.length) return { problem: "An independent reviewer or human must approve the current revision", witness: null };
+  const sha = head.available && head.headSha ? String(head.headSha).slice(0, 12) : "";
+  return { problem: null, witness: sha ? `Independent approval matches HEAD ${sha}` : "Independent approval recorded" };
 }
 
 async function checkCiGreen(ticket) {
   const repos = (await query("SELECT repo FROM linked_repo WHERE project_id = ? ORDER BY repo", [ticket.projectId])).map(row => String(row.repo));
-  if (!repos.length) return "No pull request is linked to this branch";
+  if (!repos.length) return { problem: "No pull request is linked to this branch", witness: null };
   let branch = `kanban/${ticket.number}`;
   const { path } = await ticketGitDir(ticket);
   if (path) {
@@ -171,14 +178,18 @@ async function checkCiGreen(ticket) {
       for (const pull of JSON.parse(String(result.stdout || "[]"))) pulls.push({ number: pull.number, checks: checkCounts(pull.statusCheckRollup) });
     } catch (error) { errors.push(`${repo}: ${error instanceof Error ? error.message : String(error)}`); }
   }
-  if (!pulls.length) return errors.length ? `Could not read pull request checks: ${errors.join("; ")}` : "No pull request is linked to this branch";
-  const withChecks = pulls.filter(pull => pull.checks && (pull.checks.passed + pull.checks.failed + pull.checks.pending) > 0);
-  if (!withChecks.length) return "The pull request has no checks to verify";
-  for (const pull of withChecks) {
-    if (pull.checks.failed > 0) return `Pull request #${pull.number} has ${pull.checks.failed} failing check(s)`;
-    if (pull.checks.pending > 0) return `Pull request #${pull.number} has ${pull.checks.pending} pending check(s)`;
+  if (!pulls.length) {
+    const problem = errors.length ? `Could not read pull request checks: ${errors.join("; ")}` : "No pull request is linked to this branch";
+    return { problem, witness: null };
   }
-  return null;
+  const withChecks = pulls.filter(pull => pull.checks && (pull.checks.passed + pull.checks.failed + pull.checks.pending) > 0);
+  if (!withChecks.length) return { problem: "The pull request has no checks to verify", witness: null };
+  for (const pull of withChecks) {
+    if (pull.checks.failed > 0) return { problem: `Pull request #${pull.number} has ${pull.checks.failed} failing check(s)`, witness: null };
+    if (pull.checks.pending > 0) return { problem: `Pull request #${pull.number} has ${pull.checks.pending} pending check(s)`, witness: null };
+  }
+  const total = withChecks.reduce((sum, pull) => sum + pull.checks.passed, 0);
+  return { problem: null, witness: `Pull request checks green (${total} passed)` };
 }
 
 function splitCommand(command) {
@@ -197,58 +208,73 @@ async function checkCommand(ticket, spec) {
     program = tokens[0];
     args = tokens.slice(1);
   }
-  if (!program) return "The command gate has no program";
+  if (!program) return { problem: "The command gate has no program", witness: null };
   const { path } = await ticketGitDir(ticket);
   try {
     const result = await exec(String(program), args, { cwd: path ?? undefined, timeoutMs: 120000 });
     const expected = spec.expectExitCode === undefined ? 0 : Number(spec.expectExitCode);
     if (Number(result.exitCode) !== expected) {
       const output = `${result.stderr ?? ""} ${result.stdout ?? ""}`.trim().split(/\r?\n/).slice(0, 3).join(" ");
-      return `Command ${program} exited ${result.exitCode}${output ? `: ${output}` : ""}`;
+      return { problem: `Command ${program} exited ${result.exitCode}${output ? `: ${output}` : ""}`, witness: null };
     }
+    return { problem: null, witness: `Command ${program} exited ${expected}` };
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return { problem: error instanceof Error ? error.message : String(error), witness: null };
   }
-  return null;
 }
 
+/** @returns {Promise<GateOutcome>} */
 async function runGateCheck(ticket, spec, options = {}) {
-  let problem = null;
-  if (spec.type === "ticket-shape") problem = startProblem(ticket);
-  else if (spec.type === "clean-worktree") problem = await checkCleanWorktree(ticket);
-  else if (spec.type === "unproven-completion") {
+  if (spec.type === "ticket-shape") {
+    const problem = startProblem(ticket);
+    return problem ? { problem: String(problem), witness: null } : { problem: null, witness: "Title and ticket shape are valid" };
+  }
+  if (spec.type === "clean-worktree") return checkCleanWorktree(ticket);
+  if (spec.type === "unproven-completion") {
     const comments = await query("SELECT body FROM comment WHERE ticket_id = ? ORDER BY created_at", [ticket.id]);
     const unproven = unprovenCompletion(ticket, comments.map(row => String(row.body)));
-    if (unproven.length) problem = `Checked acceptance criteria need concrete evidence: ${unproven.map(item => `"${item}"`).join(", ")}`;
-  } else if (spec.type === "acceptance-criteria-complete") {
+    return unproven.length
+      ? { problem: `Checked acceptance criteria need concrete evidence: ${unproven.map(item => `"${item}"`).join(", ")}`, witness: null }
+      : { problem: null, witness: "Checked criteria cite evidence" };
+  }
+  if (spec.type === "acceptance-criteria-complete") {
     const resolution = options.resolution ?? ticket.resolution ?? "done";
     if (resolution !== "wont-do") {
       const remaining = uncheckedAcceptanceCriteria(String(ticket.description ?? ""));
-      if (remaining.length) problem = `Unchecked acceptance criteria (${remaining.length} remaining): ${remaining.map(item => `"${item}"`).join(", ")}`;
+      if (remaining.length) return { problem: `Unchecked acceptance criteria (${remaining.length} remaining): ${remaining.map(item => `"${item}"`).join(", ")}`, witness: null };
     }
-  } else if (spec.type === "max-fix-rounds") {
+    return { problem: null, witness: "All acceptance criteria complete" };
+  }
+  if (spec.type === "max-fix-rounds") {
     const max = ticket.maxFixRounds ?? 2;
-    if ((ticket.fixRounds ?? 0) >= max) {
+    const rounds = ticket.fixRounds ?? 0;
+    if (rounds >= max) {
       const actor = options.actorThreadId ?? null;
       const supervisor = options.supervisorThreadId ?? null;
       const canOverride = options.override === true && (actor === null || actor === supervisor);
-      if (!canOverride) problem = `Needs you: maximum fix rounds (${max}) reached. A person or the project supervisor can override with --override.`;
+      if (!canOverride) return { problem: `Needs you: maximum fix rounds (${max}) reached. A person or the project supervisor can override with --override.`, witness: null };
     }
-  } else if (spec.type === "review-verdict") problem = await checkReviewVerdict(ticket);
-  else if (spec.type === "ci-green") problem = await checkCiGreen(ticket);
-  else if (spec.type === "command") problem = await checkCommand(ticket, spec);
-  else if (spec.type === "receipt") {
-    const result = await readReceipt(ticket, spec);
-    if (!result.ok) problem = result.error;
+    return { problem: null, witness: `Fix rounds within limit (${rounds}/${max})` };
   }
-  return problem ? String(problem) : null;
+  if (spec.type === "review-verdict") return checkReviewVerdict(ticket);
+  if (spec.type === "ci-green") return checkCiGreen(ticket);
+  if (spec.type === "command") return checkCommand(ticket, spec);
+  if (spec.type === "receipt") {
+    const result = await readReceipt(ticket, spec);
+    if (!result.ok) return { problem: result.error, witness: null };
+    const path = result.path ?? spec.path;
+    return { problem: null, witness: `Receipt ${path} PASSED, SHA matches HEAD` };
+  }
+  return { problem: null, witness: "Gate passed" };
 }
 
 function evaluationKey(ticket, from, to, options = {}) {
   return [ticket.id, from, to, options.actorThreadId ?? "", options.supervisorThreadId ?? "", options.override === true ? "1" : "0", options.resolution ?? ticket.resolution ?? "done"].join("|");
 }
 
-/** @type {Map<string, { at: number, problem: string | null, checks: Array<{ gate: string, status: "pass" | "fail", detail: string | null }> }>} */
+/** @typedef {{ gate: string, status: "pending" | "running" | "pass" | "fail", detail: string | null, durationMs: number | null }} GateCheck */
+
+/** @type {Map<string, { at: number, problem: string | null, checks: GateCheck[] }>} */
 const recentEvaluations = new Map();
 
 export function clearTransitionCache(ticketId = "") {
@@ -260,32 +286,71 @@ export function clearTransitionCache(ticketId = "") {
   for (const key of recentEvaluations.keys()) if (key.startsWith(prefix)) recentEvaluations.delete(key);
 }
 
+/** @param {GateCheck[]} checks */
+function snapshotChecks(checks) {
+  return checks.map(check => ({ ...check }));
+}
+
+/** The configured gate specs for one transition, before any check runs. */
+export async function transitionGateSpecs(ticket, from, to) {
+  const gates = await getGates(ticket.projectId, ticket);
+  return gates[`${from}->${to}`] ?? [];
+}
+
 /**
- * Structured gate run for a transition: one `{ gate, status, detail }` per configured gate.
- * The result is cached briefly so the immediately following move does not run command gates twice.
+ * Structured gate run for a transition: one `{ gate, status, detail, durationMs }` per configured gate.
+ * The optional `options.onProgress` callback hears per-gate `pending`, `started`, `passed`, and
+ * `failed` progress so a live board can render the run while it happens. Checks run sequentially
+ * and a failure stops the run at that check.
  */
 export async function evaluateTransition(ticket, from, to, options = {}) {
-  /** @type {Array<{ gate: string, status: "pass" | "fail", detail: string | null }>} */
+  /** @type {(event: { gate: string | null, status: "started" | "passed" | "failed", detail: string | null, durationMs: number | null, checks: GateCheck[] }) => void} */
+  const progress = typeof options.onProgress === "function" ? options.onProgress : () => {};
+  const emit = (gate, status, detail, durationMs, checks) => {
+    try {
+      progress({ gate, status, detail, durationMs, checks: snapshotChecks(checks) });
+    } catch {
+      // A progress observer never fails a gate run.
+    }
+  };
+  /** @type {GateCheck[]} */
   const checks = [];
   if (to === "done") {
+    const startedAt = Date.now();
     const ceilingProblem = await stackCeilingProblem(ticket);
     if (ceilingProblem) {
       const problem = String(ceilingProblem);
-      const check = { gate: "stack-ceiling", status: /** @type {const} */ ("fail"), detail: problem };
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const pending = /** @type {GateCheck[]} */ ([{ gate: "stack-ceiling", status: "running", detail: null, durationMs: null }]);
+      emit("stack-ceiling", "started", null, null, pending);
+      const check = /** @type {GateCheck} */ ({ gate: "stack-ceiling", status: "fail", detail: problem, durationMs });
+      emit("stack-ceiling", "failed", problem, durationMs, [check]);
       recentEvaluations.set(evaluationKey(ticket, from, to, options), { at: Date.now(), problem, checks: [check] });
       return { from, to, checks: [check], blocked: true, problem };
     }
   }
   const gates = await getGates(ticket.projectId, ticket);
   const list = gates[`${from}->${to}`] ?? [];
-  for (const spec of list) {
-    const problem = await runGateCheck(ticket, spec, options);
-    checks.push({ gate: spec.type, status: problem ? "fail" : "pass", detail: problem });
+  for (const spec of list) checks.push({ gate: spec.type, status: "pending", detail: null, durationMs: null });
+  for (let index = 0; index < list.length; index++) {
+    const spec = list[index];
+    checks[index] = { ...checks[index], status: "running" };
+    emit(spec.type, "started", null, null, checks);
+    const startedAt = Date.now();
+    const outcome = await runGateCheck(ticket, spec, options);
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    if (outcome.problem) {
+      const problem = String(outcome.problem);
+      checks[index] = { gate: spec.type, status: "fail", detail: problem, durationMs };
+      emit(spec.type, "failed", problem, durationMs, checks);
+      recentEvaluations.set(evaluationKey(ticket, from, to, options), { at: Date.now(), problem, checks: snapshotChecks(checks) });
+      return { from, to, checks: snapshotChecks(checks), blocked: true, problem };
+    }
+    checks[index] = { gate: spec.type, status: "pass", detail: outcome.witness, durationMs };
+    emit(spec.type, "passed", outcome.witness, durationMs, checks);
   }
-  const failed = checks.find(check => check.status === "fail");
-  const problem = failed?.detail ?? null;
-  recentEvaluations.set(evaluationKey(ticket, from, to, options), { at: Date.now(), problem, checks });
-  return { from, to, checks, blocked: Boolean(failed), problem };
+  recentEvaluations.set(evaluationKey(ticket, from, to, options), { at: Date.now(), problem: null, checks: snapshotChecks(checks) });
+  return { from, to, checks: snapshotChecks(checks), blocked: false, problem: null };
 }
 
 /** Run the configured gates for one transition. Returns the first refusal message or null. */
@@ -303,8 +368,8 @@ export async function checkTransition(ticket, from, to, options = {}) {
   const gates = await getGates(ticket.projectId, ticket);
   const list = gates[`${from}->${to}`] ?? [];
   for (const spec of list) {
-    const problem = await runGateCheck(ticket, spec, options);
-    if (problem) return problem;
+    const result = await runGateCheck(ticket, spec, options);
+    if (result.problem) return result.problem;
   }
   return null;
 }

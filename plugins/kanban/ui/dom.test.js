@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import { JSDOM } from "jsdom";
+import { readFile } from "node:fs/promises";
 
 register(new URL("../test/support/kagan-loader.mjs", import.meta.url).href);
 const store = await import("../store.js");
@@ -1360,4 +1361,274 @@ test("only a start that worked closes its form, and never another one", async (t
   finish(true);
   await flush();
   assert.equal(document.getElementById("ticket-title-input")?.value, "Half typed");
+});
+
+const GATE_FIXTURE = {
+  prj_1: {
+    "backlog->in-progress": [{ type: "ticket-shape" }],
+    "in-progress->review": [
+      { type: "clean-worktree" },
+      { type: "unproven-completion" },
+      { type: "receipt", path: ".git/verify.json" },
+    ],
+    "review->in-progress": [{ type: "max-fix-rounds" }],
+    "review->done": [
+      { type: "review-verdict" },
+      { type: "unproven-completion" },
+      { type: "acceptance-criteria-complete" },
+    ],
+  },
+};
+
+function transitionState(id, overrides = {}) {
+  return {
+    ticketId: id, projectId: "prj_1", from: "backlog", to: "in-progress", actor: "supervisor",
+    stage: "running", checks: [], error: "", startedAt: 1000, updatedAt: 2000, ...overrides,
+  };
+}
+
+test("a server transition renders a quiet inline inset, progress rule, destination highlight and pinned blocked state", async (t) => {
+  let cleared = false;
+  const { root, document, window, actions } = await mountBoard(t, boardState(), (message) => {
+    if (message.name === "dismissTransition") {
+      cleared = true;
+      return { ok: true, state: boardState({ rev: 9 }) };
+    }
+    return { ok: true };
+  });
+  const running = boardState({
+    rev: 2,
+    gates: GATE_FIXTURE,
+    transitions: {
+      tkt_1: transitionState("tkt_1", {
+        stage: "running",
+        checks: [
+          { gate: "ticket-shape", status: "pass", detail: "Title and ticket shape are valid", durationMs: 12 },
+          { gate: "clean-worktree", status: "running", detail: null, durationMs: null },
+          { gate: "receipt", status: "pending", detail: null, durationMs: null },
+        ],
+      }),
+    },
+  });
+  pushState(window, running);
+  let card = root.querySelector('[data-ticket-id="tkt_1"]');
+  assert.ok(card);
+  assert.equal(card.dataset.transitionState, "running");
+  assert.equal(card.classList.contains("transition-running"), true);
+  const inset = card.querySelector(".gate-transition");
+  assert.ok(inset);
+  assert.equal(inset.getAttribute("aria-live"), "polite");
+  assert.equal(inset.querySelector(".gate-actor")?.textContent, "Supervisor");
+  assert.equal(inset.querySelector(".gate-destination")?.textContent, "Moving to In progress");
+  const checks = [...inset.querySelectorAll(".gate-check")];
+  assert.deepEqual(checks.map((check) => check.dataset.status), ["pass", "running", "pending"]);
+  assert.deepEqual(checks.map((check) => check.querySelector(".gate-name")?.textContent), ["ticket-shape", "clean-worktree", "receipt"]);
+  assert.equal(checks[0].querySelector(".gate-elapsed")?.textContent, "12 ms");
+  assert.equal(checks[0].querySelector(".gate-detail")?.textContent, "Title and ticket shape are valid");
+  const progress = inset.querySelector(".gate-progress");
+  assert.equal(progress?.getAttribute("data-state"), "running");
+  assert.equal(progress?.querySelector(".gate-progress-bar")?.style.width, "33%");
+  assert.equal(root.querySelector('[data-column="in-progress"]')?.classList.contains("transition-target"), true);
+  assert.equal(root.querySelector('[data-column="backlog"]')?.classList.contains("transition-target"), false);
+
+  const blockedState = boardState({
+    rev: 3,
+    gates: GATE_FIXTURE,
+    transitions: {
+      tkt_1: transitionState("tkt_1", {
+        stage: "blocked",
+        error: "Acceptance criteria missing",
+        checks: [
+          { gate: "ticket-shape", status: "fail", detail: "Acceptance criteria missing", durationMs: 4 },
+          { gate: "clean-worktree", status: "pass", detail: "git status clean", durationMs: 7 },
+        ],
+      }),
+    },
+  });
+  pushState(window, blockedState);
+  card = root.querySelector('[data-ticket-id="tkt_1"]');
+  assert.equal(card.dataset.transitionState, "blocked");
+  assert.equal(card.classList.contains("card-rebound"), true);
+  const blockedInset = card.querySelector(".gate-transition");
+  assert.equal(blockedInset.dataset.state, "blocked");
+  assert.equal(blockedInset.querySelectorAll(".gate-check").length, 1, "only the failing check stays pinned");
+  assert.equal(blockedInset.querySelector(".gate-check")?.dataset.status, "fail");
+  assert.equal(blockedInset.querySelector(".gate-status-word")?.textContent, "Failed");
+  assert.match(blockedInset.textContent ?? "", /Acceptance criteria missing/);
+  assert.equal(blockedInset.querySelector(".gate-progress")?.getAttribute("data-state"), "failed");
+  assert.equal(root.querySelector('[data-column="in-progress"]')?.classList.contains("transition-target"), false, "a blocked move does not highlight the destination");
+  const dismiss = document.getElementById("gate-dismiss:tkt_1");
+  assert.ok(dismiss);
+  dismiss.click();
+  await flush();
+  assert.equal(cleared, true);
+  assert.equal(actions.at(-1)?.name, "dismissTransition");
+  assert.deepEqual(actions.at(-1)?.payload, { ticketId: "tkt_1" });
+  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.dataset.transitionState, undefined);
+  assert.equal(root.querySelector('[data-ticket-id="tkt_1"] .gate-transition'), null);
+});
+
+test("a passed transition glides the one card across columns with FLIP and shows the quiet completion note", async (t) => {
+  const { root, window } = await mountBoard(t, boardState());
+  window.HTMLElement.prototype.getBoundingClientRect = function getRect() {
+    const column = this.closest && this.closest(".column") ? this.closest(".column").getAttribute("data-column") : "";
+    const left = column === "in-progress" ? 320 : 0;
+    return { left, top: 0, right: left + 100, bottom: 100, width: 100, height: 100, x: left, y: 0, toJSON() { return {}; } };
+  };
+  const passed = boardState({
+    rev: 2,
+    transitions: {
+      tkt_1: transitionState("tkt_1", {
+        stage: "passed",
+        actor: "you",
+        checks: [{ gate: "ticket-shape", status: "pass", detail: "Title and ticket shape are valid", durationMs: 3 }],
+      }),
+    },
+  });
+  passed.data.tickets[0].stage = "in-progress";
+  pushState(window, passed);
+  const cards = root.querySelectorAll('[data-ticket-id="tkt_1"]');
+  assert.equal(cards.length, 1, "the card is never duplicated across columns");
+  const card = cards[0];
+  assert.equal(card.closest(".column")?.getAttribute("data-column"), "in-progress");
+  assert.equal(root.querySelector('[data-column="backlog"]')?.contains(card), false);
+  assert.equal(card.dataset.transitionState, "passed");
+  assert.equal(card.classList.contains("card-gliding"), true);
+  assert.equal(card.style.getPropertyValue("--card-glide-x"), "-320px");
+  const note = card.querySelector(".gate-transition .gate-complete-note");
+  assert.equal(note?.textContent, "Moved to In progress · 1 check passed");
+  assert.equal(card.querySelector(".gate-check"), null);
+  assert.equal(root.querySelector('[data-column="in-progress"]')?.classList.contains("transition-target"), true);
+});
+
+test("prefers-reduced-motion skips the card glide and keeps the final state immediately", async (t) => {
+  const { root, window } = await mountBoard(t, boardState());
+  window.matchMedia = (query) => ({
+    matches: query.includes("prefers-reduced-motion"),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent() { return false; },
+  });
+  window.HTMLElement.prototype.getBoundingClientRect = function getRect() {
+    const column = this.closest && this.closest(".column") ? this.closest(".column").getAttribute("data-column") : "";
+    const left = column === "in-progress" ? 320 : 0;
+    return { left, top: 0, right: left + 100, bottom: 100, width: 100, height: 100, x: left, y: 0, toJSON() { return {}; } };
+  };
+  const passed = boardState({
+    rev: 2,
+    transitions: {
+      tkt_1: transitionState("tkt_1", {
+        stage: "passed",
+        checks: [{ gate: "ticket-shape", status: "pass", detail: "Title and ticket shape are valid", durationMs: 3 }],
+      }),
+    },
+  });
+  passed.data.tickets[0].stage = "in-progress";
+  pushState(window, passed);
+  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  assert.ok(card);
+  assert.equal(card.closest(".column")?.getAttribute("data-column"), "in-progress");
+  assert.equal(card.classList.contains("card-gliding"), false);
+  assert.equal(card.style.getPropertyValue("--card-glide-x"), "");
+  assert.equal(card.querySelector(".gate-complete-note")?.textContent, "Moved to In progress · 1 check passed");
+});
+
+test("active handoff phases render with the same quiet step inset", async (t) => {
+  const { root, document, window } = await mountBoard(t, boardState());
+  const phases = ["requested", "collecting", "spawning", "verifying", "awaiting-archive"];
+  let rev = 1;
+  for (const status of phases) {
+    rev += 1;
+    const job = { status, consolidate: status === "collecting", done: 1, total: 2, error: "" };
+    const state = boardState({
+      rev,
+      data: { tickets: [ticket("tkt_1", 1, { title: "Handoff", rank: 1, handoff: job })], loose: [] },
+    });
+    pushState(window, state);
+    const card = root.querySelector('[data-ticket-id="tkt_1"]');
+    const inset = card?.querySelector(".handoff-transition");
+    assert.ok(inset, status);
+    assert.equal(inset.dataset.phase, status);
+    const checks = [...inset.querySelectorAll(".gate-check")];
+    assert.deepEqual(checks.map((check) => check.dataset.gate), phases);
+    const at = phases.indexOf(status);
+    assert.deepEqual(
+      checks.map((check) => check.dataset.status),
+      phases.map((_, index) => index < at ? "pass" : index === at ? "running" : "pending"),
+    );
+    assert.ok(inset.querySelector(".gate-progress"));
+    if (status === "collecting") assert.match(inset.textContent ?? "", /Consolidating 1 of 2/);
+    if (status === "awaiting-archive") {
+      assert.ok(document.getElementById("card:tkt_1:archive-sources"));
+      assert.match(card.textContent ?? "", /Some handoff sources are still live/);
+    } else {
+      assert.equal(document.getElementById("card:tkt_1:archive-sources"), null);
+    }
+  }
+});
+
+test("column header check counts open a clean gate popover on wide and narrow boards", async (t) => {
+  for (const width of [1024, 520]) {
+    const state = boardState({ gates: GATE_FIXTURE });
+    const { root, document, window } = await mountBoard(t, state, undefined, width);
+    const review = document.getElementById("column-checks:review");
+    assert.ok(review);
+    assert.equal(review.hidden, false);
+    assert.equal(review.textContent, "3 checks");
+    assert.equal(review.classList.contains("kagan-chip"), false);
+    assert.equal(document.getElementById("column-checks:in-progress")?.textContent, "2 checks");
+    assert.equal(document.getElementById("column-checks:done")?.textContent, "3 checks");
+    assert.equal(/** @type {HTMLElement} */ (document.getElementById("column-checks:backlog")).hidden, true);
+    review.click();
+    let popover = root.querySelector(".column-gates-popover");
+    assert.ok(popover, `popover opens at ${width}px`);
+    assert.equal(popover.getAttribute("role"), "dialog");
+    assert.deepEqual(
+      [...popover.querySelectorAll(".column-gates-line")].map((line) => line.textContent),
+      ["In progress → Review: clean-worktree, unproven-completion, receipt (.git/verify.json)"],
+    );
+    assert.equal(review.getAttribute("aria-expanded"), "true");
+    document.getElementById("column-checks:in-progress")?.click();
+    popover = root.querySelector(".column-gates-popover");
+    assert.equal(root.querySelectorAll(".column-gates-popover").length, 1);
+    assert.deepEqual(
+      [...popover.querySelectorAll(".column-gates-line")].map((line) => line.textContent),
+      ["Backlog → In progress: ticket-shape", "Review → In progress: max-fix-rounds"],
+    );
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    assert.equal(root.querySelector(".column-gates-popover"), null);
+    assert.equal(document.activeElement?.id, "column-checks:in-progress");
+    document.getElementById("column-checks:done")?.click();
+    assert.ok(root.querySelector(".column-gates-popover"));
+    root.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    assert.equal(root.querySelector(".column-gates-popover"), null);
+  }
+});
+
+test("transition CSS uses native light/dark tokens, quiet motion timings and reduced-motion rules", async () => {
+  const boardCss = await readFile(new URL("./board.css", import.meta.url), "utf8");
+  const orchestratorCss = await readFile(new URL("./orchestrator.css", import.meta.url), "utf8");
+  assert.match(boardCss, /\.ticket-card\.card-gliding\s*\{[^}]*220ms cubic-bezier\(0\.22, 1, 0\.36, 1\)/);
+  assert.match(boardCss, /\.ticket-card\.card-rebound\s*\{[^}]*180ms ease-out/);
+  assert.match(boardCss, /\.column\.transition-target\s*\{[^}]*var\(--accent\)/);
+  assert.match(boardCss, /\.column-checks\s*\{[^}]*font-size: var\(--text-caption\)/);
+  assert.match(boardCss, /\.column-gates-popover\s*\{[^}]*var\(--surface\)[^}]*var\(--line\)/);
+  assert.match(boardCss, /@container \(max-width: 46rem\)/);
+  assert.match(boardCss, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*animation: none;[\s\S]*transition: none;/);
+  assert.match(orchestratorCss, /\.gate-progress\s*\{[^}]*height: 2px/);
+  assert.match(orchestratorCss, /\.gate-progress\[data-state="failed"\] \.gate-progress-bar\s*\{[^}]*var\(--failed\)/);
+  assert.match(orchestratorCss, /\.gate-transition\[data-state="passed"\]\s*\{[^}]*gate-complete 2s/);
+  assert.match(orchestratorCss, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*\.gate-transition[\s\S]*animation: none;[\s\S]*transition: none;/);
+  const gateCss = orchestratorCss.slice(orchestratorCss.indexOf("/* Quiet gate and handoff steps"));
+  for (const css of [boardCss, orchestratorCss]) {
+    assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/, "the board uses Kagan tokens instead of hardcoded colors");
+  }
+  for (const css of [boardCss, gateCss]) {
+    assert.doesNotMatch(css, /text-transform:\s*uppercase/, "no uppercase eyebrow labels in the gate UI");
+    assert.doesNotMatch(css, /glow/i, "no neon glow");
+  }
 });

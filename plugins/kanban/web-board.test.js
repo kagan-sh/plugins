@@ -291,10 +291,105 @@ test("finishMove runs a command gate once and returns each pass from the move en
   try {
     const result = await web.handleBoardPage({ type: "action", name: "finishMove", payload: { id: ticket.id, stage: "in-progress" } });
     assert.equal(result.ok, true);
-    assert.deepEqual(result.gates, [{ gate: "command", status: "pass", detail: null }]);
+    assert.deepEqual(result.gates.map((check) => [check.gate, check.status]), [["command", "pass"]]);
+    assert.match(result.gates[0].detail, /exited 0/);
+    assert.equal(typeof result.gates[0].durationMs, "number");
     assert.equal(proc.state.calls.filter((call) => call.program === commandProgram && call.args.join(" ") === "--ok").length, 1);
     assert.equal(result.state.data.tickets.find((item) => item.id === ticket.id).stage, "in-progress");
   } finally {
     proc.reset();
   }
+});
+
+test("a live CLI move streams running and passed transitions, refreshes the board and clears after two seconds", async () => {
+  const projectId = seedProject("prj_live_stream");
+  panel.reset();
+  host.reset();
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  await mode.setMode(projectId, { mode: "supervised", supervisorThreadId: "thr_sup_live" });
+  const ticket = await store.createTicket({ projectId, title: "Live stream", kind: "task", stage: "in-progress" });
+  await store.setBoardRules(projectId, { gates: { "in-progress->review": [] } });
+  panel.reset();
+  const changes = await import("./ticket-changes.js");
+  const events = [];
+  const off = changes.onTransition((event) => { if (event.ticketId === ticket.id) events.push(event); });
+  let moved;
+  try {
+    const moving = store.moveTicket(ticket.id, "review", "done", { actorThreadId: "thr_sup_live" });
+    await settle(2);
+    moved = await moving;
+    await settle(8);
+  } finally {
+    off();
+  }
+  assert.equal(moved.stage, "review");
+  assert.ok(events.some((event) => event.stage === "running"));
+  const passed = events.filter((event) => event.stage === "passed").at(-1);
+  assert.ok(passed);
+  assert.equal(passed.actor, "supervisor");
+  assert.equal(passed.from, "in-progress");
+  assert.equal(passed.to, "review");
+  assert.equal(passed.error, "");
+  assert.ok(passed.updatedAt >= passed.startedAt);
+  const states = panel.state.posts.map((post) => post.message?.state).filter(Boolean);
+  assert.ok(states.some((state) => state.transitions?.[ticket.id]?.stage === "running"), "a running transition is pushed immediately");
+  assert.ok(states.some((state) => state.transitions?.[ticket.id]?.stage === "passed"), "a passed transition is pushed immediately");
+  assert.ok(states.some((state) => state.data?.tickets?.some((item) => item.id === ticket.id && item.stage === "review")), "the moved board state is pushed");
+  const passedState = states.find((state) => state.transitions?.[ticket.id]?.stage === "passed" && state.data?.tickets?.some((item) => item.id === ticket.id && item.stage === "review"));
+  assert.ok(passedState, "the card moves with the passed transition in the same state push");
+
+  await new Promise((resolve) => setTimeout(resolve, 2150));
+  await settle(4);
+  const latest = panel.state.posts.at(-1)?.message?.state ?? (await web.handleBoardPage({ type: "state" })).state;
+  assert.equal(latest.transitions?.[ticket.id], undefined, "a passed transition clears itself after about two seconds");
+});
+
+test("a blocked CLI move keeps its failing check pinned until dismissed and a new move supersedes it", async () => {
+  const projectId = seedProject("prj_live_blocked");
+  panel.reset();
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  const ticket = await store.createTicket({ projectId, title: "Blocked stream", kind: "story", description: "" });
+  panel.reset();
+  await assert.rejects(() => store.moveTicket(ticket.id, "in-progress"), /Acceptance criteria/);
+  await settle(8);
+  const blockedState = panel.state.posts.map((post) => post.message?.state).find((state) => state?.transitions?.[ticket.id]?.stage === "blocked");
+  assert.ok(blockedState, "the blocked transition is pushed");
+  const blocked = blockedState.transitions[ticket.id];
+  assert.equal(blocked.actor, "you");
+  assert.equal(blocked.checks[0].status, "fail");
+  assert.match(blocked.checks[0].detail, /Acceptance criteria/);
+  assert.match(blocked.error, /Acceptance criteria/);
+  assert.equal(typeof blocked.checks[0].durationMs, "number");
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const kept = await web.handleBoardPage({ type: "state" });
+  assert.equal(kept.state.transitions?.[ticket.id]?.stage, "blocked", "a blocked transition stays pinned without a timer");
+
+  const dismissed = await web.handleBoardPage({ type: "action", name: "dismissTransition", payload: { ticketId: ticket.id } });
+  assert.equal(dismissed.ok, true);
+  assert.equal(dismissed.state.transitions?.[ticket.id], undefined);
+
+  await assert.rejects(() => store.moveTicket(ticket.id, "in-progress"), /Acceptance criteria/);
+  await settle(6);
+  await store.editTicket(ticket.id, { description: "## Acceptance criteria\n\n- [ ] One\n" });
+  const superseded = await web.handleBoardPage({ type: "action", name: "finishMove", payload: { id: ticket.id, stage: "in-progress" } });
+  assert.equal(superseded.ok, true);
+  assert.equal(superseded.state.data.tickets.find((item) => item.id === ticket.id).stage, "in-progress");
+  const live = await web.handleBoardPage({ type: "state" });
+  assert.notEqual(live.state.transitions?.[ticket.id]?.stage, "blocked", "a new move supersedes the pinned block");
+});
+
+test("finishMove exposes the blocked transition state and failing witness on the board snapshot", async () => {
+  const projectId = seedProject("prj_finish_blocked");
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  const ticket = await store.createTicket({ projectId, title: "Finish blocked", kind: "story", description: "" });
+  const result = await web.handleBoardPage({ type: "action", name: "finishMove", payload: { id: ticket.id, stage: "in-progress" } });
+  assert.equal(result.ok, false);
+  assert.equal(result.blocked, true);
+  assert.equal(result.state.transitions?.[ticket.id]?.stage, "blocked");
+  assert.equal(result.state.transitions[ticket.id].checks[0].status, "fail");
+  assert.match(result.state.transitions[ticket.id].checks[0].detail, /Acceptance criteria/);
 });

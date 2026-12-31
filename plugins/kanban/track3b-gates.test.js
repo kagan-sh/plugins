@@ -341,3 +341,137 @@ test("budget-exhausted ticket in manual mode skips autonomous wrap-up", async ()
   const ledger = await effects.listEffects(ticket.id, "wrap-up");
   assert.equal(ledger.length, 0);
 });
+
+test("evaluateTransition emits sequential progress with witnesses, durations and stops at the first failure", async () => {
+  const projectId = await project();
+  const ticket = await worktreeTicket(projectId, { stage: "in-progress" });
+  await store.setBoardRules(projectId, {
+    gates: {
+      "in-progress->review": [
+        { type: "command", program: "git", args: ["status", "--porcelain"] },
+        { type: "command", program: "git", args: ["rev-parse", "HEAD"] },
+      ],
+    },
+  });
+  proc.reset();
+  const seen = [];
+  proc.state.handler = (program, args) => {
+    if (program === "git") return { exitCode: 0, stdout: args[0] === "rev-parse" ? "deadbeef\n" : "", stderr: "" };
+    return { exitCode: 1, stdout: "", stderr: "" };
+  };
+  try {
+    const passedEvents = [];
+    const passed = await gates.evaluateTransition(ticket, "in-progress", "review", { onProgress: (event) => passedEvents.push(event) });
+    assert.equal(passed.blocked, false);
+    assert.deepEqual(passed.checks.map((check) => [check.gate, check.status]), [["command", "pass"], ["command", "pass"]]);
+    for (const check of passed.checks) {
+      assert.equal(typeof check.durationMs, "number");
+      assert.ok(check.durationMs >= 0);
+      assert.match(check.detail, /^Command git exited 0$/);
+    }
+    assert.deepEqual(passedEvents.map((event) => event.status), ["started", "passed", "started", "passed"]);
+    assert.deepEqual(passedEvents.map((event) => event.gate), ["command", "command", "command", "command"]);
+    assert.equal(passedEvents[1].detail, "Command git exited 0");
+    assert.equal(typeof passedEvents[1].durationMs, "number");
+    assert.deepEqual(passedEvents[0].checks.map((check) => check.status), ["running", "pending"]);
+    assert.deepEqual(passedEvents[1].checks.map((check) => check.status), ["pass", "pending"]);
+    assert.deepEqual(passedEvents[2].checks.map((check) => check.status), ["pass", "running"]);
+    assert.deepEqual(passedEvents[3].checks.map((check) => check.status), ["pass", "pass"]);
+
+    const failedEvents = [];
+    proc.state.calls.length = 0;
+    proc.state.handler = (program, args) => {
+      if (program === "git" && args[0] === "status") return { exitCode: 1, stdout: "", stderr: "dirty tree" };
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const failed = await gates.evaluateTransition(ticket, "in-progress", "review", { onProgress: (event) => failedEvents.push(event) });
+    assert.equal(failed.blocked, true);
+    assert.match(failed.problem, /Command git exited 1: dirty tree/);
+    assert.deepEqual(failed.checks.map((check) => [check.gate, check.status]), [["command", "fail"], ["command", "pending"]]);
+    assert.equal(failed.checks[0].detail, failed.problem);
+    assert.equal(typeof failed.checks[0].durationMs, "number");
+    assert.deepEqual(failedEvents.map((event) => event.status), ["started", "failed"]);
+    assert.equal(failedEvents[0].checks[1].status, "pending");
+    assert.equal(proc.state.calls.some((call) => call.args[1] === "rev-parse"), false, "a failed run stops before the next check");
+  } finally { proc.reset(); }
+});
+
+test("evaluateTransition witnesses a clean worktree and a matching receipt SHA", async () => {
+  const projectId = await project();
+  const ticket = await worktreeTicket(projectId, { stage: "in-progress" });
+  await store.setBoardRules(projectId, { gates: { "in-progress->review": ["clean-worktree", { type: "receipt", path: ".git/verify.json" }] } });
+  proc.reset();
+  proc.state.handler = (program, args) => {
+    if (program !== "git") return { exitCode: 1, stdout: "", stderr: "" };
+    if (args.join(" ") === "status --porcelain") return { exitCode: 0, stdout: "", stderr: "" };
+    if (args[0] === "rev-parse" && args[1] === "--git-dir") return { exitCode: 0, stdout: ".git\n", stderr: "" };
+    if (args[0] === "-C" && args[1] === ".git" && args[2] === "grep") return { exitCode: 0, stdout: JSON.stringify({ base_sha: "base1234", head_sha: "head5678", status: "PASSED" }), stderr: "" };
+    if (args.join(" ") === "rev-parse HEAD") return { exitCode: 0, stdout: "head5678\n", stderr: "" };
+    if (args[0] === "merge-base" && args[1] === "origin/main") return { exitCode: 0, stdout: "base1234\n", stderr: "" };
+    return { exitCode: 1, stdout: "", stderr: "" };
+  };
+  try {
+    const result = await gates.evaluateTransition(ticket, "in-progress", "review");
+    assert.equal(result.blocked, false);
+    assert.equal(result.checks[0].detail, "git status clean");
+    assert.match(result.checks[1].detail, /Receipt \.git\/verify\.json PASSED, SHA matches HEAD/);
+    for (const check of result.checks) assert.equal(typeof check.durationMs, "number");
+  } finally { proc.reset(); }
+});
+
+test("store.moveTicket streams live transition events over the separate transition channel", async () => {
+  const changes = await import("./ticket-changes.js");
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Stream", kind: "task", stage: "in-progress" });
+  await store.setBoardRules(projectId, { gates: { "in-progress->review": [] } });
+  const transitions = [];
+  const changesSeen = [];
+  const offTransitions = changes.onTransition((event) => transitions.push(event));
+  const offChanges = changes.onTicketChange((change) => changesSeen.push(change));
+  try {
+    const moved = await store.moveTicket(ticket.id, "review");
+    assert.equal(moved.stage, "review");
+    assert.ok(transitions.length >= 2);
+    assert.equal(transitions[0].stage, "running");
+    assert.equal(transitions.at(-1).stage, "passed");
+    for (const field of ["ticketId", "projectId", "from", "to", "actor", "stage", "checks", "error", "startedAt", "updatedAt"]) {
+      assert.ok(Object.hasOwn(transitions.at(-1), field), `transition carries ${field}`);
+    }
+    assert.equal(transitions.at(-1).ticketId, ticket.id);
+    assert.equal(transitions.at(-1).projectId, projectId);
+    assert.equal(transitions.at(-1).from, "in-progress");
+    assert.equal(transitions.at(-1).to, "review");
+    assert.equal(transitions.at(-1).error, "");
+    assert.ok(transitions.at(-1).updatedAt >= transitions.at(-1).startedAt);
+    assert.equal(changesSeen.some((change) => change.kind === "moved"), true);
+    assert.equal(transitions.some((event) => event.kind === "moved"), false, "transition listeners only hear transitions");
+    assert.equal(changesSeen.some((change) => Object.hasOwn(change, "startedAt")), false, "ticket listeners do not hear transitions");
+
+    const blockedProject = await project();
+    const blockedTicket = await store.createTicket({ projectId: blockedProject, title: "Blocked", kind: "story", description: "" });
+    transitions.length = 0;
+    await assert.rejects(() => store.moveTicket(blockedTicket.id, "in-progress"), /Acceptance criteria/);
+    assert.equal(transitions.at(-1).stage, "blocked");
+    assert.equal(transitions.at(-1).actor, "you");
+    assert.match(transitions.at(-1).error, /Acceptance criteria/);
+    assert.equal(transitions.at(-1).checks[0].status, "fail");
+    assert.equal(transitions.at(-1).checks[0].detail, transitions.at(-1).error);
+    assert.equal(typeof transitions.at(-1).checks[0].durationMs, "number");
+  } finally {
+    offTransitions();
+    offChanges();
+  }
+});
+
+test("transition and ticket change listeners are isolated and a throwing listener never breaks a write", async () => {
+  const changes = await import("./ticket-changes.js");
+  const heard = [];
+  const offTransition = changes.onTransition(() => { throw new Error("observer failed"); });
+  const offHeard = changes.onTransition((event) => heard.push(event));
+  assert.doesNotThrow(() => changes.emitTransition({ ticketId: "tkt_isolation", stage: "running" }));
+  assert.equal(heard.length, 1);
+  offTransition();
+  offHeard();
+  changes.emitTransition({ ticketId: "tkt_isolation", stage: "passed" });
+  assert.equal(heard.length, 1);
+});

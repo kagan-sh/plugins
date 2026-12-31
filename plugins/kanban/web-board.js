@@ -3,7 +3,6 @@
 // state once and hears changes pushed from store or context updates.
 import * as host from "kagan/host";
 import * as threads from "kagan/threads";
-import { run } from "kagan/database";
 import * as store from "./store.js";
 import * as boardData from "./board-data.js";
 import * as github from "./github.js";
@@ -11,6 +10,7 @@ import * as handoff from "./handoff.js";
 import * as mode from "./mode.js";
 import * as autoMode from "./auto-mode.js";
 import * as gates from "./gates.js";
+import { onTransition } from "./ticket-changes.js";
 import { briefingOf } from "./briefing.js";
 import { listPersonas, stagePersona } from "./personas.js";
 import { moveWarning } from "./model.js";
@@ -58,11 +58,16 @@ const board = {
   lastMoveRequest: null,
   lastStartRequest: null,
   requestNonce: 0,
+  transitions: new Map(),
+  transitionTimers: new Map(),
   rev: 0,
 };
 
+const PASSED_TRANSITION_MS = 2000;
+
 function boardSnapshot() {
   board.rev += 1;
+  prunePassedTransitions();
   return {
     rev: board.rev,
     busy: board.busy,
@@ -75,6 +80,7 @@ function boardSnapshot() {
     data: board.data,
     rules: board.rules,
     gates: board.gates,
+    transitions: Object.fromEntries(board.transitions),
     orchestrator: board.orchestrator,
     repos: board.repos,
     ticketId: board.ticketId,
@@ -101,6 +107,78 @@ const panel = panelController({
   before: () => { board.note = ""; },
 });
 const { send, schedulePush: scheduleBoardPush, scheduleRefresh: scheduleBoardRefresh, refreshNow: refreshBoardNow, act, actBackground, clearError, dismissError } = panel;
+
+/** @param {any} check */
+function normalizeTransitionCheck(check) {
+  const raw = String(check?.status ?? "");
+  const status = raw === "fail" || raw === "failed" ? "fail"
+    : raw === "pass" || raw === "passed" ? "pass"
+      : raw === "running" || raw === "started" ? "running"
+        : "pending";
+  const duration = Number(check?.durationMs);
+  return {
+    gate: String(check?.gate ?? check?.type ?? ""),
+    status,
+    detail: check?.detail == null ? null : String(check.detail),
+    durationMs: Number.isFinite(duration) && check?.durationMs != null ? Math.max(0, duration) : null,
+  };
+}
+
+function clearBoardTransition(ticketId) {
+  const timer = board.transitionTimers.get(ticketId);
+  if (timer != null) {
+    if (typeof clearTimeout === "function") clearTimeout(timer);
+    board.transitionTimers.delete(ticketId);
+  }
+  return board.transitions.delete(ticketId);
+}
+
+function prunePassedTransitions() {
+  const now = Date.now();
+  for (const [ticketId, entry] of [...board.transitions]) {
+    if (entry.stage === "passed" && now - Number(entry.updatedAt ?? 0) >= PASSED_TRANSITION_MS) clearBoardTransition(ticketId);
+  }
+}
+
+/** @param {any} event */
+function recordTransition(event) {
+  if (!board.initialized || !board.attached || !event || !event.ticketId) return;
+  const ticketId = String(event.ticketId);
+  const previousTimer = board.transitionTimers.get(ticketId);
+  if (previousTimer != null) {
+    if (typeof clearTimeout === "function") clearTimeout(previousTimer);
+    board.transitionTimers.delete(ticketId);
+  }
+  const stage = event.stage === "passed" ? "passed" : event.stage === "blocked" ? "blocked" : "running";
+  const updatedAt = Number(event.updatedAt ?? Date.now());
+  const entry = {
+    ticketId,
+    projectId: event.projectId ? String(event.projectId) : null,
+    from: String(event.from ?? ""),
+    to: String(event.to ?? ""),
+    actor: String(event.actor ?? "you"),
+    stage,
+    checks: Array.isArray(event.checks) ? event.checks.map(normalizeTransitionCheck) : [],
+    error: String(event.error ?? ""),
+    startedAt: Number(event.startedAt ?? updatedAt),
+    updatedAt,
+  };
+  board.transitions.set(ticketId, entry);
+  if (stage === "passed" && typeof setTimeout === "function") {
+    const timer = setTimeout(() => {
+      if (board.transitions.get(ticketId)?.updatedAt !== updatedAt) return;
+      board.transitionTimers.delete(ticketId);
+      if (board.transitions.delete(ticketId)) scheduleBoardPush();
+    }, PASSED_TRANSITION_MS);
+    const handle = /** @type {any} */ (timer);
+    if (handle && typeof handle.unref === "function") handle.unref();
+    board.transitionTimers.set(ticketId, timer);
+  }
+  scheduleBoardPush();
+  if (stage === "passed") scheduleBoardRefresh();
+}
+
+onTransition(recordTransition);
 
 function rememberBoard() {
   return store.kvSet("board", JSON.stringify({
@@ -509,7 +587,7 @@ async function handleBoardAction(message) {
       const id = String(payload.id ?? "");
       const wanted = String(payload.stage ?? "");
       const resolution = payload.resolution === "wont-do" ? "wont-do" : "done";
-      /** @type {Array<{ gate: string, status: "pass" | "fail", detail: string | null }>} */
+      /** @type {Array<{ gate: string, status: "pending" | "running" | "pass" | "fail", detail: string | null, durationMs: number | null }>} */
       let checks = [];
       /** @type {{ from: string, to: string } | null} */
       let transition = null;
@@ -518,36 +596,29 @@ async function handleBoardAction(message) {
       const result = await act(async () => {
         try {
           const ticket = await store.ticketRow(id);
-          const from = ticket.stage;
-          transition = from !== wanted ? { from, to: wanted } : null;
-          if (from !== wanted && !ticket.proposed && !(wanted === "done" && resolution === "wont-do")) {
-            const current = await mode.getMode(ticket.projectId);
-            const evaluated = await gates.evaluateTransition(ticket, from, wanted, {
-              actorThreadId: null,
-              supervisorThreadId: current.supervisorThreadId,
-              override: false,
-              resolution,
-            });
-            checks = evaluated.checks;
-            if (evaluated.blocked) {
-              blocked = evaluated;
-              if (evaluated.problem && /^Needs you:/.test(evaluated.problem)) {
-                try {
-                  await run("UPDATE ticket SET blocked_reason = ?, updated_at = ? WHERE id = ?", [evaluated.problem, Date.now(), id]);
-                } catch (error) {
-                  host.log("warn", `Couldn't record the blocked reason: ${error}`);
-                }
-              }
-              return;
-            }
-          }
+          if (ticket.stage !== wanted) transition = { from: ticket.stage, to: wanted };
           const moved = await store.moveTicket(id, wanted, resolution);
           const warning = moveWarning(moved);
           if (warning) board.note = warning;
+        } catch (error) {
+          const failure = /** @type {any} */ (error);
+          if (failure && failure.code === "gate_blocked") {
+            checks = Array.isArray(failure.checks) ? failure.checks : [];
+            blocked = { blocked: true, problem: failure.message };
+            if (!transition && failure.from && failure.to) transition = { from: String(failure.from), to: String(failure.to) };
+            return;
+          }
+          throw error;
         } finally {
           gates.clearTransitionCache(id);
         }
       });
+      const live = board.transitions.get(id);
+      if (live) {
+        checks = live.checks ?? checks;
+        if (!transition && live.from && live.to) transition = { from: live.from, to: live.to };
+        if (!blocked && live.stage === "blocked") blocked = { blocked: true, problem: live.error || "Blocked by gates" };
+      }
       if (blocked) {
         return {
           ok: false,
@@ -559,6 +630,11 @@ async function handleBoardAction(message) {
         };
       }
       return { ...result, gates: checks, transition };
+    }
+    case "dismissTransition": {
+      const ticketId = String(payload.ticketId ?? payload.id ?? "");
+      if (ticketId) clearBoardTransition(ticketId);
+      return { ok: true, state: boardSnapshot() };
     }
     case "rank":
       return act(() => store.rankTicket(String(payload.id), payload.place ?? {}));

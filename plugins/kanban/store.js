@@ -5,7 +5,7 @@ import { migrate, query, run, transaction } from "kagan/database";
 import * as threads from "kagan/threads";
 import { stage, text, rankFor, rankOrder, failInterruptedHandoff, moveScope, pendingScopeProblem, linkProblem, backlogRank } from "./model.js";
 import { forgetFacts } from "./ticket-facts.js";
-import { emitTicketChange } from "./ticket-changes.js";
+import { emitTicketChange, emitTransition } from "./ticket-changes.js";
 
 function newId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
@@ -489,6 +489,13 @@ export function dismissMove(id) {
   });
 }
 
+/** @param {string | null} actorThreadId @param {string | null} supervisorThreadId */
+function transitionActor(actorThreadId, supervisorThreadId) {
+  if (!actorThreadId) return "you";
+  if (supervisorThreadId && actorThreadId === supervisorThreadId) return "supervisor";
+  return "agent";
+}
+
 export function moveTicket(id, wanted, resolution = "done", options = {}) {
   return serial(async () => {
     stage(wanted);
@@ -503,14 +510,70 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     const supervisorRow = await query("SELECT supervisor_thread_id FROM project_mode WHERE project_id = ?", [t.projectId]);
     const supervisorThreadId = supervisorRow[0]?.supervisor_thread_id ? String(supervisorRow[0].supervisor_thread_id) : null;
     const actorThreadId = options.actorThreadId ?? null;
-    if (t.stage !== wanted) {
+    const moving = t.stage !== wanted;
+    const actor = transitionActor(actorThreadId, supervisorThreadId);
+    const startedAt = Date.now();
+    /** @type {Array<{ gate: string, status: "pending" | "running" | "pass" | "fail", detail: string | null, durationMs: number | null }>} */
+    let checks = [];
+    /** @param {"running" | "passed" | "blocked"} stageName @param {{ checks?: typeof checks, error?: string }} [patch] */
+    const emitLive = (stageName, patch = {}) => {
+      if (!moving) return;
+      emitTransition({
+        ticketId: t.id,
+        projectId: t.projectId,
+        from: t.stage,
+        to: wanted,
+        actor,
+        stage: stageName,
+        checks: (patch.checks ?? checks).map(check => ({ ...check })),
+        error: patch.error ?? "",
+        startedAt,
+        updatedAt: Date.now(),
+      });
+    };
+    if (moving) {
       const invariant = stageInvariantProblem(t.stage, wanted, { resolution, actorThreadId, supervisorThreadId });
       if (invariant) throw new Error(invariant);
-      if (!(wanted === "done" && resolution === "wont-do")) {
-        const gateProblem = await gates.checkTransition(t, t.stage, wanted, { actorThreadId, supervisorThreadId, override: options.override === true, resolution });
-        if (gateProblem) {
-          if (/^Needs you:/.test(gateProblem)) await run("UPDATE ticket SET blocked_reason = ?, updated_at = ? WHERE id = ?", [gateProblem, Date.now(), id]);
-          throw new Error(gateProblem);
+      const skipGates = wanted === "done" && resolution === "wont-do";
+      if (!skipGates) {
+        try {
+          const specs = await gates.transitionGateSpecs(t, t.stage, wanted);
+          checks = specs.map((spec) => ({ gate: spec.type, status: "pending", detail: null, durationMs: null }));
+        } catch (error) {
+          emitLive("blocked", { checks, error: error instanceof Error ? error.message : String(error) });
+          throw error;
+        }
+      }
+      emitLive("running", { checks });
+      if (!skipGates) {
+        let evaluated;
+        try {
+          evaluated = await gates.evaluateTransition(t, t.stage, wanted, {
+            actorThreadId,
+            supervisorThreadId,
+            override: options.override === true,
+            resolution,
+            onProgress: (progress) => {
+              if (Array.isArray(progress?.checks)) checks = progress.checks.map((check) => ({ ...check }));
+              emitLive("running", { checks, error: progress?.status === "failed" ? String(progress.detail ?? "") : "" });
+            },
+          });
+        } catch (error) {
+          emitLive("blocked", { checks, error: error instanceof Error ? error.message : String(error) });
+          throw error;
+        }
+        checks = evaluated.checks.map((check) => ({ ...check }));
+        if (evaluated.blocked) {
+          const problem = evaluated.problem ?? "Blocked by gates";
+          emitLive("blocked", { checks, error: problem });
+          if (/^Needs you:/.test(problem)) await run("UPDATE ticket SET blocked_reason = ?, updated_at = ? WHERE id = ?", [problem, Date.now(), id]);
+          const blockedError = /** @type {any} */ (new Error(problem));
+          blockedError.code = "gate_blocked";
+          blockedError.blocked = true;
+          blockedError.checks = checks;
+          blockedError.from = t.stage;
+          blockedError.to = wanted;
+          throw blockedError;
         }
       }
     } else if (resolution === "done" && wanted === "done") {
@@ -541,8 +604,14 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     const fixRound = t.stage === "review" && wanted === "in-progress";
     statements.push({ sql: `UPDATE ticket SET stage_at = CASE WHEN stage = ? THEN stage_at ELSE ? END, stage = ?, resolution = ?, pending_stage = NULL, pending_scope = NULL, fix_rounds = fix_rounds + ?, blocked_reason = CASE WHEN ? = 1 THEN NULL ELSE blocked_reason END, rank = CASE WHEN ? = 'backlog' AND rank IS NULL THEN (SELECT COALESCE(MAX(other.rank), 0) + 1 FROM ticket other WHERE other.project_id = ticket.project_id) ELSE rank END, updated_at = ? WHERE id = ?`, params: [wanted, now, wanted, kept, fixRound ? 1 : 0, options.override === true ? 1 : 0, wanted, now, id] });
     if (t.stage !== wanted || t.resolution !== kept) statements.push({ sql: "INSERT INTO stage_history (ticket_id, stage, resolution, at) VALUES (?, ?, ?, ?)", params: [id, wanted, kept, now] });
-    await transaction(statements);
-    const moved = await ticketRow(id);
+    let moved;
+    try {
+      await transaction(statements);
+      moved = await ticketRow(id);
+    } catch (error) {
+      emitLive("blocked", { checks, error: error instanceof Error ? error.message : String(error) });
+      throw error;
+    }
     const notes = [];
     // Archiving happens after the move, so a failure leaves a Done ticket with its threads, not
     // live threads on a card that still says Review. A second move to Done archives them.
@@ -579,6 +648,7 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
         actorThreadId,
       });
     }
+    if (moving) emitLive("passed", { checks, error: "" });
     return notes.length ? { ...moved, warning: notes.join("\n") } : moved;
   });
 }

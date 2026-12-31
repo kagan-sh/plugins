@@ -333,16 +333,24 @@ test("moving a card shows running gates, then the blocked result and its detail"
   assert.ok(running);
   assert.equal(running.dataset.state, "running");
   assert.equal(running.getAttribute("aria-live"), "polite");
-  assert.match(running.textContent ?? "", /Checking gates: Backlog → In progress/);
-  assert.deepEqual([...running.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["running", "running"]);
+  assert.equal(running.querySelector(".gate-actor")?.textContent, "You");
+  assert.equal(running.querySelector(".gate-destination")?.textContent, "Moving to In progress");
+  assert.deepEqual([...running.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["pending", "pending"]);
+  const progress = running.querySelector(".gate-progress");
+  assert.equal(progress?.getAttribute("data-state"), "running");
   await flush();
   assert.equal(actions.at(-1)?.name, "finishMove");
   const blocked = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
   assert.equal(blocked?.dataset.state, "blocked");
-  assert.match(blocked?.textContent ?? "", /Gates blocked: Backlog → In progress/);
+  assert.match(blocked?.textContent ?? "", /Moving to In progress/);
   assert.match(blocked?.textContent ?? "", /Acceptance criteria missing/);
-  assert.deepEqual([...blocked.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["fail", "pass"]);
-  assert.equal(blocked.querySelector(".gate-check[data-status=fail] .gate-status-word")?.textContent, "Blocked");
+  assert.deepEqual([...blocked.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["fail"]);
+  assert.equal(blocked.querySelector(".gate-check[data-status=fail] .gate-status-word")?.textContent, "Failed");
+  assert.equal(blocked.querySelector(".gate-progress")?.getAttribute("data-state"), "failed");
+  const cardAfter = root.querySelector('[data-ticket-id="tkt_1"]');
+  assert.equal(cardAfter?.dataset.transitionState, "blocked");
+  assert.equal(cardAfter?.classList.contains("card-rebound"), true);
+  assert.ok(document.getElementById("gate-dismiss:tkt_1"));
 });
 
 test("a passed gate run marks the transition passed", async (t) => {
@@ -364,8 +372,9 @@ test("a passed gate run marks the transition passed", async (t) => {
   await flush();
   const passed = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
   assert.equal(passed?.dataset.state, "passed");
-  assert.match(passed?.textContent ?? "", /Gates passed: Backlog → In progress/);
-  assert.deepEqual([...passed.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["pass", "pass"]);
+  assert.match(passed?.textContent ?? "", /Moved to In progress · 2 checks passed/);
+  assert.equal(passed?.querySelector(".gate-progress"), null);
+  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.dataset.transitionState, "passed");
 });
 
 test("acceptance-criteria-complete renders as a named gate in a Review to Done transition", async (t) => {
