@@ -196,15 +196,15 @@ export async function settleSupervisorThread(thread, options = {}) {
 /** Latest `## Handoff` from the supervisor's output, or a structured fallback summary. */
 export async function collectSupervisorHandoff(threadId, options = {}) {
   const snippets = [];
+  if (options.lastAssistantText && String(options.lastAssistantText).trim()) {
+    snippets.push(String(options.lastAssistantText));
+  }
   try {
     const response = await threads.output(threadId);
     const output = String(response?.output ?? "");
     if (output.trim()) snippets.push(output);
   } catch {
     // Scrollback may be unavailable; the last assistant message or fallback still works.
-  }
-  if (options.lastAssistantText && String(options.lastAssistantText).trim()) {
-    snippets.push(String(options.lastAssistantText));
   }
   for (const snippet of snippets) {
     const extracted = extractHandoff(snippet);

@@ -21,6 +21,7 @@ export const state = {
   readError: null,
   listError: null,
   archiveError: null,
+  sendHook: null,
 };
 
 export function reset() {
@@ -43,6 +44,7 @@ export function reset() {
   state.readError = null;
   state.listError = null;
   state.archiveError = null;
+  state.sendHook = null;
 }
 
 export function addThread(id, extra = {}) {
@@ -83,7 +85,11 @@ export async function setOption(id, key, value) {
   state.optionCalls.push({ id, key, value });
   return { id, key, value };
 }
-export async function send(id, text) { await get(id); state.sent.push({ id, text }); }
+export async function send(id, text) {
+  await get(id);
+  if (state.sendHook) await state.sendHook(id, text);
+  state.sent.push({ id, text });
+}
 export async function sendIfIdle(id, text, options = {}) {
   const thread = await get(id);
   state.sendIfIdleCalls.push({ id, text, options });

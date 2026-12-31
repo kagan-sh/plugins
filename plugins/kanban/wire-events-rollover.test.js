@@ -31,6 +31,7 @@ async function setupProject() {
   threads.state.pasted.length = 0;
   threads.state.reparented.length = 0;
   threads.state.sendIfIdleCalls.length = 0;
+  threads.state.sendHook = null;
   threads.state.output = "before\n";
   host.reset();
   autoMode.resetAutoMode();
@@ -333,4 +334,119 @@ test("supervisor rollover keeps effect ledger entries deterministic and skips du
   const modeRow = await mode.getMode(projectId);
   assert.equal(modeRow.supervisorThreadId, nextId);
   assert.equal(modeRow.modeEpoch, 2);
+});
+
+test("concurrent turn.ended and waiting events spawn only one supervisor successor", async (t) => {
+  t.after(() => {
+    autoMode.resetAutoMode();
+    supervisorWake.resetSupervisorWake();
+  });
+  const projectId = await setupProject();
+  const supervisorId = uid("thr_sup_concurrent");
+  threads.addThread(supervisorId, { projectId, status: "idle" });
+  await mode.setMode(projectId, { mode: "auto", supervisorThreadId: supervisorId });
+  threads.state.output = `before\n${HANDOFF}`;
+  await handleEvent({ type: "turn.started", threadId: supervisorId });
+  await handleEvent({ type: "usage", threadId: supervisorId, data: { used: 9000, size: 10000 } });
+  const spawnsBefore = threads.state.spawned.length;
+
+  await Promise.all([
+    handleEvent({ type: "turn.ended", threadId: supervisorId, data: { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 4 } } }),
+    handleEvent({ type: "waiting", threadId: supervisorId }),
+  ]);
+
+  assert.equal(threads.state.spawned.length, spawnsBefore + 1, "only one successor is spawned");
+  const nextId = threads.state.spawned.at(-1).id;
+  assert.equal((await mode.getMode(projectId)).supervisorThreadId, nextId);
+  assert.equal(threads.state.threads.get(supervisorId).archivedAt, 1);
+  assert.equal(threads.state.sent.filter(item => item.id === nextId).length, 1, "the successor is settled once");
+});
+
+test("supervisor rollover reparents children and switches supervisor before sending the startup prompt", async (t) => {
+  t.after(() => {
+    threads.state.sendHook = null;
+    autoMode.resetAutoMode();
+    supervisorWake.resetSupervisorWake();
+  });
+  const projectId = await setupProject();
+  const supervisorId = uid("thr_sup_order");
+  const childId = uid("thr_child_order");
+  threads.addThread(supervisorId, { projectId, status: "idle" });
+  threads.addThread(childId, { projectId, status: "idle", parentThreadId: supervisorId });
+  await mode.setMode(projectId, { mode: "auto", supervisorThreadId: supervisorId });
+  await telemetry.recordUsage(supervisorId, { used: 9000, size: 10000 });
+  await telemetry.recordTurnEvent(supervisorId, "turn.ended", { lastAssistantMessage: { text: HANDOFF, seq: 3 } });
+  const snapshots = [];
+  threads.state.sendHook = async (id) => {
+    const current = await mode.getMode(projectId);
+    snapshots.push({
+      id,
+      supervisorThreadId: current.supervisorThreadId,
+      childParentId: threads.state.threads.get(childId).parentThreadId,
+    });
+  };
+  const spawnsBefore = threads.state.spawned.length;
+  const result = await rollover.evaluateSupervisorRollover(projectId, supervisorId);
+  assert.equal(result.action, "rollover");
+  assert.equal(threads.state.spawned.length, spawnsBefore + 1);
+  const nextId = threads.state.spawned.at(-1).id;
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0].id, nextId);
+  assert.equal(snapshots[0].supervisorThreadId, nextId, "project_mode points at the successor before it runs");
+  assert.equal(snapshots[0].childParentId, nextId, "children are reparented before the successor runs");
+});
+
+test("supervisor rollover happens before queued wakes are flushed into the old supervisor", async (t) => {
+  t.after(() => {
+    autoMode.resetAutoMode();
+    supervisorWake.resetSupervisorWake();
+  });
+  const projectId = await setupProject();
+  const supervisorId = uid("thr_sup_wake_order");
+  const workerId = uid("thr_worker_wake_order");
+  threads.addThread(supervisorId, { projectId, status: "idle" });
+  threads.addThread(workerId, { projectId, status: "idle" });
+  const ticket = await store.createTicket({ projectId, title: "Wake ordering", kind: "task" });
+  await store.attach(ticket.id, workerId);
+  await mode.setMode(projectId, { mode: "auto", supervisorThreadId: supervisorId });
+  threads.state.output = `before\n${HANDOFF}`;
+
+  await handleEvent({ type: "turn.started", threadId: supervisorId });
+  await handleEvent({ type: "waiting", threadId: workerId });
+  assert.equal(supervisorWake.pendingWakes(projectId).includes(`thread:${workerId}`), true, "the wake is queued while the supervisor is busy");
+  await handleEvent({ type: "usage", threadId: supervisorId, data: { used: 9000, size: 10000 } });
+  const spawnsBefore = threads.state.spawned.length;
+  threads.state.sent.length = 0;
+
+  await handleEvent({ type: "turn.ended", threadId: supervisorId, data: { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 5 } } });
+
+  assert.equal(threads.state.spawned.length, spawnsBefore + 1);
+  const nextId = threads.state.spawned.at(-1).id;
+  assert.equal((await mode.getMode(projectId)).supervisorThreadId, nextId);
+  assert.equal(threads.state.sent.some(item => item.id === supervisorId), false, "no wake is flushed into the doomed supervisor");
+  assert.equal(threads.state.sent.some(item => item.id === nextId), true, "the successor receives its startup prompt");
+  assert.equal(supervisorWake.pendingWakes(projectId).includes(`thread:${workerId}`), true, "the wake stays queued for the successor");
+});
+
+test("supervisor handoff prefers the last assistant message over echoed scrollback", async () => {
+  const threadId = uid("thr_handoff_echo");
+  threads.addThread(threadId, { projectId: "prj_1", status: "idle" });
+  const oldHandoff = "## Handoff\n\n### Goal\nOld echoed goal\n\n### Verified\nOld check\n";
+  const newHandoff = "## Handoff\n\n### Goal\nFresh goal\n\n### Verified\nFresh check\n";
+  threads.state.output = `earlier turn\n${oldHandoff}`;
+  const text = await handoff.collectSupervisorHandoff(threadId, {
+    projectId: "prj_1",
+    lastAssistantText: newHandoff,
+  });
+  assert.match(text, /Fresh goal/);
+  assert.doesNotMatch(text, /Old echoed goal/);
+});
+
+test("recordTurnEvent stores normalized event names when called with wire names", async () => {
+  const threadId = uid("thr_telemetry_wire");
+  threads.addThread(threadId, { projectId: "prj_1", status: "idle" });
+  await telemetry.recordTurnEvent(threadId, "waiting", {});
+  assert.equal((await telemetry.getTelemetry(threadId)).lastEvent, "thread.waiting");
+  await telemetry.recordTurnEvent(threadId, "turn.ended", {});
+  assert.equal((await telemetry.getTelemetry(threadId)).lastEvent, "thread.turn.ended");
 });

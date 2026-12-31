@@ -194,23 +194,24 @@ export async function recordTurnEvent(threadId, type, data = {}) {
   await store.ready();
   await ensureRow(threadId);
   const now = Date.now();
-  const kind = normalizeEventType(type).replace(/^thread\./, "");
+  const normalized = normalizeEventType(type);
+  const kind = normalized.replace(/^thread\./, "");
   if (kind === "turn.started" || kind === "started") {
-    await run("UPDATE thread_telemetry SET busy = 1, last_event = ?, last_turn_started_at = ?, updated_at = ? WHERE thread_id = ?", [String(type), now, now, threadId]);
+    await run("UPDATE thread_telemetry SET busy = 1, last_event = ?, last_turn_started_at = ?, updated_at = ? WHERE thread_id = ?", [normalized, now, now, threadId]);
   } else if (kind === "turn.ended") {
     const message = data?.lastAssistantMessage && typeof data.lastAssistantMessage === "object" ? data.lastAssistantMessage : null;
     const text = message && typeof message.text === "string" ? message.text.slice(0, 65536) : null;
     const seq = message && message.seq != null ? Number(message.seq) : null;
     await run(
       "UPDATE thread_telemetry SET busy = 0, last_event = ?, last_outcome = ?, last_error = ?, last_assistant_text = COALESCE(?, last_assistant_text), last_assistant_seq = COALESCE(?, last_assistant_seq), last_seq = COALESCE(?, last_seq), last_turn_ended_at = ?, prompt_pending_turn = 0, updated_at = ? WHERE thread_id = ?",
-      [String(type), data?.outcome == null ? null : String(data.outcome), data?.error == null ? null : String(data.error), text, seq, seq, now, now, threadId],
+      [normalized, data?.outcome == null ? null : String(data.outcome), data?.error == null ? null : String(data.error), text, seq, seq, now, now, threadId],
     );
   } else if (kind === "waiting") {
-    await run("UPDATE thread_telemetry SET busy = 0, last_event = ?, waiting_since = ?, updated_at = ? WHERE thread_id = ?", [String(type), now, now, threadId]);
+    await run("UPDATE thread_telemetry SET busy = 0, last_event = ?, waiting_since = ?, updated_at = ? WHERE thread_id = ?", [normalized, now, now, threadId]);
   } else if (kind === "idle") {
-    await run("UPDATE thread_telemetry SET busy = 0, last_event = ?, idle_since = ?, prompt_pending_turn = 0, updated_at = ? WHERE thread_id = ?", [String(type), now, now, threadId]);
+    await run("UPDATE thread_telemetry SET busy = 0, last_event = ?, idle_since = ?, prompt_pending_turn = 0, updated_at = ? WHERE thread_id = ?", [normalized, now, now, threadId]);
   } else if (kind === "exited" || kind === "stopped" || kind === "failed") {
-    await run("UPDATE thread_telemetry SET busy = 0, last_event = ?, updated_at = ? WHERE thread_id = ?", [String(type), now, threadId]);
+    await run("UPDATE thread_telemetry SET busy = 0, last_event = ?, updated_at = ? WHERE thread_id = ?", [normalized, now, threadId]);
   } else return getTelemetry(threadId);
   return getTelemetry(threadId);
 }

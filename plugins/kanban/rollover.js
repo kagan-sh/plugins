@@ -127,24 +127,6 @@ async function executeSupervisorRollover(projectId, sourceThreadId, context) {
   if (!nextId || nextId === "undefined" || nextId === "null") throw new Error("Supervisor successor was not spawned");
   prompt = spawnEffect.value?.prompt ?? prompt;
 
-  const promptEffect = await effects.runEffect({
-    ...effectInput(`prompt:${nextId}`, "supervisor-settle"),
-    effectId: effects.effectId(scope, windowId, `prompt:${nextId}`),
-  }, async () => {
-    const current = await mode.getMode(projectId);
-    if (Number(current.modeEpoch) !== modeEpoch) {
-      throw new Error(`Mode changed since this action was queued (epoch ${modeEpoch} -> ${current.modeEpoch})`);
-    }
-    const next = await store.readThread(nextId);
-    if (!next || next.archivedAt !== null) throw new Error(`Supervisor successor ${nextId} is not available`);
-    await handoff.settleSupervisorThread(next, {
-      projectId,
-      prompt,
-      autoSend: context.autoSend === true,
-    });
-    return { threadId: nextId, autoSend: context.autoSend === true };
-  });
-
   const reparented = await reparentSupervisorChildren(projectId, sourceThreadId, nextId, { scope, windowId }, modeEpoch);
 
   const switchEffect = await effects.runEffect({
@@ -164,6 +146,28 @@ async function executeSupervisorRollover(projectId, sourceThreadId, context) {
       actorThreadId: sourceThreadId,
     });
     return { supervisorThreadId: nextId, modeEpoch: updated.modeEpoch, previousThreadId: sourceThreadId };
+  });
+  const settledEpoch = Number(switchEffect.value?.modeEpoch ?? modeEpoch);
+
+  const promptEffect = await effects.runEffect({
+    ...effectInput(`prompt:${nextId}`, "supervisor-settle"),
+    effectId: effects.effectId(scope, windowId, `prompt:${nextId}`),
+  }, async () => {
+    const current = await mode.getMode(projectId);
+    if (Number(current.modeEpoch) !== settledEpoch) {
+      throw new Error(`Mode changed since this action was queued (epoch ${settledEpoch} -> ${current.modeEpoch})`);
+    }
+    if (String(current.supervisorThreadId ?? "") !== String(nextId)) {
+      throw new Error(`Supervisor changed for project ${projectId}: expected ${nextId}, found ${current.supervisorThreadId ?? "none"}`);
+    }
+    const next = await store.readThread(nextId);
+    if (!next || next.archivedAt !== null) throw new Error(`Supervisor successor ${nextId} is not available`);
+    await handoff.settleSupervisorThread(next, {
+      projectId,
+      prompt,
+      autoSend: context.autoSend === true,
+    });
+    return { threadId: nextId, autoSend: context.autoSend === true };
   });
 
   let archived = false;
@@ -200,12 +204,31 @@ function logWarn(message) {
   hostLog("warn", message);
 }
 
+const supervisorRolloverQueues = new Map();
+
+/** Serializes supervisor rollovers per project so concurrent turn events cannot double-spawn. */
+function serializeSupervisorRollover(projectId, task) {
+  const key = String(projectId);
+  const previous = supervisorRolloverQueues.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => {}).then(task);
+  const tail = run.catch(() => {});
+  supervisorRolloverQueues.set(key, tail);
+  void tail.then(() => {
+    if (supervisorRolloverQueues.get(key) === tail) supervisorRolloverQueues.delete(key);
+  });
+  return run;
+}
+
 /**
  * Evaluates and executes 3-tier context rollover for a project supervisor thread.
  * Mirrors evaluateRollover thresholds, uses the supervisor role profile, and swaps
  * project_mode.supervisor_thread_id under mode_epoch and the effect ledger.
  */
-export async function evaluateSupervisorRollover(projectId, threadId, options = {}) {
+export function evaluateSupervisorRollover(projectId, threadId, options = {}) {
+  return serializeSupervisorRollover(projectId, () => evaluateSupervisorRolloverInner(projectId, threadId, options));
+}
+
+async function evaluateSupervisorRolloverInner(projectId, threadId, options = {}) {
   try {
     const currentMode = await mode.getMode(projectId);
     if (!currentMode) return null;
