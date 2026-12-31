@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Usage</title>
+    <link id="kagan-theme" rel="stylesheet" href="/__kagan/theme.css" />
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <main id="usage" class="usage">
+      <header class="header">
+        <div id="usage-updated" class="updated">Checking…</div>
+        <button id="usage-refresh" class="kagan-button refresh-btn" type="button" title="Refresh usage">
+          Refresh
+        </button>
+      </header>
+
+      <div id="usage-toggles" class="toggles" role="group" aria-label="Providers"></div>
+      <div id="usage-live" class="sr-only" role="status" aria-live="polite"></div>
+      <section id="usage-list" class="list" aria-label="Provider usage"></section>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

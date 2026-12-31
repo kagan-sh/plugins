@@ -31,6 +31,12 @@
       "description": "Names a thread once, from its prompt and changes.",
       "source": "git:https://github.com/kagan-sh/plugins@main",
       "plugin": "plugins/auto-name"
+    },
+    {
+      "name": "usage",
+      "description": "Live provider quota and rate-limit tracking.",
+      "source": "git:https://github.com/kagan-sh/plugins@main",
+      "plugin": "plugins/usage"
     }
   ]
 }
