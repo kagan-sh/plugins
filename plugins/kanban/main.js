@@ -8,11 +8,13 @@ import * as handoff from "./handoff.js";
 import * as busy from "./busy.js";
 import * as telemetry from "./telemetry.js";
 import * as rollover from "./rollover.js";
+import * as mode from "./mode.js";
 import { handlePageJob, startWeb } from "./web.js";
 import * as boardWeb from "./web-board.js";
 import * as listWeb from "./web-list.js";
 import * as supervisorWake from "./supervisor-wake.js";
 import * as autoMode from "./auto-mode.js";
+import { normalizeEventType } from "./events.js";
 
 /** A thread a ticket's thread started joins that ticket, unless it is already on another. */
 export async function joinParentTicket(threadId) {
@@ -52,13 +54,17 @@ function settleFail(id, message) {
 
 async function evaluateForThread(threadId) {
   const ticket = await store.ticketOfThread(threadId).catch(() => null);
-  if (!ticket) return;
-  await rollover.evaluateRollover(ticket.id, threadId);
+  if (ticket) await rollover.evaluateRollover(ticket.id, threadId);
+  const projects = await mode.projectsWithSupervisor(threadId).catch(() => []);
+  for (const projectId of projects) {
+    await rollover.evaluateSupervisorRollover(projectId, threadId);
+  }
 }
 
 export async function handleEvent(job) {
   try {
-    if (job.type === "panel.closed") {
+    const type = normalizeEventType(job.type);
+    if (type === "panel.closed") {
       const panelId = job.data?.panelId ?? job.panelId ?? null;
       if (panelId) {
         boardWeb.onPanelClosed(String(panelId));
@@ -66,15 +72,16 @@ export async function handleEvent(job) {
       }
       return;
     }
-    const changed = busy.record(job.type, job.threadId);
-    if (job.threadId && (job.type === "thread.stopped" || job.type === "thread.exited" || job.type === "thread.archived" || job.type === "thread.deleted")) {
+    const changed = busy.record(type, job.threadId);
+    if (job.threadId && (type === "thread.stopped" || type === "thread.exited" || type === "thread.archived" || type === "thread.deleted")) {
       autoMode.forgetThread(job.threadId);
     }
-    if (job.threadId) {
-      await supervisorWake.handleThreadEvent({ type: job.type, threadId: job.threadId });
+    const evaluateBeforeWake = type === "thread.turn.ended" || type === "thread.waiting" || type === "thread.idle";
+    if (job.threadId && !evaluateBeforeWake) {
+      await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
-    if (job.type === "thread.deleted") await store.detach(job.threadId);
-    if (job.type === "thread.usage") {
+    if (type === "thread.deleted" && job.threadId) await store.detach(job.threadId);
+    if (type === "thread.usage") {
       if (job.threadId) {
         await telemetry.recordUsage(job.threadId, job.data ?? {});
         store.touch();
@@ -82,38 +89,41 @@ export async function handleEvent(job) {
       }
       return;
     }
-    if (job.type === "thread.turn.started") {
-      if (job.threadId) await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+    if (type === "thread.turn.started") {
+      if (job.threadId) await telemetry.recordTurnEvent(job.threadId, type, job.data ?? {});
     }
-    if (job.type === "thread.turn.ended" && job.threadId) {
-      await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+    if (type === "thread.turn.ended" && job.threadId) {
+      await telemetry.recordTurnEvent(job.threadId, type, job.data ?? {});
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
-    if (job.type === "thread.waiting" && job.threadId) {
-      await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+    if (type === "thread.waiting" && job.threadId) {
+      await telemetry.recordTurnEvent(job.threadId, type, job.data ?? {});
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
-    if (job.type === "thread.idle" && job.threadId) {
-      await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+    if (type === "thread.idle" && job.threadId) {
+      await telemetry.recordTurnEvent(job.threadId, type, job.data ?? {});
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
-    if (job.type === "thread.exited" && job.threadId) {
-      await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+    if (type === "thread.exited" && job.threadId) {
+      await telemetry.recordTurnEvent(job.threadId, type, job.data ?? {});
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
     }
-    if (job.type === "thread.failed" || job.type === "thread.stopped") {
-      if (job.threadId) await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
+    if (type === "thread.failed" || type === "thread.stopped") {
+      if (job.threadId) await telemetry.recordTurnEvent(job.threadId, type, job.data ?? {});
     }
-    if (job.type === "thread.created") await joinParentTicket(job.threadId);
-    if (job.type === "thread.started" && job.threadId) await autoMode.applyForThread(job.threadId);
-    const turn = job.type === "thread.turn.started" || job.type === "thread.turn.ended";
+    if (type === "thread.created") await joinParentTicket(job.threadId);
+    if (type === "thread.started" && job.threadId) await autoMode.applyForThread(job.threadId);
+    const turn = type === "thread.turn.started" || type === "thread.turn.ended";
     if (!turn || changed) store.touch();
   } catch (error) {
     log("error", String(error));
