@@ -136,6 +136,30 @@ Do not write a handoff on your own. When the person hands the ticket to a new th
 
 `kg kanban ticket handoff '#12' <source-id> --persona <name>` starts the ask from the CLI. `kg kanban ticket consolidate '#12' <source-id> <source-id>` collects several handoffs into one successor. Each returns once the asks are out; the successor starts when the threads answer. Handoff status advances on persisted events (`requested`, `collecting`, `spawning`, `verifying`, `awaiting-archive`, `done`, `failed`) and archives sources only after the successor is verified and live child threads are reparented.
 
+## Stacked pull requests
+
+A ticket may link to one pull request and sit on a stack parent ticket. Link a ticket and optional parent or base branch:
+
+```sh
+kg kanban stack link '#12' --pr 41 --parent-ticket '#11' --base main
+```
+
+When a stack parent is not linked, one unambiguous blocker sharing the same parent ticket counts as the stack parent. A stack with more than one matching blocker is unstacked. Cycles, self-parenting, cross-project parents and invalid pull request numbers are refused.
+
+Record an independent verdict for the current revision's stable patch-id:
+
+```sh
+kg kanban stack verdict '#12' pass --notes "Checked the diff"
+kg kanban stack verdict '#12' pass-notes --base main --head <sha>
+kg kanban stack verdict '#12' fail --notes "Needs a fix"
+```
+
+The author thread cannot record `pass` or `pass-notes`; use a reviewer thread or a person. A verdict survives a restack when the new stable patch-id matches the verdict's patch-id; when the patch-id changes the verdict becomes stale.
+
+`kg kanban stack status --project <id> --json` walks each stack bottom-up and reports merge state, head SHA, patch-id, verdict freshness and the contiguous verified ceiling. `kg kanban stack watch --project <id> --timeout-minutes <n> --json` gathers current state, evaluates deterministic queue/advance/wait/blocker/complete/timeout transitions, and wakes the project supervisor only for `ADVANCE`, `BLOCKER` or `COMPLETE`. It never wakes for `QUEUE`, `WAITING` or `TIMEOUT`, stays silent in `manual` mode, and refuses a wake whose captured mode epoch changed.
+
+A pull request counts as merged only when its state is `MERGED` with a merge timestamp. `move done` is refused on a stacked ticket while any lower pull request in its stack is unmerged or unverified; `--wont-do` still ends the ticket.
+
 ## Reviews
 
 A ticket's **Reviews** section lists the changed lines of its threads, linked repos, the pull request of the ticket branch with check counts, and the stage history. It reads through the person's `gh` login and writes nothing. A repo's issue list and an imported issue are a one-time copy: `kg kanban repos link owner/name`, then `kg kanban repos import owner/name <number>`.

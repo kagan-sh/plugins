@@ -52,6 +52,7 @@ the `openUrl` power (opens links in your browser).
 | Gates | Four configurable transition gates: ticket shape, clean worktree and unproven completion, max fix rounds, and review verdict. Gates are per project through `kg kanban rules`. |
 | Reviewer threads | Threads tagged `reviewer` (or started with the review persona or `--role reviewer`) may read, comment and post verdicts, but cannot move Done, move In progress to Backlog, edit or delete tickets, archive threads, or change rules or mode. |
 | History | Each ticket keeps its comments, blockers, sub-tickets and stage history. |
+| Stacks | Tickets link to pull requests and stack parents; stable patch-id verdicts survive restacks, and `kg kanban stack status` reports the verified ceiling. |
 
 | Task | How |
 | --- | --- |
@@ -75,6 +76,10 @@ kg kanban ticket verdict '#1' approve --note "Checked the diff"
 kg kanban move review '#1'
 kg kanban move done '#1' --wont-do
 kg kanban rules --gates '{"in-progress->review":["clean-worktree","unproven-completion"]}'
+kg kanban stack link '#1' --pr 12 --parent-ticket '#2' --base main
+kg kanban stack verdict '#1' pass --notes "Checked the diff"
+kg kanban stack status --json
+kg kanban stack watch --timeout-minutes 30 --json
 kg kanban repos link owner/name
 kg kanban repos import owner/name 123
 ```

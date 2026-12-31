@@ -22,11 +22,39 @@ export function formatResult(result, json) {
 export function prose(result) {
   if (!result || typeof result !== "object") return "";
   if (Array.isArray(result.tickets) && Array.isArray(result.loose)) return boardLines(result);
+  if (typeof result.status === "string" && Array.isArray(result.results)) return stackWatchLines(result);
+  if (Array.isArray(result.stacks) && Object.hasOwn(result, "projectId")) return stackStatusLines(result);
+  if (Object.hasOwn(result, "patchId") && typeof result.verdict === "string") return prVerdictLines(result);
   if (result.number != null && result.stage) return ticketLines(result);
   if (Object.hasOwn(result, "ageWarnDays")) return rulesLines(result);
   if (Object.hasOwn(result, "quiet") && Array.isArray(result.active)) return briefLines(result);
   if (typeof result.mode === "string" && Object.hasOwn(result, "modeEpoch")) return modeLines(result);
   return "";
+}
+
+export function stackStatusLines(result) {
+  if (!result.stacks.length) return "No stacked pull requests in this project.";
+  const lines = [];
+  for (const stack of result.stacks) {
+    lines.push(`Stack ${stack.ticketIds.join(" -> ")} ceiling ${stack.ceiling ?? "none"} verified ${stack.verifiedRun.length} of ${stack.prs.length}`);
+    for (const pr of stack.prs) {
+      const merge = pr.merged ? "merged" : pr.state ?? "unknown";
+      const verdict = pr.verdict ? `${pr.verdict}${pr.stale ? ` stale (${pr.staleReason})` : pr.preserved ? " preserved" : ""}` : "no verdict";
+      lines.push(`  #${pr.ticketNumber} PR #${pr.prNumber ?? "none"} ${merge} ${verdict} sha ${pr.headSha ?? "unknown"} patch ${pr.patchId ?? "unknown"}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function stackWatchLines(result) {
+  const lines = [`Stack watch: ${result.status} - ${result.reason}`];
+  if (result.targetTicketId) lines.push(`Target: ${result.targetTicketId}${result.targetPrNumber != null ? ` PR #${result.targetPrNumber}` : ""}`);
+  if (result.wake) lines.push(`Wake: ${result.wake.woke ? result.wake.threadId : result.wake.reason ?? "none"}`);
+  return lines.join("\n");
+}
+
+export function prVerdictLines(result) {
+  return `PR verdict: ${result.verdict} for ${result.ticketId}${result.prNumber != null ? ` PR #${result.prNumber}` : ""} patch ${result.patchId}${result.stale ? ` (stale: ${result.staleReason})` : ""}`;
 }
 
 export function boardLines(board) {
@@ -96,6 +124,9 @@ export function ticketLines(result) {
   if (result.blockedReason) lines.push(`Blocked: ${result.blockedReason}`);
   if (result.handoff?.status) lines.push(`Handoff: ${result.handoff.status}${result.handoff.error ? ` — ${result.handoff.error}` : ""}`);
   if (result.titleWarning) lines.push(result.titleWarning);
+  if (result.prNumber != null) lines.push(`Pull request: #${result.prNumber}`);
+  if (result.stackParentTicketId) lines.push(`Stack parent: ${result.stackParentTicketId}`);
+  if (result.stackBaseBranch) lines.push(`Stack base: ${result.stackBaseBranch}`);
   if (result.parent) lines.push(`Sub-ticket of #${result.parent.number} ${result.parent.title} (${result.parent.stage})`);
   for (const blocker of result.blockedBy ?? []) if (blocker?.number != null) lines.push(`Blocked by #${blocker.number} ${blocker.title} (${blocker.stage})`);
   for (const blocked of result.blocks ?? []) if (blocked?.number != null) lines.push(`Blocks #${blocked.number} ${blocked.title} (${blocked.stage})`);
