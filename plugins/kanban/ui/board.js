@@ -1,7 +1,7 @@
 // @ts-check
 // Board page controller: renders the board and ticket detail, sends intents to the plugin, and
 // never polls. State arrives on requests and plugin pushes.
-import { AGE_WARN_DAYS } from "../rules.js";
+import { AGE_WARN_DAYS, GATE_DEFAULTS } from "../rules.js";
 import { STAGES, TITLES, boardIndex, linkChoices, parseDrag, planMove, rankOrder, dropOnCard, dropOnColumn, dropOnLoose, ticketMatches } from "../model.js";
 import { boardView, ticketsIn, waitingTickets } from "../view-model.js";
 import { applyPendingFocus, button, captureFocus, el, menuControl, restoreFocus, statusMark, textButton, tiny } from "./dom.js";
@@ -9,9 +9,12 @@ import { cardSignature, renderCard } from "./cards-view.js";
 import { renderForm, requestIssues } from "./forms-view.js";
 import { renderTicketView } from "./ticket-view.js";
 import { renderOrchestratorFooter } from "./orchestrator-footer.js";
-import { applyGateResponse, beginGateTransition } from "./gate-transition.js";
+import { applyGateResponse, beginGateTransition, gateSpecLabel, prefersReducedMotion } from "./gate-transition.js";
 
 const root = /** @type {HTMLElement} */ (document.getElementById("app"));
+const CARD_GLIDE_SETTLE_MS = 260;
+/** @type {Map<HTMLElement, { body: Element | null, timer: any }>} */
+const cardGlides = new Map();
 
 /** @type {any} */
 let snapshot = null;
@@ -60,6 +63,7 @@ const ui = {
   over: null,
   pendingMoveRequest: null,
   cardCache: new Map(),
+  reboundTransitions: new Map(),
   indexCache: null,
   indexData: null,
   openingTicketId: null,
@@ -73,6 +77,7 @@ const ui = {
   orchestratorSending: false,
   orchestratorError: "",
   transition: null,
+  gatePopover: null,
 };
 
 const nodes = { search: null, composer: null };
@@ -98,9 +103,14 @@ function dataIndex() {
 }
 
 function pruneCardCache() {
-  if (!snapshot?.data) { ui.cardCache.clear(); return; }
+  if (!snapshot?.data) {
+    ui.cardCache.clear();
+    ui.reboundTransitions.clear();
+    return;
+  }
   const ids = new Set(snapshot.data.tickets.map((ticket) => ticket.id));
   for (const id of ui.cardCache.keys()) if (!ids.has(id)) ui.cardCache.delete(id);
+  for (const id of ui.reboundTransitions.keys()) if (!ids.has(id)) ui.reboundTransitions.delete(id);
 }
 
 function cachedCard(ticket) {
@@ -187,9 +197,24 @@ function createColumnState(stage) {
   column.dataset.column = stage;
   const heading = el("div", "column-heading");
   heading.append(el("h2", "column-title", TITLES[stage]));
+  const meta = el("div", "column-heading-meta");
   const count = tiny("", "");
   count.hidden = true;
-  heading.append(count);
+  const checksButton = el("button", "column-checks");
+  checksButton.type = "button";
+  checksButton.id = `column-checks:${stage}`;
+  checksButton.hidden = true;
+  checksButton.setAttribute("aria-haspopup", "dialog");
+  checksButton.setAttribute("aria-expanded", "false");
+  checksButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const open = ui.gatePopover === stage ? null : stage;
+    ui.gatePopover = open;
+    if (!open) ui.pendingFocusId = `column-checks:${stage}`;
+    renderBoardContentOnly();
+  });
+  meta.append(count, checksButton);
+  heading.append(meta);
   const body = el("div", "column-body");
   body.dataset.scrollKey = `column-${stage}`;
   const emptyNote = el("div", "column-empty-note", EMPTY_COLUMN[stage]);
@@ -198,7 +223,71 @@ function createColumnState(stage) {
   hint.append(el("span", "drop-hint-card", "Drop here"), el("span", "drop-hint-thread", "Drop to make a ticket"));
   body.append(emptyNote, label, hint);
   column.append(heading, body);
-  return { column, heading, count, body, label, hint, emptyNote, cards: [], footer: null };
+  return { column, heading, meta, count, checksButton, gatesPopover: null, body, label, hint, emptyNote, cards: [], footer: null };
+}
+
+/** @param {string} stage */
+function columnGateTransitions(stage) {
+  const gates = snapshot?.gates?.[snapshot.projectId];
+  if (!gates || typeof gates !== "object") return [];
+  const out = [];
+  for (const key of Object.keys(GATE_DEFAULTS)) {
+    if (!key.endsWith(`->${stage}`)) continue;
+    const specs = Array.isArray(gates[key]) ? gates[key] : [];
+    if (!specs.length) continue;
+    const from = key.split("->")[0];
+    out.push({ key, from, to: stage, specs });
+  }
+  return out;
+}
+
+/** @param {string} stage */
+function transitionTargets(stage) {
+  const list = [];
+  const visible = (projectId) => !projectId || projectId === snapshot?.projectId || (snapshot?.shown ?? []).includes(projectId);
+  const server = snapshot?.transitions && typeof snapshot.transitions === "object" ? Object.values(snapshot.transitions) : [];
+  for (const transition of server) {
+    if (!transition || transition.to !== stage) continue;
+    if (transition.stage !== "running" && transition.stage !== "passed") continue;
+    if (!visible(transition.projectId)) continue;
+    list.push(transition);
+  }
+  const local = ui.transition;
+  if (local && local.to === stage && (local.stage === "running" || local.stage === "passed") && !(snapshot?.transitions && snapshot.transitions[local.ticketId])) list.push(local);
+  return list;
+}
+
+/** @param {any} state @param {string} stage */
+function syncColumnGates(state, stage) {
+  const transitions = columnGateTransitions(stage);
+  const total = transitions.reduce((sum, transition) => sum + transition.specs.length, 0);
+  const label = `${total} check${total === 1 ? "" : "s"}`;
+  state.checksButton.hidden = total === 0;
+  if (state.checksButton.textContent !== label) state.checksButton.textContent = label;
+  state.checksButton.setAttribute("aria-expanded", String(ui.gatePopover === stage));
+  state.checksButton.setAttribute("aria-label", `${label} before entering ${TITLES[stage]}`);
+  const open = ui.gatePopover === stage && total > 0;
+  if (!open) {
+    if (state.gatesPopover) {
+      state.gatesPopover.remove();
+      state.gatesPopover = null;
+    }
+    return;
+  }
+  if (!state.gatesPopover) {
+    state.gatesPopover = el("div", "column-gates-popover");
+    state.gatesPopover.setAttribute("role", "dialog");
+    state.gatesPopover.setAttribute("aria-label", `Gates entering ${TITLES[stage]}`);
+    state.column.append(state.gatesPopover);
+  }
+  const lines = transitions.map((transition) => {
+    const specs = transition.specs.map(gateSpecLabel).join(", ");
+    return `${TITLES[/** @type {keyof typeof TITLES} */ (transition.from)] ?? transition.from} → ${TITLES[/** @type {keyof typeof TITLES} */ (stage)]}: ${specs}`;
+  });
+  const signature = lines.join("\n");
+  if (state.gatesPopover.dataset.signature === signature) return;
+  state.gatesPopover.dataset.signature = signature;
+  state.gatesPopover.replaceChildren(...lines.map((line) => el("div", "column-gates-line", line)));
 }
 
 function makeNoMatch(needle) {
@@ -269,6 +358,8 @@ function syncColumnState(state, stage, view) {
   const active = Boolean(ui.over && ui.over.id === `column:${stage}`);
   state.column.classList.toggle("drop-active", active);
   state.column.classList.toggle("column-empty", !tickets.length);
+  state.column.classList.toggle("transition-target", transitionTargets(stage).length > 0);
+  syncColumnGates(state, stage);
   const countText = over || tickets.length ? (over ? `${view.wipCount} / ${rules.wipLimit}` : String(tickets.length)) : "";
   if (state.count.textContent !== countText) state.count.textContent = countText;
   state.count.hidden = !countText;
@@ -415,12 +506,77 @@ function keepFocus(saved) {
   near?.focus({ preventScroll: true });
 }
 
+/** @returns {Map<string, { left: number, top: number, column: string }>} */
+function captureCardRects() {
+  const rects = new Map();
+  if (prefersReducedMotion(window)) return rects;
+  for (const node of root.querySelectorAll(".ticket-card[data-ticket-id]")) {
+    if (!(node instanceof HTMLElement)) continue;
+    if (node.classList.contains("card-gliding") || cardGlides.has(node)) continue;
+    const id = node.dataset.ticketId;
+    if (!id) continue;
+    const rect = node.getBoundingClientRect();
+    if (!rect) continue;
+    if (!rect.left && !rect.top && !rect.right && !rect.bottom && !rect.width && !rect.height) continue;
+    const column = node.closest(".column")?.getAttribute("data-column") ?? "";
+    rects.set(id, { left: Number(rect.left) || 0, top: Number(rect.top) || 0, column });
+  }
+  return rects;
+}
+
+/** @param {HTMLElement} node */
+function endCardGlide(node) {
+  const entry = cardGlides.get(node);
+  if (!entry) return;
+  cardGlides.delete(node);
+  if (entry.timer != null && typeof clearTimeout === "function") clearTimeout(entry.timer);
+  node.classList.remove("card-gliding");
+  node.style.removeProperty("--card-glide-x");
+  node.style.removeProperty("--card-glide-y");
+  if (entry.body && ![...cardGlides.values()].some((item) => item.body === entry.body)) {
+    entry.body.classList.remove("glide-unclip");
+  }
+}
+
+/** @param {Map<string, { left: number, top: number, column: string }>} before */
+function playCardGlides(before) {
+  if (!before.size || prefersReducedMotion(window)) return;
+  for (const node of root.querySelectorAll(".ticket-card[data-ticket-id]")) {
+    if (!(node instanceof HTMLElement)) continue;
+    if (node.classList.contains("card-gliding") || cardGlides.has(node)) continue;
+    const id = node.dataset.ticketId;
+    const old = id ? before.get(id) : null;
+    if (!old) continue;
+    const rect = node.getBoundingClientRect();
+    const dx = old.left - (Number(rect.left) || 0);
+    const dy = old.top - (Number(rect.top) || 0);
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+    const column = node.closest(".column")?.getAttribute("data-column") ?? "";
+    if (old.column === column && node.dataset.transitionState !== "passed") continue;
+    node.classList.remove("card-gliding");
+    node.style.setProperty("--card-glide-x", `${dx}px`);
+    node.style.setProperty("--card-glide-y", `${dy}px`);
+    const body = node.closest(".column-body");
+    body?.classList.add("glide-unclip");
+    node.classList.add("card-gliding");
+    const entry = { body, timer: null };
+    cardGlides.set(node, entry);
+    if (typeof setTimeout === "function") {
+      const timer = setTimeout(() => endCardGlide(node), CARD_GLIDE_SETTLE_MS);
+      entry.timer = timer;
+      const handle = /** @type {any} */ (timer);
+      if (handle && typeof handle.unref === "function") handle.unref();
+    }
+  }
+}
+
 function render() {
   if (!snapshot) {
     root.replaceChildren(el("div", "kagan-empty", bootError ? `Couldn't open the board: ${bootError}` : "Loading…"));
     return;
   }
   const savedFocus = captureFocus(root);
+  const cardRects = captureCardRects();
   pruneCardCache();
   const scrolls = {};
   for (const node of root.querySelectorAll("[data-scroll-key]")) {
@@ -474,6 +630,7 @@ function render() {
   for (const node of root.querySelectorAll("[data-scroll-key]")) {
     if (node instanceof HTMLElement && scrolls[node.dataset.scrollKey] != null) node.scrollTop = scrolls[node.dataset.scrollKey];
   }
+  playCardGlides(cardRects);
   restoreFocus(savedFocus);
   focusAfterRender();
   keepFocus(savedFocus);
@@ -500,9 +657,11 @@ function renderTicketLoading() {
 function renderBoardContentOnly() {
   if (!snapshot) return;
   const savedFocus = captureFocus(root);
+  const cardRects = captureCardRects();
   updateView();
   if (ui.shell) {
     syncShell(ui.view);
+    playCardGlides(cardRects);
     restoreFocus(savedFocus);
     applyPendingFocus(ui);
     keepFocus(savedFocus);
@@ -520,6 +679,10 @@ function applyState(next) {
   ui.hasState = true;
   ui.indexCache = null;
   ui.indexData = null;
+  if (ui.transition && next.transitions && Object.prototype.hasOwnProperty.call(next.transitions, ui.transition.ticketId)) {
+    const live = next.transitions[ui.transition.ticketId];
+    if (live && Number(live.updatedAt ?? 0) >= Number(ui.transition.startedAt ?? 0)) ui.transition = null;
+  }
   if (ui.openingTicketId && ((next.ticketId === ui.openingTicketId && next.ticket) || next.ticketId === null || next.ticketId !== ui.openingTicketId)) {
     ui.openingTicketId = null;
   }
@@ -639,6 +802,7 @@ function buildToolbarControls() {
     ui.form = null;
     ui.jumpIndex = -1;
     ui.transition = null;
+    ui.gatePopover = null;
     ui.orchestratorError = "";
     void sendAction("selectProject", { projectId: select.value });
   });
@@ -1375,6 +1539,24 @@ const ctx = {
   ui,
   get snapshot() { return snapshot; },
   index: () => dataIndex(),
+  transitionFor: (ticketId) => {
+    const live = snapshot?.transitions && typeof snapshot.transitions === "object" ? snapshot.transitions[ticketId] : null;
+    const local = ui.transition && ui.transition.ticketId === ticketId ? ui.transition : null;
+    if (local && live && Number(local.startedAt ?? 0) >= Number(live.updatedAt ?? 0)) return local;
+    if (live) return live;
+    return local;
+  },
+  reboundFor: (ticketId, transition) => {
+    const stamp = String(transition?.updatedAt ?? "");
+    if (ui.reboundTransitions.get(ticketId) === stamp) return false;
+    ui.reboundTransitions.set(ticketId, stamp);
+    return true;
+  },
+  dismissTransition: (ticketId) => {
+    if (ui.transition && ui.transition.ticketId === ticketId) ui.transition = null;
+    render();
+    void sendAction("dismissTransition", { ticketId });
+  },
   render,
   sendAction,
   attentionButtons,
@@ -1397,6 +1579,10 @@ const ctx = {
 
 // Persistent listeners.
 root.addEventListener("click", (event) => {
+  if (ui.gatePopover && !(event.target instanceof Element && event.target.closest(".column-checks, .column-gates-popover"))) {
+    ui.gatePopover = null;
+    render();
+  }
   if (!ui.menu) return;
   if (event.target instanceof Element && event.target.closest(".menu-anchor")) return;
   ui.menu = null;
@@ -1409,6 +1595,14 @@ root.addEventListener("drop", onDrop);
 root.addEventListener("dragend", onDragEnd);
 document.addEventListener("keydown", (event) => {
   if (event.defaultPrevented) return;
+  if (event.key === "Escape" && ui.gatePopover && !ui.menu && !ui.dialog) {
+    event.preventDefault();
+    const stage = ui.gatePopover;
+    ui.gatePopover = null;
+    ui.pendingFocusId = `column-checks:${stage}`;
+    render();
+    return;
+  }
   if (event.key === "Escape" && ui.form && !ui.menu && !ui.dialog) {
     event.preventDefault();
     closeForm();
