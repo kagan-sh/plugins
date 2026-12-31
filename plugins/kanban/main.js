@@ -11,6 +11,7 @@ import * as rollover from "./rollover.js";
 import { handlePageJob, startWeb } from "./web.js";
 import * as boardWeb from "./web-board.js";
 import * as listWeb from "./web-list.js";
+import * as supervisorWake from "./supervisor-wake.js";
 
 /** A thread a ticket's thread started joins that ticket, unless it is already on another. */
 export async function joinParentTicket(threadId) {
@@ -61,6 +62,9 @@ export async function handleEvent(job) {
       return;
     }
     const changed = busy.record(job.type, job.threadId);
+    if (job.threadId) {
+      await supervisorWake.handleThreadEvent({ type: job.type, threadId: job.threadId });
+    }
     if (job.type === "thread.deleted") await store.detach(job.threadId);
     if (job.type === "thread.usage") {
       if (job.threadId) {

@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 register(new URL("./test/support/kagan-loader.mjs", import.meta.url).href);
-const { joinParentTicket } = await import("./main.js");
+const { joinParentTicket, handleEvent } = await import("./main.js");
 const store = await import("./store.js");
+const mode = await import("./mode.js");
+const supervisorWake = await import("./supervisor-wake.js");
 const threads = await import("./test/support/kagan-threads.js");
 await store.ready();
 
@@ -75,4 +77,62 @@ test("a repeated busy mark does not wake watchers", async () => {
   assert.equal(store.currentGeneration(), start + 1);
   await handleEvent({ type: "thread.turn.ended", threadId });
   assert.equal(store.currentGeneration(), start + 2);
+});
+
+test("an attached thread finishing wakes the project supervisor", async (t) => {
+  const projectId = await project();
+  const supervisorId = `thr_sup_${Math.random().toString(36).slice(2, 8)}`;
+  const workerId = `thr_worker_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(supervisorId, { projectId, status: "idle" });
+  threads.addThread(workerId, { projectId, status: "idle" });
+  const ticket = await store.createTicket({ projectId, title: "Wake integration", kind: "task" });
+  await store.attach(ticket.id, workerId);
+  await mode.setMode(projectId, { mode: "supervised", supervisorThreadId: supervisorId, actorThreadId: null });
+  supervisorWake.resetSupervisorWake();
+  threads.state.sent.length = 0;
+  t.after(() => supervisorWake.resetSupervisorWake());
+
+  await handleEvent({ type: "thread.waiting", threadId: workerId });
+  assert.equal(threads.state.sent.length, 0, "the wake is debounced, not immediate");
+  const flushed = await supervisorWake.flushPending(projectId);
+  assert.equal(flushed.woke, true);
+  assert.equal(threads.state.sent.length, 1);
+  assert.equal(threads.state.sent[0].id, supervisorId);
+  assert.match(threads.state.sent[0].text, /#1 Wake integration/);
+  assert.match(threads.state.sent[0].text, new RegExp(`kg kanban brief --project ${projectId} --json`));
+  assert.match(threads.state.sent[0].text, /quiet: true/);
+});
+
+test("ticket wakes ignore supervisor self-events and coalesce while the supervisor is busy", async (t) => {
+  const projectId = await project();
+  const supervisorId = `thr_sup_${Math.random().toString(36).slice(2, 8)}`;
+  const workerId = `thr_worker_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(supervisorId, { projectId, status: "idle" });
+  threads.addThread(workerId, { projectId, status: "idle" });
+  const ticket = await store.createTicket({ projectId, title: "Original title", kind: "task" });
+  await mode.setMode(projectId, { mode: "supervised", supervisorThreadId: supervisorId, actorThreadId: null });
+  supervisorWake.resetSupervisorWake();
+  threads.state.sent.length = 0;
+  t.after(() => supervisorWake.resetSupervisorWake());
+
+  await store.editTicket(ticket.id, { title: "Edited by supervisor" }, { actorThreadId: supervisorId });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(supervisorWake.pendingWakes(projectId).length, 0);
+  assert.equal(threads.state.sent.length, 0);
+
+  await handleEvent({ type: "thread.turn.started", threadId: supervisorId });
+  await store.editTicket(ticket.id, { title: "Edited by worker" }, { actorThreadId: workerId });
+  await store.createTicket({ projectId, title: "Created by worker", kind: "task", actorThreadId: workerId });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(threads.state.sent.length, 0, "nothing wakes while the supervisor is busy");
+  assert.ok(supervisorWake.pendingWakes(projectId).length >= 2);
+
+  await handleEvent({ type: "thread.turn.ended", threadId: supervisorId });
+  assert.equal(threads.state.sent.length, 1, "one trailing wake is sent when the supervisor finishes");
+  assert.equal(threads.state.sent[0].id, supervisorId);
+  assert.match(threads.state.sent[0].text, /Edited by worker/);
+  assert.match(threads.state.sent[0].text, /Created by worker/);
+
+  await handleEvent({ type: "thread.waiting", threadId: supervisorId });
+  assert.equal(threads.state.sent.length, 1, "later finish events do not double-wake");
 });

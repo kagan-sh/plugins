@@ -71,6 +71,14 @@ export async function modeTransitions(projectId, limit = 50) {
   }));
 }
 
+/** Projects whose configured supervisor is this thread. */
+export async function projectsWithSupervisor(threadId) {
+  if (!threadId) return [];
+  await store.ready();
+  const rows = await query("SELECT project_id FROM project_mode WHERE supervisor_thread_id = ?", [String(threadId)]);
+  return rows.map(row => String(row.project_id));
+}
+
 export async function isSupervisor(projectId, threadId) {
   if (!threadId) return false;
   const current = await getMode(projectId);
