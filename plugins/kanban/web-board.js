@@ -525,6 +525,7 @@ async function handleBoardAction(message) {
               actorThreadId: null,
               supervisorThreadId: current.supervisorThreadId,
               override: false,
+              resolution,
             });
             checks = evaluated.checks;
             if (evaluated.blocked) {

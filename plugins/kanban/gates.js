@@ -3,12 +3,12 @@
 import { query, run } from "kagan/database";
 import { run as exec } from "kagan/process";
 import { GATE_DEFAULTS } from "./rules.js";
-import { section, startProblem } from "./rules.js";
+import { section, startProblem, uncheckedAcceptanceCriteria } from "./rules.js";
 import { collectWorktreeInfo, readReceipt, runGit, ticketGitDir } from "./worktree.js";
 import { checkCounts } from "./checks.js";
 import { stackCeilingProblem } from "./stack.js";
 
-const GATE_TYPES = new Set(["ticket-shape", "clean-worktree", "unproven-completion", "max-fix-rounds", "review-verdict", "ci-green", "command", "receipt"]);
+const GATE_TYPES = new Set(["ticket-shape", "clean-worktree", "unproven-completion", "acceptance-criteria-complete", "max-fix-rounds", "review-verdict", "ci-green", "command", "receipt"]);
 
 function normalizeSpec(value, transition) {
   if (typeof value === "string") {
@@ -220,6 +220,12 @@ async function runGateCheck(ticket, spec, options = {}) {
     const comments = await query("SELECT body FROM comment WHERE ticket_id = ? ORDER BY created_at", [ticket.id]);
     const unproven = unprovenCompletion(ticket, comments.map(row => String(row.body)));
     if (unproven.length) problem = `Checked acceptance criteria need concrete evidence: ${unproven.map(item => `"${item}"`).join(", ")}`;
+  } else if (spec.type === "acceptance-criteria-complete") {
+    const resolution = options.resolution ?? ticket.resolution ?? "done";
+    if (resolution !== "wont-do") {
+      const remaining = uncheckedAcceptanceCriteria(String(ticket.description ?? ""));
+      if (remaining.length) problem = `Unchecked acceptance criteria (${remaining.length} remaining): ${remaining.map(item => `"${item}"`).join(", ")}`;
+    }
   } else if (spec.type === "max-fix-rounds") {
     const max = ticket.maxFixRounds ?? 2;
     if ((ticket.fixRounds ?? 0) >= max) {
@@ -239,7 +245,7 @@ async function runGateCheck(ticket, spec, options = {}) {
 }
 
 function evaluationKey(ticket, from, to, options = {}) {
-  return [ticket.id, from, to, options.actorThreadId ?? "", options.supervisorThreadId ?? "", options.override === true ? "1" : "0"].join("|");
+  return [ticket.id, from, to, options.actorThreadId ?? "", options.supervisorThreadId ?? "", options.override === true ? "1" : "0", options.resolution ?? ticket.resolution ?? "done"].join("|");
 }
 
 /** @type {Map<string, { at: number, problem: string | null, checks: Array<{ gate: string, status: "pass" | "fail", detail: string | null }> }>} */

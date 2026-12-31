@@ -487,7 +487,7 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
       const invariant = stageInvariantProblem(t.stage, wanted, { resolution, actorThreadId, supervisorThreadId });
       if (invariant) throw new Error(invariant);
       if (!(wanted === "done" && resolution === "wont-do")) {
-        const gateProblem = await gates.checkTransition(t, t.stage, wanted, { actorThreadId, supervisorThreadId, override: options.override === true });
+        const gateProblem = await gates.checkTransition(t, t.stage, wanted, { actorThreadId, supervisorThreadId, override: options.override === true, resolution });
         if (gateProblem) {
           if (/^Needs you:/.test(gateProblem)) await run("UPDATE ticket SET blocked_reason = ?, updated_at = ? WHERE id = ?", [gateProblem, Date.now(), id]);
           throw new Error(gateProblem);
