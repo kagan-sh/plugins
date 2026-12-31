@@ -101,7 +101,7 @@ Acceptance criteria are a `## Acceptance criteria` section in the description, a
 
 Cutting scope is progress. When the person decides a ticket won't be done, end it as won't do instead of deleting it: `kg kanban move done --wont-do`, only where your Board instructions allow Done. `ticket show` prints `Won't do`. When moves wait for the person, `--wont-do` is refused: propose `kg kanban move done` and say it is won't do. Moving a ticket out of Done resets it to `done`.
 
-`ticket show` prints how long the ticket has been in its column and whether it is past the project's warning. A project can set a work-in-progress limit; past it, `move in-progress` still works and adds a warning line. Tell the person, and prefer finishing a ticket in progress over starting another. `kg kanban rules` shows the rules; change them only when the person asks.
+`ticket show` prints how long the ticket has been in its column and whether it is past the project's warning. A project can set a work-in-progress limit; past it, `move in-progress` still works and adds a warning line. Tell the person, and prefer finishing a ticket in progress over starting another. `kg kanban rules` shows the rules; change them only when the person asks. `kg kanban rules` accepts `--warn-days <days>`, `--wip-limit <tickets|off>`, `--gates <json>`, `--handoff-warn-ratio <r>`, `--handoff-turn-end-ratio <r>`, `--handoff-hard-ratio <r>`, `--handoff-reserve-tokens <n>`, `--handoff-scope <total|after-prefix>`, `--handoff-role <role>`, `--project <id>` and `--json`.
 
 ## Comment and edit
 
