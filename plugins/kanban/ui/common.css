@@ -242,7 +242,20 @@ textarea:focus-visible,
 
 .kagan-markdown li.md-task input {
   min-height: 0;
+  flex: none;
   accent-color: var(--accent);
+}
+
+.kagan-markdown li.md-task .md-task-text {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: break-word;
+  white-space: normal;
+}
+
+.kagan-markdown li.md-task .md-task-text code {
+  display: inline;
+  white-space: normal;
 }
 
 .kagan-markdown pre {

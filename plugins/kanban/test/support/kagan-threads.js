@@ -12,6 +12,7 @@ export const state = {
   reparented: [],
   sendIfIdleCalls: [],
   interactions: new Map(),
+  eventsByThread: new Map(),
   listOptions: [],
   calls: { get: 0, list: 0, events: 0, changes: 0 },
   output: "",
@@ -31,6 +32,7 @@ export function reset() {
   state.reparented.length = 0;
   state.sendIfIdleCalls.length = 0;
   state.interactions.clear();
+  state.eventsByThread.clear();
   state.listOptions.length = 0;
   state.calls = { get: 0, list: 0, events: 0, changes: 0 };
   state.output = "";
@@ -106,7 +108,23 @@ export async function setPinned(id, pinned) { (await get(id)).pinned = Boolean(p
 export async function rename(id, title) { (await get(id)).title = title; return get(id); }
 export async function metadata() { return null; }
 export async function setMetadata() {}
-export async function events() { state.calls.events += 1; return []; }
+export function addEvent(threadId, event = {}) {
+  const list = state.eventsByThread.get(threadId) ?? [];
+  const seq = event.seq ?? (list.reduce((max, item) => Math.max(max, Number(item.seq ?? 0)), 0) + 1);
+  const entry = { threadId, seq, at: 1, type: "message", ...event, seq };
+  list.push(entry);
+  state.eventsByThread.set(threadId, list);
+  return entry;
+}
+export async function events(id, options = {}) {
+  state.calls.events += 1;
+  const list = state.eventsByThread.get(id) ?? [];
+  const desc = options.order === "desc";
+  let out = [...list].sort((a, b) => (Number(a.seq ?? 0) - Number(b.seq ?? 0)) * (desc ? -1 : 1));
+  if (options.afterSeq != null) out = out.filter((event) => Number(event.seq ?? 0) > Number(options.afterSeq));
+  if (options.limit != null) out = out.slice(0, Math.max(0, Number(options.limit)));
+  return out;
+}
 export async function waitEvent() { return null; }
 export async function wait() { return "waiting"; }
 export async function ask() { return "ask_1"; }

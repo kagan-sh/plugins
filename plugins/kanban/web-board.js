@@ -3,10 +3,13 @@
 // state once and hears changes pushed from store or context updates.
 import * as host from "kagan/host";
 import * as threads from "kagan/threads";
+import { run } from "kagan/database";
 import * as store from "./store.js";
 import * as boardData from "./board-data.js";
 import * as github from "./github.js";
 import * as handoff from "./handoff.js";
+import * as mode from "./mode.js";
+import * as gates from "./gates.js";
 import { briefingOf } from "./briefing.js";
 import { listPersonas, stagePersona } from "./personas.js";
 import { moveWarning } from "./model.js";
@@ -27,6 +30,8 @@ const board = {
   looseOpen: false,
   data: { tickets: [], loose: [] },
   rules: {},
+  gates: {},
+  orchestrator: boardData.emptyOrchestrator(null),
   repos: [],
   ticketId: null,
   ticket: null,
@@ -68,6 +73,8 @@ function boardSnapshot() {
     looseOpen: board.looseOpen,
     data: board.data,
     rules: board.rules,
+    gates: board.gates,
+    orchestrator: board.orchestrator,
     repos: board.repos,
     ticketId: board.ticketId,
     ticket: board.ticket,
@@ -217,14 +224,17 @@ async function refreshBoard() {
     board.projects = projects;
     const visible = [...new Set([board.projectId, ...board.shown].filter(Boolean))];
     const ids = visible.length ? visible : projects.slice(0, 1).map((project) => project.id);
-    const [data, repos, rules] = await Promise.all([
+    const [data, repos, rules, gateConfigs] = await Promise.all([
       boardData.board(ids, { compact: true, links: false }),
       board.projectId ? store.listRepos(board.projectId) : Promise.resolve([]),
       Promise.all(ids.map(async (id) => [id, await store.boardRules(id)])),
+      Promise.all(ids.map(async (id) => [id, await gates.getGates(id)])),
     ]);
     board.data = data;
     board.repos = repos;
     board.rules = Object.fromEntries(rules);
+    board.gates = Object.fromEntries(gateConfigs);
+    board.orchestrator = await boardData.orchestrator(board.projectId, data);
     board.error = "";
   } catch (error) {
     board.error = errorText(error);
@@ -346,6 +356,26 @@ function threadRecord(id) {
   return board.data.loose.find((thread) => thread.id === id) ?? null;
 }
 
+/** Like act, but an expected failure comes back inline instead of taking over the board error banner. */
+async function actSoft(fn) {
+  let failure = "";
+  const result = await act(async () => {
+    try {
+      await fn();
+    } catch (error) {
+      failure = errorText(error);
+    }
+  });
+  if (failure) return { ok: false, error: failure, state: result.state ?? boardSnapshot() };
+  return result;
+}
+
+function currentProjectId(payload) {
+  const id = String(payload.projectId ?? board.projectId ?? "");
+  if (!id) throw new Error("Choose a project first");
+  return id;
+}
+
 /** @param {any} message */
 async function handleBoardAction(message) {
   const name = String(message.name ?? "");
@@ -417,12 +447,117 @@ async function handleBoardAction(message) {
     }
     case "prepare":
       return prepareBoard(payload);
-    case "finishMove":
-      return act(async () => {
-        const moved = await store.moveTicket(String(payload.id), String(payload.stage), payload.resolution === "wont-do" ? "wont-do" : "done");
-        const warning = moveWarning(moved);
-        if (warning) board.note = warning;
+    case "setMode":
+      return actSoft(async () => {
+        const projectId = currentProjectId(payload);
+        const modeValue = String(payload.mode ?? "");
+        if (!mode.MODES.includes(modeValue)) throw new Error("Mode must be manual, supervised, or auto");
+        await mode.setMode(projectId, { mode: modeValue, reason: "Set from the board", actorThreadId: null });
       });
+    case "attachSupervisor":
+      return actSoft(async () => {
+        const projectId = currentProjectId(payload);
+        const threadId = payload.threadId ? String(payload.threadId) : null;
+        if (threadId) {
+          const thread = await threads.get(threadId);
+          if (thread.projectId && String(thread.projectId) !== projectId) throw new Error("That thread belongs to another project");
+        }
+        await mode.setMode(projectId, {
+          supervisorThreadId: threadId,
+          reason: threadId ? "Orchestrator thread attached from the board" : "Orchestrator thread detached from the board",
+          actorThreadId: null,
+        });
+      });
+    case "startOrchestrator":
+      return actSoft(async () => {
+        const projectId = currentProjectId(payload);
+        const program = String(host.settings().defaultProgram || "").trim();
+        if (!program) throw new Error("Set a default program for new threads before starting an orchestrator");
+        const project = await threads.project(projectId);
+        const environment = project.kind === "personal" ? { kind: "personal" } : { kind: "project-default" };
+        const title = String(payload.title ?? "").trim() || "Project orchestrator";
+        const thread = await threads.spawn({
+          projectId,
+          program,
+          title,
+          environment,
+          metadata: {
+            kanbanRole: "supervisor",
+            kanbanOrchestrator: true,
+            hint: "Run kg kanban brief --json for a project snapshot and watch the board.",
+          },
+        });
+        await mode.setMode(projectId, {
+          supervisorThreadId: thread.id,
+          reason: "Orchestrator thread started from the board",
+          actorThreadId: null,
+        });
+      });
+    case "sendOrchestrator":
+      return actSoft(async () => {
+        const projectId = currentProjectId(payload);
+        const current = await mode.getMode(projectId);
+        const supervisorId = current.supervisorThreadId;
+        if (!supervisorId) throw new Error("Attach or start an orchestrator thread first");
+        const text = String(payload.message ?? "").trim();
+        if (!text) throw new Error("Write a message first");
+        if (text.length > 100000) throw new Error("Keep the message under 100,000 characters");
+        await threads.send(supervisorId, text);
+      });
+    case "finishMove": {
+      const id = String(payload.id ?? "");
+      const wanted = String(payload.stage ?? "");
+      const resolution = payload.resolution === "wont-do" ? "wont-do" : "done";
+      /** @type {Array<{ gate: string, status: "pass" | "fail", detail: string | null }>} */
+      let checks = [];
+      /** @type {{ from: string, to: string } | null} */
+      let transition = null;
+      /** @type {{ blocked: boolean, problem: string | null } | null} */
+      let blocked = null;
+      const result = await act(async () => {
+        try {
+          const ticket = await store.ticketRow(id);
+          const from = ticket.stage;
+          transition = from !== wanted ? { from, to: wanted } : null;
+          if (from !== wanted && !ticket.proposed && !(wanted === "done" && resolution === "wont-do")) {
+            const current = await mode.getMode(ticket.projectId);
+            const evaluated = await gates.evaluateTransition(ticket, from, wanted, {
+              actorThreadId: null,
+              supervisorThreadId: current.supervisorThreadId,
+              override: false,
+            });
+            checks = evaluated.checks;
+            if (evaluated.blocked) {
+              blocked = evaluated;
+              if (evaluated.problem && /^Needs you:/.test(evaluated.problem)) {
+                try {
+                  await run("UPDATE ticket SET blocked_reason = ?, updated_at = ? WHERE id = ?", [evaluated.problem, Date.now(), id]);
+                } catch (error) {
+                  host.log("warn", `Couldn't record the blocked reason: ${error}`);
+                }
+              }
+              return;
+            }
+          }
+          const moved = await store.moveTicket(id, wanted, resolution);
+          const warning = moveWarning(moved);
+          if (warning) board.note = warning;
+        } finally {
+          gates.clearTransitionCache(id);
+        }
+      });
+      if (blocked) {
+        return {
+          ok: false,
+          blocked: true,
+          error: blocked.problem ?? "Blocked by gates",
+          gates: checks,
+          transition,
+          state: result.state ?? boardSnapshot(),
+        };
+      }
+      return { ...result, gates: checks, transition };
+    }
     case "rank":
       return act(() => store.rankTicket(String(payload.id), payload.place ?? {}));
     case "setParent":

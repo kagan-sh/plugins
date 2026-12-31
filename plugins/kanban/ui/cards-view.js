@@ -4,6 +4,7 @@ import { AGE_WARN_DAYS, daysInStage } from "../rules.js";
 import { criteriaLine, needsYou, openBlockers, pendingMoveControls, subTicketLine, threadStatusLine } from "../model.js";
 import { HANDING_OFF, cardPreview, statusWord } from "../view-model.js";
 import { button, chip, el, menuControl, statusMark, textButton, tiny } from "./dom.js";
+import { renderGateTransition } from "./gate-transition.js";
 
 const STAGE_TITLES = { backlog: "Backlog", "in-progress": "In progress", review: "Review", done: "Done" };
 const STAGES = ["backlog", "in-progress", "review", "done"];
@@ -236,7 +237,10 @@ export function cardSignature(ctx, t) {
   const archived = (t.archivedByDone ?? []).map((thread) => String(thread.id)).join(",");
   const start = t.startProblem ?? "";
   const unknown = t.threadsUnknown ? "unknown" : "";
-  return [t.id, t.number, t.title, t.stage, t.kind, t.resolution, t.pendingStage, t.projectId, project, rules, parentText, childrenText, threads, blockers, criteria, handoff, age, issue, archived, start, unknown, over, expanded, menu, drag, jump].join("|");
+  const transition = ctx.ui.transition && ctx.ui.transition.ticketId === t.id
+    ? [ctx.ui.transition.stage, ctx.ui.transition.from, ctx.ui.transition.to, ctx.ui.transition.error, ...(ctx.ui.transition.checks ?? []).map((check) => `${check.gate}:${check.status}:${check.detail ?? ""}`)].join(":")
+    : "";
+  return [t.id, t.number, t.title, t.stage, t.kind, t.resolution, t.pendingStage, t.projectId, project, rules, parentText, childrenText, threads, blockers, criteria, handoff, age, issue, archived, start, unknown, over, expanded, menu, drag, jump, transition].join("|");
 }
 
 /** @param {any} ctx @param {any} t */
@@ -280,6 +284,15 @@ export function renderCard(ctx, t) {
   if (t.pendingStage) {
     const pending = renderPendingMove(ctx, t, `card:${t.id}`);
     if (pending) card.append(pending);
+  }
+  if (ctx.ui.transition && ctx.ui.transition.ticketId === t.id) {
+    const gateNode = renderGateTransition(ctx.ui.transition, {
+      onDismiss: () => {
+        ctx.ui.transition = null;
+        ctx.render();
+      },
+    });
+    if (gateNode) card.append(gateNode);
   }
   const threads = cardThreads(ctx, t);
   if (threads) card.append(threads);
