@@ -12,6 +12,9 @@ import { renderOrchestratorFooter } from "./orchestrator-footer.js";
 import { applyGateResponse, beginGateTransition, gateSpecLabel, prefersReducedMotion } from "./gate-transition.js";
 
 const root = /** @type {HTMLElement} */ (document.getElementById("app"));
+const CARD_GLIDE_SETTLE_MS = 260;
+/** @type {Map<HTMLElement, { body: Element | null, timer: any }>} */
+const cardGlides = new Map();
 
 /** @type {any} */
 let snapshot = null;
@@ -60,6 +63,7 @@ const ui = {
   over: null,
   pendingMoveRequest: null,
   cardCache: new Map(),
+  reboundTransitions: new Map(),
   indexCache: null,
   indexData: null,
   openingTicketId: null,
@@ -99,9 +103,14 @@ function dataIndex() {
 }
 
 function pruneCardCache() {
-  if (!snapshot?.data) { ui.cardCache.clear(); return; }
+  if (!snapshot?.data) {
+    ui.cardCache.clear();
+    ui.reboundTransitions.clear();
+    return;
+  }
   const ids = new Set(snapshot.data.tickets.map((ticket) => ticket.id));
   for (const id of ui.cardCache.keys()) if (!ids.has(id)) ui.cardCache.delete(id);
+  for (const id of ui.reboundTransitions.keys()) if (!ids.has(id)) ui.reboundTransitions.delete(id);
 }
 
 function cachedCard(ticket) {
@@ -503,6 +512,7 @@ function captureCardRects() {
   if (prefersReducedMotion(window)) return rects;
   for (const node of root.querySelectorAll(".ticket-card[data-ticket-id]")) {
     if (!(node instanceof HTMLElement)) continue;
+    if (node.classList.contains("card-gliding") || cardGlides.has(node)) continue;
     const id = node.dataset.ticketId;
     if (!id) continue;
     const rect = node.getBoundingClientRect();
@@ -514,11 +524,26 @@ function captureCardRects() {
   return rects;
 }
 
+/** @param {HTMLElement} node */
+function endCardGlide(node) {
+  const entry = cardGlides.get(node);
+  if (!entry) return;
+  cardGlides.delete(node);
+  if (entry.timer != null && typeof clearTimeout === "function") clearTimeout(entry.timer);
+  node.classList.remove("card-gliding");
+  node.style.removeProperty("--card-glide-x");
+  node.style.removeProperty("--card-glide-y");
+  if (entry.body && ![...cardGlides.values()].some((item) => item.body === entry.body)) {
+    entry.body.classList.remove("glide-unclip");
+  }
+}
+
 /** @param {Map<string, { left: number, top: number, column: string }>} before */
 function playCardGlides(before) {
   if (!before.size || prefersReducedMotion(window)) return;
   for (const node of root.querySelectorAll(".ticket-card[data-ticket-id]")) {
     if (!(node instanceof HTMLElement)) continue;
+    if (node.classList.contains("card-gliding") || cardGlides.has(node)) continue;
     const id = node.dataset.ticketId;
     const old = id ? before.get(id) : null;
     if (!old) continue;
@@ -531,9 +556,16 @@ function playCardGlides(before) {
     node.classList.remove("card-gliding");
     node.style.setProperty("--card-glide-x", `${dx}px`);
     node.style.setProperty("--card-glide-y", `${dy}px`);
+    const body = node.closest(".column-body");
+    body?.classList.add("glide-unclip");
     node.classList.add("card-gliding");
+    const entry = { body, timer: null };
+    cardGlides.set(node, entry);
     if (typeof setTimeout === "function") {
-      setTimeout(() => node.classList.remove("card-gliding"), 260);
+      const timer = setTimeout(() => endCardGlide(node), CARD_GLIDE_SETTLE_MS);
+      entry.timer = timer;
+      const handle = /** @type {any} */ (timer);
+      if (handle && typeof handle.unref === "function") handle.unref();
     }
   }
 }
@@ -1513,6 +1545,12 @@ const ctx = {
     if (local && live && Number(local.startedAt ?? 0) >= Number(live.updatedAt ?? 0)) return local;
     if (live) return live;
     return local;
+  },
+  reboundFor: (ticketId, transition) => {
+    const stamp = String(transition?.updatedAt ?? "");
+    if (ui.reboundTransitions.get(ticketId) === stamp) return false;
+    ui.reboundTransitions.set(ticketId, stamp);
+    return true;
   },
   dismissTransition: (ticketId) => {
     if (ui.transition && ui.transition.ticketId === ticketId) ui.transition = null;

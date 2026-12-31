@@ -1495,10 +1495,71 @@ test("a passed transition glides the one card across columns with FLIP and shows
   assert.equal(card.dataset.transitionState, "passed");
   assert.equal(card.classList.contains("card-gliding"), true);
   assert.equal(card.style.getPropertyValue("--card-glide-x"), "-320px");
+  const body = card.closest(".column-body");
+  assert.equal(body?.classList.contains("glide-unclip"), true, "the column body unclips the gliding card");
   const note = card.querySelector(".gate-transition .gate-complete-note");
   assert.equal(note?.textContent, "Moved to In progress · 1 check passed");
   assert.equal(card.querySelector(".gate-check"), null);
   assert.equal(root.querySelector('[data-column="in-progress"]')?.classList.contains("transition-target"), true);
+  await new Promise((resolve) => setTimeout(resolve, 280));
+  assert.equal(card.classList.contains("card-gliding"), false);
+  assert.equal(card.style.getPropertyValue("--card-glide-x"), "");
+  assert.equal(card.style.getPropertyValue("--card-glide-y"), "");
+  assert.equal(body?.classList.contains("glide-unclip"), false, "the unclip is removed once the glide ends");
+});
+
+test("a mid-glide re-render does not re-capture the transformed card rect", async (t) => {
+  const { root, window } = await mountBoard(t, boardState());
+  window.HTMLElement.prototype.getBoundingClientRect = function getRect() {
+    const column = this.closest && this.closest(".column") ? this.closest(".column").getAttribute("data-column") : "";
+    const left = this.classList && this.classList.contains("card-gliding") ? 160 : column === "in-progress" ? 320 : 0;
+    return { left, top: 0, right: left + 100, bottom: 100, width: 100, height: 100, x: left, y: 0, toJSON() { return {}; } };
+  };
+  const transition = transitionState("tkt_1", {
+    stage: "passed",
+    actor: "you",
+    checks: [{ gate: "ticket-shape", status: "pass", detail: "Title and ticket shape are valid", durationMs: 3 }],
+  });
+  const passed = boardState({ rev: 2, transitions: { tkt_1: transition } });
+  passed.data.tickets[0].stage = "in-progress";
+  pushState(window, passed);
+  const first = root.querySelector('[data-ticket-id="tkt_1"]');
+  assert.equal(first.classList.contains("card-gliding"), true);
+  assert.equal(first.style.getPropertyValue("--card-glide-x"), "-320px");
+  const rerender = boardState({ rev: 3, transitions: { tkt_1: transition } });
+  rerender.data.tickets[0].stage = "in-progress";
+  rerender.data.tickets[0].title = "One renamed";
+  pushState(window, rerender);
+  const second = root.querySelector('[data-ticket-id="tkt_1"]');
+  assert.notEqual(second, first);
+  assert.equal(second.classList.contains("card-gliding"), false, "the transformed mid-flight rect is not reused as a new origin");
+  assert.equal(second.style.getPropertyValue("--card-glide-x"), "");
+  await new Promise((resolve) => setTimeout(resolve, 280));
+});
+
+test("a blocked transition rebounds once per updatedAt and not on later re-renders", async (t) => {
+  const { root, window } = await mountBoard(t, boardState());
+  const blocked = (rev, updatedAt, title) => {
+    const state = boardState({
+      rev,
+      transitions: {
+        tkt_1: transitionState("tkt_1", {
+          stage: "blocked",
+          updatedAt,
+          error: "Acceptance criteria missing",
+          checks: [{ gate: "ticket-shape", status: "fail", detail: "Acceptance criteria missing", durationMs: 4 }],
+        }),
+      },
+    });
+    state.data.tickets[0].title = title;
+    return state;
+  };
+  pushState(window, blocked(2, 2000, "One"));
+  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), true);
+  pushState(window, blocked(3, 2000, "One renamed"));
+  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), false, "a re-render of the same blocked transition does not replay the rebound");
+  pushState(window, blocked(4, 3000, "One blocked again"));
+  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), true, "a new blocked transition rebounds once");
 });
 
 test("prefers-reduced-motion skips the card glide and keeps the final state immediately", async (t) => {
@@ -1535,6 +1596,29 @@ test("prefers-reduced-motion skips the card glide and keeps the final state imme
   assert.equal(card.classList.contains("card-gliding"), false);
   assert.equal(card.style.getPropertyValue("--card-glide-x"), "");
   assert.equal(card.querySelector(".gate-complete-note")?.textContent, "Moved to In progress · 1 check passed");
+});
+
+test("awaiting-archive handoff shows its error once and the ticket inset stays inside its container", async (t) => {
+  const job = { status: "awaiting-archive", consolidate: false, done: 1, total: 2, error: "Archive thr_1 first" };
+  const cardState = boardState({
+    data: { tickets: [ticket("tkt_1", 1, { title: "Handoff", rank: 1, handoff: job })], loose: [] },
+  });
+  const { root } = await mountBoard(t, cardState);
+  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  assert.equal((card?.textContent ?? "").match(/Archive thr_1 first/g)?.length, 1, "the error renders once");
+  assert.ok(card?.querySelector(".handoff-transition .gate-transition-error"));
+
+  const detail = {
+    ...ticket("tkt_1", 1, { title: "Handoff", stage: "in-progress", threads: [], handoff: job }),
+    comments: [], stageHistory: [], handoffSources: [], acceptanceCriteria: null, startProblem: null, daysInStage: null,
+    ageWarnDays: 14, titleWarning: null, wip: null, backlogRank: null, parent: null, subTickets: [], blocks: [],
+    archivedByDone: [], links: [],
+  };
+  const env = await mountBoard(t, boardState({ ticketId: "tkt_1", ticket: detail }));
+  const handoff = env.root.querySelector(".ticket-section .handoff-state");
+  assert.ok(handoff);
+  assert.ok(handoff.querySelector(".handoff-transition .gate-progress"));
+  assert.equal((handoff.textContent ?? "").match(/Archive thr_1 first/g)?.length, 1);
 });
 
 test("active handoff phases render with the same quiet step inset", async (t) => {
@@ -1613,6 +1697,9 @@ test("transition CSS uses native light/dark tokens, quiet motion timings and red
   const boardCss = await readFile(new URL("./board.css", import.meta.url), "utf8");
   const orchestratorCss = await readFile(new URL("./orchestrator.css", import.meta.url), "utf8");
   assert.match(boardCss, /\.ticket-card\.card-gliding\s*\{[^}]*220ms cubic-bezier\(0\.22, 1, 0\.36, 1\)/);
+  assert.match(boardCss, /\.ticket-card\.card-gliding\s*\{[^}]*z-index:\s*\d+/);
+  assert.match(boardCss, /\.column-body\.glide-unclip\s*\{[^}]*overflow:\s*visible/);
+  assert.match(boardCss, /\.handoff-state\s*\{[^}]*position:\s*relative/);
   assert.match(boardCss, /\.ticket-card\.card-rebound\s*\{[^}]*180ms ease-out/);
   assert.match(boardCss, /\.column\.transition-target\s*\{[^}]*var\(--accent\)/);
   assert.match(boardCss, /\.column-checks\s*\{[^}]*font-size: var\(--text-caption\)/);

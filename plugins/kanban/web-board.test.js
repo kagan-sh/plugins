@@ -338,6 +338,8 @@ test("a live CLI move streams running and passed transitions, refreshes the boar
   assert.ok(states.some((state) => state.data?.tickets?.some((item) => item.id === ticket.id && item.stage === "review")), "the moved board state is pushed");
   const passedState = states.find((state) => state.transitions?.[ticket.id]?.stage === "passed" && state.data?.tickets?.some((item) => item.id === ticket.id && item.stage === "review"));
   assert.ok(passedState, "the card moves with the passed transition in the same state push");
+  const stalePassed = states.filter((state) => state.transitions?.[ticket.id]?.stage === "passed" && !state.data?.tickets?.some((item) => item.id === ticket.id && item.stage === "review"));
+  assert.deepEqual(stalePassed, [], "a passed transition is never pushed against the old board data");
 
   await new Promise((resolve) => setTimeout(resolve, 2150));
   await settle(4);

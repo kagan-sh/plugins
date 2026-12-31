@@ -38,7 +38,6 @@ export function renderHandoffState(ctx, t, prefix) {
   const status = String(job.status);
   if (HANDING_OFF.has(status) || status === "awaiting-archive") {
     const box = el("div", status === "awaiting-archive" ? "handoff-state stack" : "handoff-state");
-    if (status === "awaiting-archive" && job.error) box.append(tiny(String(job.error), "destructive"));
     const inset = renderHandoffTransition(job, { id: t.id, error: status === "awaiting-archive" ? job.error ?? null : null });
     if (inset) box.append(inset);
     if (status === "awaiting-archive") {
@@ -262,7 +261,8 @@ export function renderCard(ctx, t) {
     if (liveTransition.stage === "running") card.classList.add("transition-running");
     else if (liveTransition.stage === "passed") card.classList.add("transition-passed");
     else if (liveTransition.stage === "blocked") {
-      card.classList.add("transition-blocked", "card-rebound");
+      card.classList.add("transition-blocked");
+      if (!ctx.reboundFor || ctx.reboundFor(t.id, liveTransition)) card.classList.add("card-rebound");
     }
   }
   if (ctx.ui.jumpId === t.id) card.classList.add("jump-target");

@@ -174,8 +174,8 @@ function recordTransition(event) {
     if (handle && typeof handle.unref === "function") handle.unref();
     board.transitionTimers.set(ticketId, timer);
   }
-  scheduleBoardPush();
   if (stage === "passed") scheduleBoardRefresh();
+  else scheduleBoardPush();
 }
 
 onTransition(recordTransition);

@@ -579,14 +579,19 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     } else if (resolution === "done" && wanted === "done") {
       // Retrying Done to finish archiving is allowed; the ticket stays where it is.
     }
-    const links = await query("SELECT * FROM ticket_thread WHERE ticket_id = ?", [id]);
     const archive = [];
-    if (wanted === "done") {
-      // Read before writing anything: a failed read leaves the board as it was.
-      const read = await Promise.all(links.map((link) => readThread(String(link.thread_id))));
-      for (const thread of read) {
-        if (thread && thread.archivedAt === null) archive.push(thread.id);
+    try {
+      const links = await query("SELECT * FROM ticket_thread WHERE ticket_id = ?", [id]);
+      if (wanted === "done") {
+        // Read before writing anything: a failed read leaves the board as it was.
+        const read = await Promise.all(links.map((link) => readThread(String(link.thread_id))));
+        for (const thread of read) {
+          if (thread && thread.archivedAt === null) archive.push(thread.id);
+        }
       }
+    } catch (error) {
+      emitLive("blocked", { checks, error: error instanceof Error ? error.message : String(error) });
+      throw error;
     }
     const now = Date.now();
     const kept = wanted === "done" ? resolution : "done";

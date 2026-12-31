@@ -354,7 +354,6 @@ test("evaluateTransition emits sequential progress with witnesses, durations and
     },
   });
   proc.reset();
-  const seen = [];
   proc.state.handler = (program, args) => {
     if (program === "git") return { exitCode: 0, stdout: args[0] === "rev-parse" ? "deadbeef\n" : "", stderr: "" };
     return { exitCode: 1, stdout: "", stderr: "" };
@@ -461,6 +460,28 @@ test("store.moveTicket streams live transition events over the separate transiti
     offTransitions();
     offChanges();
   }
+});
+
+test("a failed thread read ends the live move transition as blocked", async () => {
+  const changes = await import("./ticket-changes.js");
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Read fail", kind: "task", stage: "review" });
+  threads.addThread("thr_read_fail_transition", { projectId });
+  await store.attach(ticket.id, "thr_read_fail_transition");
+  await store.setBoardRules(projectId, { gates: { "review->done": [] } });
+  const transitions = [];
+  const off = changes.onTransition((event) => { if (event.ticketId === ticket.id) transitions.push(event); });
+  threads.state.readError = new Error("database locked");
+  try {
+    await assert.rejects(() => store.moveTicket(ticket.id, "done"), /database locked/);
+  } finally {
+    threads.state.readError = null;
+    off();
+  }
+  assert.equal(transitions[0].stage, "running");
+  assert.equal(transitions.at(-1).stage, "blocked");
+  assert.match(transitions.at(-1).error, /database locked/);
+  assert.equal((await store.ticketRow(ticket.id)).stage, "review", "the ticket stays where it was");
 });
 
 test("transition and ticket change listeners are isolated and a throwing listener never breaks a write", async () => {
