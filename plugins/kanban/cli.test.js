@@ -17,6 +17,8 @@ test("the parser reads repeated flags, values and the bare arguments after --", 
   assert.throws(() => parse(["--project"]), /needs a value/);
   assert.throws(() => parse(["--project", "a", "--project", "b"]), /Repeated option/);
   assert.throws(() => parse(["--nope"]), /Unknown option/);
+  assert.deepEqual(parse(["-h"]), { args: [], flags: { help: true } });
+  assert.deepEqual(parse(["ticket", "start", "--help"]), { args: ["ticket", "start"], flags: { help: true } });
 });
 
 test("--json is one JSON document; without it the prose follows", async () => {
@@ -84,4 +86,41 @@ test("parent --none makes a sub-ticket top-level again", async () => {
   const clear = await cli({ kind: "cli", command: "ticket", argv: ["parent", child.id, "--none", "--json"], projectId, threadId: null });
   assert.equal(clear.exitCode, 0);
   assert.equal((await store.ticketRow(child.id)).parentId, null);
+});
+
+test("--help and -h print concise usage and exit 0 for every command", async () => {
+  for (const command of ["list", "brief", "mode", "rules", "move", "repos", "stack"]) {
+    for (const flag of ["--help", "-h"]) {
+      const result = await cli({ kind: "cli", command, argv: [flag], projectId: null, threadId: null });
+      assert.equal(result.exitCode, 0, `${command} ${flag}: ${result.stderr}`);
+      assert.equal(result.stderr, "");
+      assert.match(result.stdout, new RegExp(`^Usage: kg kanban ${command}\\b`));
+    }
+  }
+  const ticket = await cli({ kind: "cli", command: "ticket", argv: ["--help"], projectId: null, threadId: null });
+  assert.equal(ticket.exitCode, 0);
+  assert.match(ticket.stdout, /^Usage: kg kanban ticket/);
+  assert.match(ticket.stdout, /kg kanban ticket start/);
+  const ticketShort = await cli({ kind: "cli", command: "ticket", argv: ["-h"], projectId: null, threadId: null });
+  assert.equal(ticketShort.exitCode, 0);
+  assert.match(ticketShort.stdout, /^Usage: kg kanban ticket/);
+  const start = await cli({ kind: "cli", command: "ticket", argv: ["start", "-h"], projectId: null, threadId: null });
+  assert.equal(start.exitCode, 0);
+  assert.match(start.stdout, /^Usage: kg kanban ticket start/);
+  assert.match(start.stdout, /--send/);
+  assert.match(start.stdout, /supervised or auto mode/);
+
+  for (const job of [
+    { kind: "cli", command: null, argv: ["--help"], projectId: null, threadId: null },
+    { kind: "cli", command: "--help", argv: [], projectId: null, threadId: null },
+    { kind: "cli", command: "help", argv: ["-h"], projectId: null, threadId: null },
+  ]) {
+    const top = await cli(job);
+    assert.equal(top.exitCode, 0, top.stderr);
+    assert.equal(top.stderr, "");
+    assert.match(top.stdout, /^Usage: kg kanban <command>/);
+    assert.match(top.stdout, /kg kanban list/);
+    assert.match(top.stdout, /kg kanban ticket/);
+    assert.match(top.stdout, /--help or -h/);
+  }
 });

@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 register(new URL("./test/support/kagan-loader.mjs", import.meta.url).href);
-const { execute } = await import("./cli.js");
-await import("./commands.js");
+const { execute, cli } = await import("./cli.js");
+const commands = await import("./commands.js");
 const store = await import("./store.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
@@ -129,4 +129,55 @@ test("kanban CLI ticket mutations wake the supervisor unless the supervisor made
   assert.equal(flushed.woke, true);
   assert.equal(threads.state.sent.length, 4);
   assert.match(threads.state.sent[3].text, /received verdict APPROVE/);
+});
+
+test("ticket new asks for a thread when the thread id is missing or empty", async () => {
+  const projectId = await project();
+  for (const threadId of [null, undefined, "", "   "]) {
+    const result = await cli({ kind: "cli", command: "ticket", argv: ["new"], projectId, threadId });
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, /Name a thread or pass a thread id/);
+    assert.doesNotMatch(result.stderr, /plain identifier/);
+  }
+  const blankArg = await cli({ kind: "cli", command: "ticket", argv: ["new", "  "], projectId, threadId: null });
+  assert.equal(blankArg.exitCode, 1);
+  assert.match(blankArg.stderr, /Name a thread or pass a thread id/);
+  threads.addThread("thr_new_ok", { projectId, title: "New ticket thread" });
+  const created = await execute({ command: "ticket", argv: ["new", "thr_new_ok", "--kind", "task", "--json"], projectId, threadId: null });
+  assert.equal(created.title, "New ticket thread");
+  assert.equal((await store.ticketOfThread("thr_new_ok")).id, created.id);
+});
+
+test("ticket start --send refuses manual mode and forwards autoSend in supervised and auto modes", async () => {
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Send prompt", kind: "task" });
+  threads.state.spawned.length = 0;
+  const refused = await cli({ kind: "cli", command: "ticket", argv: ["start", ticket.id, "--send", "--json"], projectId, threadId: null });
+  assert.equal(refused.exitCode, 1);
+  assert.match(refused.stderr, /--send/);
+  assert.match(refused.stderr, /manual mode/);
+  assert.equal(threads.state.spawned.length, 0);
+
+  for (const boardMode of ["supervised", "auto"]) {
+    await mode.setMode(projectId, { mode: boardMode });
+    const ctx = context(projectId);
+    ctx.flags = { send: true, json: true, persona: "worker" };
+    const calls = [];
+    const result = await commands.startTicketThread(ctx, ticket.id, async (id, options) => {
+      calls.push({ id, options });
+      return { id: "thr_stub" };
+    });
+    assert.equal(result.id, "thr_stub");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].id, ticket.id);
+    assert.equal(calls[0].options.autoSend, true);
+    assert.equal(calls[0].options.send, undefined);
+    assert.equal(calls[0].options.persona, "worker");
+  }
+
+  await mode.setMode(projectId, { mode: "supervised" });
+  threads.state.spawned.length = 0;
+  const started = await cli({ kind: "cli", command: "ticket", argv: ["start", ticket.id, "--send", "--json"], projectId, threadId: null });
+  assert.equal(started.exitCode, 0, started.stderr);
+  assert.equal(threads.state.spawned.length, 1);
 });

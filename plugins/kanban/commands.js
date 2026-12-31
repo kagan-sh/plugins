@@ -157,7 +157,7 @@ export async function ticketCommand(job, ctx) {
     unblock: () => setBlock(ctx, ref, "unblock"),
     comment: () => comment(ctx, ref, rest),
     parent: () => parentTicket(ctx, ref),
-    start: async () => handoff.startThread((await ticket(ctx, ref)).id, ctx.flags),
+    start: () => startTicketThread(ctx, ref),
     handoff: async () => handoff.startHandoff((await ticket(ctx, ref)).id, { ...ctx.flags, sourceThreadIds: rest.length ? rest : [ctx.thread()], consolidate: false }),
     consolidate: async () => handoff.startHandoff((await ticket(ctx, ref)).id, { ...ctx.flags, sourceThreadIds: rest.length ? rest : [ctx.thread()], consolidate: true }),
     followup: () => followupTicket(job, ctx, ref, rest),
@@ -169,6 +169,17 @@ export async function ticketCommand(job, ctx) {
 
 async function ticket(ctx, ref) {
   return store.resolveTicket(ref, ctx.ticketContext);
+}
+
+export async function startTicketThread(ctx, ref, start = handoff.startThread) {
+  const target = await ticket(ctx, ref);
+  const { send, ...options } = ctx.flags;
+  if (send) {
+    const projectMode = await mode.getMode(target.projectId);
+    if (projectMode.mode === "manual") throw new Error("--send needs a supervised or auto project mode; manual mode does not send prompts automatically");
+    options.autoSend = true;
+  }
+  return start(target.id, options);
 }
 
 function ticketLimitsFromFlags(flags) {
@@ -198,7 +209,9 @@ async function addTicket(job, ctx, words) {
 }
 
 async function newTicket(job, ctx, ref) {
-  const t = await threads.get(ctx.thread(ref));
+  const threadId = ctx.thread(ref);
+  if (!threadId) throw new Error("Name a thread or pass a thread id");
+  const t = await threads.get(threadId);
   const existing = await store.ticketOfThread(t.id);
   if (existing) throw new Error(`${t.id} is already on #${existing.number}. Run \`kg kanban ticket detach\` first.`);
   const kind = ctx.flags.kind === undefined ? "story" : parseKind(ctx.flags.kind);
