@@ -9,6 +9,7 @@ import * as boardData from "./board-data.js";
 import * as github from "./github.js";
 import * as handoff from "./handoff.js";
 import * as mode from "./mode.js";
+import * as autoMode from "./auto-mode.js";
 import * as gates from "./gates.js";
 import { briefingOf } from "./briefing.js";
 import { listPersonas, stagePersona } from "./personas.js";
@@ -568,7 +569,13 @@ async function handleBoardAction(message) {
     case "unblockTicket":
       return act(() => store.unblockTicket(String(payload.id), String(payload.blockerId)));
     case "attach":
-      return act(() => store.attach(String(payload.ticketId), String(payload.threadId)));
+      return act(async () => {
+        const ticketId = String(payload.ticketId);
+        const threadId = String(payload.threadId);
+        await store.attach(ticketId, threadId);
+        const ticket = await store.ticketRow(ticketId).catch(() => null);
+        await autoMode.applyForThread(threadId, { projectId: ticket?.projectId ?? board.projectId });
+      });
     case "detachThread":
       return act(() => store.detach(String(payload.threadId)));
     case "createTicket":
@@ -577,7 +584,7 @@ async function handleBoardAction(message) {
       return act(async () => {
         const thread = threadRecord(String(payload.threadId ?? ""));
         if (!thread) throw new Error("That thread is gone");
-        await store.createTicket({
+        const created = await store.createTicket({
           projectId: thread.projectId,
           title: thread.title,
           threadId: thread.id,
@@ -585,6 +592,7 @@ async function handleBoardAction(message) {
           kind: "story",
           checkStart: true,
         });
+        await autoMode.applyForThread(thread.id, { projectId: created.projectId ?? thread.projectId });
       });
     case "editTicket":
       return act(() => store.editTicket(String(payload.id), payload.fields ?? {}));

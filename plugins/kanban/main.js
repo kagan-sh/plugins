@@ -12,19 +12,24 @@ import { handlePageJob, startWeb } from "./web.js";
 import * as boardWeb from "./web-board.js";
 import * as listWeb from "./web-list.js";
 import * as supervisorWake from "./supervisor-wake.js";
+import * as autoMode from "./auto-mode.js";
 
 /** A thread a ticket's thread started joins that ticket, unless it is already on another. */
 export async function joinParentTicket(threadId) {
   // The attach is a read-check-write, so it belongs inside the write queue.
-  return store.serial(async () => {
+  const attached = await store.serial(async () => {
     const thread = await threads.get(threadId).catch(() => null);
-    if (!thread?.parentThreadId) return;
+    if (!thread?.parentThreadId) return null;
     const own = await store.ticketOfThread(threadId);
-    if (own) return;
+    if (own) return null;
     const parent = await store.ticketOfThread(thread.parentThreadId);
-    if (!parent || parent.stage === "done" || parent.proposed) return;
+    if (!parent || parent.stage === "done" || parent.proposed) return null;
     await store.attachInner(parent.id, threadId);
+    return { projectId: parent.projectId };
   });
+  if (!attached) return undefined;
+  // threads.setOption is an external RPC; run it after releasing the write queue.
+  return autoMode.applyForThread(threadId, { projectId: attached.projectId });
 }
 
 const errorText = (error) => error instanceof Error ? error.message : String(error);
@@ -62,6 +67,9 @@ export async function handleEvent(job) {
       return;
     }
     const changed = busy.record(job.type, job.threadId);
+    if (job.threadId && (job.type === "thread.stopped" || job.type === "thread.exited" || job.type === "thread.archived" || job.type === "thread.deleted")) {
+      autoMode.forgetThread(job.threadId);
+    }
     if (job.threadId) {
       await supervisorWake.handleThreadEvent({ type: job.type, threadId: job.threadId });
     }
@@ -104,6 +112,7 @@ export async function handleEvent(job) {
       if (job.threadId) await telemetry.recordTurnEvent(job.threadId, job.type, job.data ?? {});
     }
     if (job.type === "thread.created") await joinParentTicket(job.threadId);
+    if (job.type === "thread.started" && job.threadId) await autoMode.applyForThread(job.threadId);
     const turn = job.type === "thread.turn.started" || job.type === "thread.turn.ended";
     if (!turn || changed) store.touch();
   } catch (error) {

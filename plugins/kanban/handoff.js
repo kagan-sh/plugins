@@ -11,6 +11,7 @@ import * as handoffStore from "./store-handoff.js";
 import * as effects from "./effects.js";
 import * as telemetry from "./telemetry.js";
 import * as mode from "./mode.js";
+import * as autoMode from "./auto-mode.js";
 import * as gates from "./gates.js";
 import * as busy from "./busy.js";
 import * as github from "./github.js";
@@ -145,6 +146,10 @@ export async function spawnForTicket(ticket, options = {}) {
   const role = requestedRole === "implementer" || requestedRole === "backlog" ? "writer" : requestedRole;
   const rules = await store.boardRules(ticket.projectId);
   const profile = resolveRoleProfile(rules.roleProfiles, requestedRole);
+  const projectMode = await mode.getMode(ticket.projectId).catch(() => null);
+  const profileOptions = profile?.options ?? null;
+  const spawnOptions = autoMode.spawnOptions(projectMode, profileOptions);
+  const explicitMode = autoMode.hasExplicitSafeMode(profileOptions) ? String(profileOptions.mode).trim() : null;
   const program = String(profile?.program || settings().defaultProgram || "claude");
   const project = await threads.project(ticket.projectId);
   /** @type {import("kagan/threads").EnvironmentSpec} */
@@ -170,12 +175,13 @@ export async function spawnForTicket(ticket, options = {}) {
     projectId: ticket.projectId,
     program,
     ...(profile?.link ? { link: profile.link } : {}),
-    ...(profile?.options ? { options: { ...profile.options } } : {}),
+    ...(spawnOptions ? { options: spawnOptions } : {}),
     title,
     environment,
     metadata: {
       kanbanTicketId: ticket.id,
       kanbanTicketNumber: ticket.number,
+      ...(explicitMode ? { kanbanExplicitMode: explicitMode } : {}),
       persona: options.persona ?? null,
       role,
       hint: `Run kg kanban ticket show ${ticket.id} first; read its description and comments.`,

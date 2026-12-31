@@ -8,7 +8,9 @@ const { joinParentTicket, handleEvent } = await import("./main.js");
 const store = await import("./store.js");
 const mode = await import("./mode.js");
 const supervisorWake = await import("./supervisor-wake.js");
+const autoMode = await import("./auto-mode.js");
 const threads = await import("./test/support/kagan-threads.js");
+const host = await import("./test/support/kagan-host.js");
 await store.ready();
 
 async function project() {
@@ -135,4 +137,124 @@ test("ticket wakes ignore supervisor self-events and coalesce while the supervis
 
   await handleEvent({ type: "thread.waiting", threadId: supervisorId });
   assert.equal(threads.state.sent.length, 1, "later finish events do not double-wake");
+});
+
+test("thread.started applies safe mode=auto once to a worker attached in an auto-mode project", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  autoMode.resetAutoMode();
+  threads.state.optionCalls.length = 0;
+  host.state.logs.length = 0;
+  const projectId = await project();
+  const supervisorId = `thr_sup_${Math.random().toString(36).slice(2, 8)}`;
+  const workerId = `thr_worker_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(supervisorId, { projectId });
+  threads.addThread(workerId, { projectId });
+  const ticket = await store.createTicket({ projectId, title: "Auto mode worker", kind: "task" });
+  await store.attach(ticket.id, workerId);
+  await mode.setMode(projectId, { mode: "auto", supervisorThreadId: supervisorId, actorThreadId: null });
+
+  await handleEvent({ type: "thread.started", threadId: workerId });
+  await handleEvent({ type: "thread.started", threadId: workerId });
+  assert.deepEqual(threads.state.optionCalls, [{ id: workerId, key: "mode", value: "auto" }]);
+  assert.equal(threads.state.optionCalls.some(call => call.value === "approve_all"), false);
+  assert.ok(host.state.logs.some(entry => entry.level === "debug" && entry.message.includes(`Applied safe mode=auto to thread ${workerId}`)));
+});
+
+test("thread.started skips auto mode in manual and supervised projects and for the supervisor", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  autoMode.resetAutoMode();
+  threads.state.optionCalls.length = 0;
+  for (const boardMode of ["manual", "supervised"]) {
+    const projectId = await project();
+    const workerId = `thr_${boardMode}_${Math.random().toString(36).slice(2, 8)}`;
+    threads.addThread(workerId, { projectId });
+    const ticket = await store.createTicket({ projectId, title: `Board ${boardMode}`, kind: "task" });
+    await store.attach(ticket.id, workerId);
+    await mode.setMode(projectId, { mode: boardMode, actorThreadId: null });
+    await handleEvent({ type: "thread.started", threadId: workerId });
+  }
+
+  const autoProject = await project();
+  const supervisorId = `thr_sup_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(supervisorId, { projectId: autoProject });
+  const supervisorTicket = await store.createTicket({ projectId: autoProject, title: "Supervisor thread", kind: "task" });
+  await store.attach(supervisorTicket.id, supervisorId);
+  await mode.setMode(autoProject, { mode: "auto", supervisorThreadId: supervisorId, actorThreadId: null });
+  await handleEvent({ type: "thread.started", threadId: supervisorId });
+  assert.equal(threads.state.optionCalls.length, 0);
+});
+
+test("thread.started skips loose threads and orchestrator metadata before supervisorThreadId is stored", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  autoMode.resetAutoMode();
+  threads.state.optionCalls.length = 0;
+  const projectId = await project();
+  const looseId = `thr_loose_${Math.random().toString(36).slice(2, 8)}`;
+  const orchestratorId = `thr_orch_meta_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(looseId, { projectId });
+  threads.addThread(orchestratorId, { projectId, metadata: { kanbanRole: "supervisor", kanbanOrchestrator: true } });
+  await mode.setMode(projectId, { mode: "auto", supervisorThreadId: null, actorThreadId: null });
+  await handleEvent({ type: "thread.started", threadId: looseId });
+  await handleEvent({ type: "thread.started", threadId: orchestratorId });
+  assert.deepEqual(threads.state.optionCalls, []);
+});
+
+test("stop, exit, archive and delete forget a thread so restarts apply auto mode again", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  for (const event of ["thread.stopped", "thread.exited", "thread.archived", "thread.deleted"]) {
+    autoMode.resetAutoMode();
+    threads.state.optionCalls.length = 0;
+    const projectId = await project();
+    const workerId = `thr_${event.replace("thread.", "")}_${Math.random().toString(36).slice(2, 8)}`;
+    threads.addThread(workerId, { projectId, status: "idle" });
+    const ticket = await store.createTicket({ projectId, title: `Lifecycle ${event}`, kind: "task" });
+    await store.attach(ticket.id, workerId);
+    await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
+    await handleEvent({ type: "thread.started", threadId: workerId });
+    assert.equal(threads.state.optionCalls.length, 1);
+    assert.equal(autoMode.attemptedThreads().includes(workerId), true);
+    await handleEvent({ type: event, threadId: workerId });
+    assert.equal(autoMode.attemptedThreads().includes(workerId), false, `${event} forgets the thread`);
+    if (event !== "thread.deleted") {
+      await handleEvent({ type: "thread.started", threadId: workerId });
+      assert.equal(threads.state.optionCalls.length, 2, `${event} lets a restart apply auto mode again`);
+    }
+  }
+});
+
+test("joinParentTicket applies auto mode after the write queue releases", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  autoMode.resetAutoMode();
+  threads.state.optionCalls.length = 0;
+  const projectId = await project();
+  await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
+  const ticket = await store.createTicket({ projectId, title: "Parent auto", kind: "task" });
+  threads.addThread("thr_parent_auto", { projectId });
+  await store.attach(ticket.id, "thr_parent_auto");
+  threads.addThread("thr_child_auto", { projectId, parentThreadId: "thr_parent_auto" });
+  await joinParentTicket("thr_child_auto");
+  assert.equal((await store.ticketOfThread("thr_child_auto"))?.id, ticket.id);
+  assert.deepEqual(threads.state.optionCalls, [{ id: "thr_child_auto", key: "mode", value: "auto" }]);
+});
+
+test("thread.started tolerates a provider that rejects mode=auto and never throws", async (t) => {
+  t.after(() => {
+    threads.state.optionError = null;
+    autoMode.resetAutoMode();
+  });
+  autoMode.resetAutoMode();
+  threads.state.optionCalls.length = 0;
+  host.state.logs.length = 0;
+  const projectId = await project();
+  const workerId = `thr_reject_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(workerId, { projectId });
+  const ticket = await store.createTicket({ projectId, title: "Rejecting provider", kind: "task" });
+  await store.attach(ticket.id, workerId);
+  await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
+  threads.state.optionError = new Error("provider does not support mode=auto");
+
+  await handleEvent({ type: "thread.started", threadId: workerId });
+  assert.equal(threads.state.optionCalls.length, 0);
+  assert.ok(host.state.logs.some(entry => entry.level === "debug" && entry.message.includes("Couldn't apply mode=auto")));
+  assert.equal(host.state.logs.some(entry => entry.level === "error"), false);
 });
