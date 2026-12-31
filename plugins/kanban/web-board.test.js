@@ -8,6 +8,8 @@ register(new URL("./test/support/kagan-loader.mjs", import.meta.url).href);
 const manifest = JSON.parse(await readFile(new URL("./kagan.json", import.meta.url), "utf8"));
 const commandProgram = String(manifest.powers.run[0].program);
 const store = await import("./store.js");
+const mode = await import("./mode.js");
+const autoMode = await import("./auto-mode.js");
 const boardData = await import("./board-data.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
@@ -249,6 +251,30 @@ test("finishMove returns structured gate results and keeps a gate refusal inline
   assert.deepEqual(result.gates.map((check) => [check.gate, check.status]), [["ticket-shape", "fail"]]);
   assert.match(result.gates[0].detail, /Acceptance criteria/);
   assert.equal(result.state.data.tickets.find((item) => item.id === ticket.id).stage, "backlog");
+});
+
+test("board attach and createThreadTicket apply safe mode=auto in an auto-mode project", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  autoMode.resetAutoMode();
+  threads.state.optionCalls.length = 0;
+  const projectId = seedProject("prj_board_auto");
+  await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
+  threads.addThread("thr_board_attach", { projectId, title: "Attach via board" });
+  threads.addThread("thr_board_ticket", { projectId, title: "Thread ticket" });
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  await settle();
+  const ticket = await store.createTicket({ projectId, title: "Board attach auto", kind: "task" });
+  const attached = await web.handleBoardPage({ type: "action", name: "attach", payload: { ticketId: ticket.id, threadId: "thr_board_attach" } });
+  assert.equal(attached.ok, true);
+  assert.deepEqual(threads.state.optionCalls, [{ id: "thr_board_attach", key: "mode", value: "auto" }]);
+  await settle();
+  const created = await web.handleBoardPage({ type: "action", name: "createThreadTicket", payload: { threadId: "thr_board_ticket" } });
+  assert.equal(created.ok, true);
+  assert.deepEqual(threads.state.optionCalls, [
+    { id: "thr_board_attach", key: "mode", value: "auto" },
+    { id: "thr_board_ticket", key: "mode", value: "auto" },
+  ]);
 });
 
 test("finishMove runs a command gate once and returns each pass from the move endpoint", async () => {

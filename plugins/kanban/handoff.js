@@ -147,7 +147,9 @@ export async function spawnForTicket(ticket, options = {}) {
   const rules = await store.boardRules(ticket.projectId);
   const profile = resolveRoleProfile(rules.roleProfiles, requestedRole);
   const projectMode = await mode.getMode(ticket.projectId).catch(() => null);
-  const spawnOptions = autoMode.spawnOptions(projectMode, profile?.options ?? null);
+  const profileOptions = profile?.options ?? null;
+  const spawnOptions = autoMode.spawnOptions(projectMode, profileOptions);
+  const explicitMode = autoMode.hasExplicitSafeMode(profileOptions) ? String(profileOptions.mode).trim() : null;
   const program = String(profile?.program || settings().defaultProgram || "claude");
   const project = await threads.project(ticket.projectId);
   /** @type {import("kagan/threads").EnvironmentSpec} */
@@ -179,6 +181,7 @@ export async function spawnForTicket(ticket, options = {}) {
     metadata: {
       kanbanTicketId: ticket.id,
       kanbanTicketNumber: ticket.number,
+      ...(explicitMode ? { kanbanExplicitMode: explicitMode } : {}),
       persona: options.persona ?? null,
       role,
       hint: `Run kg kanban ticket show ${ticket.id} first; read its description and comments.`,

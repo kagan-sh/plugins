@@ -184,6 +184,59 @@ test("thread.started skips auto mode in manual and supervised projects and for t
   assert.equal(threads.state.optionCalls.length, 0);
 });
 
+test("thread.started skips loose threads and orchestrator metadata before supervisorThreadId is stored", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  autoMode.resetAutoMode();
+  threads.state.optionCalls.length = 0;
+  const projectId = await project();
+  const looseId = `thr_loose_${Math.random().toString(36).slice(2, 8)}`;
+  const orchestratorId = `thr_orch_meta_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(looseId, { projectId });
+  threads.addThread(orchestratorId, { projectId, metadata: { kanbanRole: "supervisor", kanbanOrchestrator: true } });
+  await mode.setMode(projectId, { mode: "auto", supervisorThreadId: null, actorThreadId: null });
+  await handleEvent({ type: "thread.started", threadId: looseId });
+  await handleEvent({ type: "thread.started", threadId: orchestratorId });
+  assert.deepEqual(threads.state.optionCalls, []);
+});
+
+test("stop, exit, archive and delete forget a thread so restarts apply auto mode again", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  for (const event of ["thread.stopped", "thread.exited", "thread.archived", "thread.deleted"]) {
+    autoMode.resetAutoMode();
+    threads.state.optionCalls.length = 0;
+    const projectId = await project();
+    const workerId = `thr_${event.replace("thread.", "")}_${Math.random().toString(36).slice(2, 8)}`;
+    threads.addThread(workerId, { projectId, status: "idle" });
+    const ticket = await store.createTicket({ projectId, title: `Lifecycle ${event}`, kind: "task" });
+    await store.attach(ticket.id, workerId);
+    await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
+    await handleEvent({ type: "thread.started", threadId: workerId });
+    assert.equal(threads.state.optionCalls.length, 1);
+    assert.equal(autoMode.attemptedThreads().includes(workerId), true);
+    await handleEvent({ type: event, threadId: workerId });
+    assert.equal(autoMode.attemptedThreads().includes(workerId), false, `${event} forgets the thread`);
+    if (event !== "thread.deleted") {
+      await handleEvent({ type: "thread.started", threadId: workerId });
+      assert.equal(threads.state.optionCalls.length, 2, `${event} lets a restart apply auto mode again`);
+    }
+  }
+});
+
+test("joinParentTicket applies auto mode after the write queue releases", async (t) => {
+  t.after(() => autoMode.resetAutoMode());
+  autoMode.resetAutoMode();
+  threads.state.optionCalls.length = 0;
+  const projectId = await project();
+  await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
+  const ticket = await store.createTicket({ projectId, title: "Parent auto", kind: "task" });
+  threads.addThread("thr_parent_auto", { projectId });
+  await store.attach(ticket.id, "thr_parent_auto");
+  threads.addThread("thr_child_auto", { projectId, parentThreadId: "thr_parent_auto" });
+  await joinParentTicket("thr_child_auto");
+  assert.equal((await store.ticketOfThread("thr_child_auto"))?.id, ticket.id);
+  assert.deepEqual(threads.state.optionCalls, [{ id: "thr_child_auto", key: "mode", value: "auto" }]);
+});
+
 test("thread.started tolerates a provider that rejects mode=auto and never throws", async (t) => {
   t.after(() => {
     threads.state.optionError = null;

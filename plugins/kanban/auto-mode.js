@@ -8,12 +8,24 @@ import { log as hostLog } from "kagan/host";
 
 export const SAFE_MODE_OPTION = "mode";
 export const SAFE_MODE_VALUE = "auto";
+export const MAX_ATTEMPTED = 512;
 
 // A profile can never smuggle a sandbox bypass through the automatic path.
 const UNSAFE_MODE_PATTERN = /approve[-_]?all|bypass|yolo|danger/i;
 
 function plainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function nonEmpty(value) {
+  return value !== undefined && value !== null && String(value).trim() !== "";
+}
+
+/** True when profile options declare a non-empty, safe explicit ACP mode. */
+export function hasExplicitSafeMode(options) {
+  if (!plainObject(options)) return false;
+  if (!nonEmpty(options.mode)) return false;
+  return !UNSAFE_MODE_PATTERN.test(String(options.mode));
 }
 
 /** @param {any} projectMode @param {any} threadId */
@@ -38,8 +50,7 @@ export function spawnOptions(projectMode, options) {
   if (!projectMode || projectMode.mode !== "auto") return base;
   const merged = base ?? {};
   const declared = merged.mode;
-  const hasMode = declared !== undefined && declared !== null && String(declared).trim() !== "";
-  if (!hasMode) {
+  if (!nonEmpty(declared)) {
     merged.mode = SAFE_MODE_VALUE;
   } else if (UNSAFE_MODE_PATTERN.test(String(declared))) {
     merged.mode = SAFE_MODE_VALUE;
@@ -47,23 +58,77 @@ export function spawnOptions(projectMode, options) {
   return merged;
 }
 
-async function defaultProjectOfThread(threadId) {
+function supervisorMetadata(metadata) {
+  if (!plainObject(metadata)) return false;
+  if (metadata.kanbanRole === "supervisor") return true;
+  if (metadata.kanbanOrchestrator === true || metadata.kanbanOrchestrator === "true") return true;
+  if (metadata.role === "supervisor") return true;
+  return false;
+}
+
+function explicitModeMetadata(metadata) {
+  if (!plainObject(metadata)) return false;
+  if (metadata.kanbanExplicitMode === true) return true;
+  return nonEmpty(metadata.kanbanExplicitMode);
+}
+
+async function defaultMetadataOfThread(threadId) {
+  if (typeof threads.metadata === "function") {
+    try {
+      const value = await threads.metadata(threadId);
+      if (plainObject(value)) return value;
+    } catch {
+      // Fall back to the thread record below.
+    }
+  }
+  const thread = await threads.get(threadId).catch(() => null);
+  return plainObject(thread?.metadata) ? thread.metadata : null;
+}
+
+async function defaultRoleOfThread(threadId) {
+  try {
+    const role = await store.threadRole(threadId);
+    return role == null ? null : String(role);
+  } catch {
+    return null;
+  }
+}
+
+async function defaultProjectOfThread(threadId, knownMetadata) {
   const ticket = await store.ticketOfThread(threadId).catch(() => null);
   if (ticket?.projectId) return String(ticket.projectId);
-  const thread = await threads.get(threadId).catch(() => null);
-  return thread?.projectId ? String(thread.projectId) : null;
+  // A spawned ticket thread carries its ticket id in metadata before attach commits.
+  // Loose user threads have neither and are never touched.
+  const metadata = knownMetadata === undefined ? await defaultMetadataOfThread(threadId) : knownMetadata;
+  if (supervisorMetadata(metadata)) return null;
+  const ticketId = metadata?.kanbanTicketId;
+  if (!nonEmpty(ticketId)) return null;
+  const claimed = await store.ticketRow(String(ticketId)).catch(() => null);
+  return claimed?.projectId ? String(claimed.projectId) : null;
 }
 
 /**
- * @param {{ getMode?: (projectId: string) => Promise<any>, projectOfThread?: (threadId: string) => Promise<string | null>, setOption?: ((threadId: string, key: string, value: string) => Promise<any>) | null, log?: (level: string, message: string) => void }} [deps]
+ * @param {{ getMode?: (projectId: string) => Promise<any>, projectOfThread?: (threadId: string, metadata?: any) => Promise<string | null>, metadataOfThread?: (threadId: string) => Promise<any>, roleOfThread?: (threadId: string) => Promise<string | null>, setOption?: ((threadId: string, key: string, value: string) => Promise<any>) | null, log?: (level: string, message: string) => void }} [deps]
  */
 export function createAutoMode(deps = {}) {
   const getMode = typeof deps.getMode === "function" ? deps.getMode : (projectId) => mode.getMode(projectId);
   const projectOfThread = typeof deps.projectOfThread === "function" ? deps.projectOfThread : defaultProjectOfThread;
+  const metadataOfThread = typeof deps.metadataOfThread === "function" ? deps.metadataOfThread : defaultMetadataOfThread;
+  const roleOfThread = typeof deps.roleOfThread === "function" ? deps.roleOfThread : defaultRoleOfThread;
   const injectedSetOption = Object.prototype.hasOwnProperty.call(deps, "setOption");
   const customSetOption = injectedSetOption && typeof deps.setOption === "function" ? deps.setOption : null;
   const log = typeof deps.log === "function" ? deps.log : (level, message) => hostLog(level, message);
   const attempted = new Set();
+
+  function rememberAttempt(id) {
+    if (attempted.has(id)) return;
+    attempted.add(id);
+    while (attempted.size > MAX_ATTEMPTED) {
+      const oldest = attempted.values().next().value;
+      if (oldest === undefined) break;
+      attempted.delete(oldest);
+    }
+  }
 
   function resolveSetOption() {
     if (injectedSetOption) return customSetOption;
@@ -77,12 +142,29 @@ export function createAutoMode(deps = {}) {
     const id = threadId === null || threadId === undefined ? "" : String(threadId);
     if (!id) return { applied: false, skipped: true, reason: "no-thread" };
     if (attempted.has(id)) return { applied: false, skipped: true, deduplicated: true, reason: "already-attempted", threadId: id };
+
+    let metadata = null;
+    try {
+      metadata = await metadataOfThread(id);
+    } catch (error) {
+      log("debug", `Couldn't read metadata for thread ${id}: ${error}`);
+    }
+    if (supervisorMetadata(metadata)) return { applied: false, skipped: true, reason: "supervisor", threadId: id };
+    let storedRole = null;
+    try {
+      storedRole = await roleOfThread(id);
+    } catch (error) {
+      log("debug", `Couldn't read role for thread ${id}: ${error}`);
+    }
+    if (storedRole === "supervisor") return { applied: false, skipped: true, reason: "supervisor", threadId: id };
+    if (explicitModeMetadata(metadata)) return { applied: false, skipped: true, reason: "explicit-mode", threadId: id };
+
     let projectId = options.projectId === null || options.projectId === undefined || options.projectId === ""
       ? null
       : String(options.projectId);
     if (!projectId) {
       try {
-        projectId = await projectOfThread(id);
+        projectId = await projectOfThread(id, metadata);
       } catch (error) {
         log("debug", `Couldn't find the project of thread ${id}: ${error}`);
         return { applied: false, failed: true, reason: "project-read-failed", threadId: id };
@@ -106,8 +188,10 @@ export function createAutoMode(deps = {}) {
       log("debug", `Thread ${id} skipped: this host does not expose threads.setOption`);
       return { applied: false, skipped: true, reason: "set-option-unavailable", projectId, threadId: id };
     }
-    // Mark before awaiting so concurrent events for the same thread cannot double-call.
-    attempted.add(id);
+    // Re-check after every await: a concurrent thread.started / ticket attach may have claimed the thread.
+    if (attempted.has(id)) return { applied: false, skipped: true, deduplicated: true, reason: "already-attempted", projectId, threadId: id };
+    // Mark before awaiting setOption so concurrent events for the same thread cannot double-call.
+    rememberAttempt(id);
     try {
       await setOption(id, SAFE_MODE_OPTION, SAFE_MODE_VALUE);
       log("debug", `Applied safe mode=${SAFE_MODE_VALUE} to thread ${id}`);
@@ -118,6 +202,12 @@ export function createAutoMode(deps = {}) {
     }
   }
 
+  function forgetThread(threadId) {
+    const id = threadId === null || threadId === undefined ? "" : String(threadId);
+    if (!id) return false;
+    return attempted.delete(id);
+  }
+
   function reset() {
     attempted.clear();
   }
@@ -126,7 +216,7 @@ export function createAutoMode(deps = {}) {
     return [...attempted];
   }
 
-  return { applyForThread, reset, attemptedThreads };
+  return { applyForThread, forgetThread, reset, attemptedThreads };
 }
 
 const defaultAutoMode = createAutoMode();
@@ -138,6 +228,10 @@ export async function applyForThread(threadId, options = {}) {
     hostLog("debug", `Auto mode application failed for ${threadId}: ${error}`);
     return { applied: false, failed: true, reason: "unexpected-error", error: String(error) };
   }
+}
+
+export function forgetThread(threadId) {
+  return defaultAutoMode.forgetThread(threadId);
 }
 
 export function resetAutoMode() {

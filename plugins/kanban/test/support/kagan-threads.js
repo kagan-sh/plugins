@@ -71,7 +71,8 @@ export async function list(options = {}) {
 }
 export async function spawn(options) {
   const id = `thr_${state.spawned.length + 1}`;
-  const thread = addThread(id, { projectId: options.projectId, title: options.title ?? id, status: "idle" });
+  const metadata = options.metadata && typeof options.metadata === "object" ? { ...options.metadata } : undefined;
+  const thread = addThread(id, { projectId: options.projectId, title: options.title ?? id, status: "idle", ...(metadata ? { metadata } : {}) });
   state.spawned.push({ id, options });
   return thread;
 }
@@ -116,8 +117,14 @@ export async function unarchive(id) {
 export async function remove(id) { state.threads.delete(id); }
 export async function setPinned(id, pinned) { (await get(id)).pinned = Boolean(pinned); }
 export async function rename(id, title) { (await get(id)).title = title; return get(id); }
-export async function metadata() { return null; }
-export async function setMetadata() {}
+export async function metadata(id) {
+  const thread = state.threads.get(id);
+  return thread?.metadata ?? null;
+}
+export async function setMetadata(id, value) {
+  const thread = await get(id);
+  thread.metadata = value && typeof value === "object" ? { ...value } : value;
+}
 export function addEvent(threadId, event = {}) {
   const list = state.eventsByThread.get(threadId) ?? [];
   const seq = event.seq ?? (list.reduce((max, item) => Math.max(max, Number(item.seq ?? 0)), 0) + 1);
