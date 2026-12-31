@@ -6,7 +6,8 @@ export function parse(argv) {
   const args = [];
   /** @type {Record<string, any>} */
   const flags = {};
-  const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit", "reason", "supervisor", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role-profiles", "role", "budget-tokens", "max-fix-rounds", "max-handoff-rollovers", "sha", "note", "verdict", "pr", "parent-ticket", "base", "notes", "head", "timeout-minutes"]);
+  const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit", "reason", "supervisor", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role-profiles", "role", "budget-tokens", "max-fix-rounds", "max-handoff-rollovers", "sha", "note", "verdict", "pr", "parent-ticket", "base", "notes", "head", "timeout-minutes", "footprint", "reconcile", "ticket"]);
+  const repeatable = new Set(["footprint"]);
   const bools = new Set(["json", "wont-do", "top", "bottom", "none", "override", "send", "help"]);
   for (let ix = 0; ix < argv.length; ix++) {
     const arg = argv[ix];
@@ -18,11 +19,14 @@ export function parse(argv) {
     }
     if (!arg.startsWith("--")) { args.push(arg); continue; }
     const key = arg.slice(2);
-    if (Object.hasOwn(flags, key)) throw new Error(`Repeated option ${arg}`);
+    if (Object.hasOwn(flags, key) && !repeatable.has(key)) throw new Error(`Repeated option ${arg}`);
     if (bools.has(key)) flags[key] = true;
     else if (values.has(key)) {
       if (argv[ix + 1] === undefined || argv[ix + 1].startsWith("--")) throw new Error(`${arg} needs a value`);
-      flags[key] = argv[++ix];
+      const value = argv[++ix];
+      if (repeatable.has(key) && Object.hasOwn(flags, key)) {
+        flags[key] = Array.isArray(flags[key]) ? [...flags[key], value] : [flags[key], value];
+      } else flags[key] = value;
     } else throw new Error(`Unknown option ${arg}`);
   }
   return { args, flags };

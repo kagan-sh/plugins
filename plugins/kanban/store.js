@@ -1,5 +1,5 @@
 // @ts-check
-import { KINDS, BUG_TEMPLATE, isGated, startProblem, newStartProblem, stageInvariantProblem, normalizeRoleProfiles } from "./rules.js";
+import { KINDS, BUG_TEMPLATE, isGated, startProblem, newStartProblem, stageInvariantProblem, normalizeRoleProfiles, normalizeFootprints } from "./rules.js";
 import * as gates from "./gates.js";
 import { migrate, query, run, transaction } from "kagan/database";
 import * as threads from "kagan/threads";
@@ -94,6 +94,10 @@ export const MIGRATIONS = [
   `ALTER TABLE ticket ADD COLUMN stack_parent_ticket_id TEXT REFERENCES ticket(id) ON DELETE SET NULL`,
   `ALTER TABLE ticket ADD COLUMN stack_base_branch TEXT`,
   `ALTER TABLE board_rules ADD COLUMN role_profiles_json TEXT`,
+  // Deterministic reconciler opt-in and coarse ticket write-scope tags.
+  `CREATE INDEX ticket_parent ON ticket(parent_id)`,
+  `ALTER TABLE board_rules ADD COLUMN reconcile INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE ticket ADD COLUMN footprints_json TEXT`,
 ];
 
 // A released version edited these two statements in place, so a board that opened before the
@@ -176,12 +180,19 @@ function parseJson(raw, fallback) {
   try { return JSON.parse(String(raw)); } catch { return fallback; }
 }
 
+function storedFootprints(raw) {
+  const parsed = parseJson(raw, null);
+  if (!Array.isArray(parsed)) return [];
+  try { return normalizeFootprints(parsed); } catch { return []; }
+}
+
 export function ticket(row) {
   return {
     id: String(row.id), projectId: String(row.project_id), number: Number(row.number), title: String(row.title), stage: String(row.stage),
     description: String(row.description), proposed: Boolean(row.proposed), pendingStage: row.pending_stage, pendingScope: row.pending_scope, parentId: row.parent_id, environmentId: row.environment_id,
     issue: row.issue_repo ? { repo: row.issue_repo, number: row.issue_number, url: row.issue_url } : null,
     kind: row.kind == null ? null : String(row.kind), resolution: row.resolution == null ? "done" : String(row.resolution),
+    footprints: storedFootprints(row.footprints_json),
     stageAt: row.stage_at == null ? null : Number(row.stage_at), rank: row.rank == null ? null : Number(row.rank),
     gates: parseJson(row.gates_json, null), budgetTokens: row.budget_tokens == null ? null : Number(row.budget_tokens),
     maxFixRounds: row.max_fix_rounds == null ? 2 : Number(row.max_fix_rounds),
@@ -332,6 +343,10 @@ export async function createTicketInner(input) {
   if (input.gates !== undefined) {
     statements.push({ sql: "UPDATE ticket SET gates_json = ? WHERE id = ?", params: [input.gates === null ? null : JSON.stringify(input.gates), id] });
   }
+  if (input.footprints !== undefined) {
+    const footprints = normalizeFootprints(input.footprints);
+    if (footprints.length) statements.push({ sql: "UPDATE ticket SET footprints_json = ? WHERE id = ?", params: [JSON.stringify(footprints), id] });
+  }
   for (const blockerId of input.blockerIds ?? []) {
     const blocker = await ticketRow(blockerId);
     if (blocker.projectId !== input.projectId) throw new Error("A blocker has to be a ticket in the same project");
@@ -433,6 +448,11 @@ export function editTicket(id, fields, options = {}) {
       }
       update.push("gates_json = ?");
       params.push(fields.gates === null ? null : JSON.stringify(fields.gates));
+    }
+    if (fields.footprints !== undefined) {
+      const footprints = normalizeFootprints(fields.footprints);
+      update.push("footprints_json = ?");
+      params.push(footprints.length ? JSON.stringify(footprints) : null);
     }
     params.push(id);
     await run(`UPDATE ticket SET ${update.join(", ")} WHERE id = ?`, params);
@@ -675,6 +695,7 @@ export function followupTicket(doneId, input = {}) {
       budgetTokens: input.budgetTokens,
       maxFixRounds: input.maxFixRounds,
       maxHandoffRollovers: input.maxHandoffRollovers,
+      footprints: input.footprints,
       actorThreadId: input.actorThreadId ?? null,
     });
   });
@@ -694,6 +715,8 @@ export async function recordVerdict(ticketId, input = {}) {
       number: ticket.number,
       title: ticket.title,
       verdict: result.verdict,
+      fixRounds: ticket.fixRounds,
+      maxFixRounds: ticket.maxFixRounds,
       actorThreadId: input.actorThreadId ?? input.threadId ?? null,
     });
   }
@@ -819,11 +842,18 @@ function validateRolloverConfig(config, partial = true) {
   return out;
 }
 
+function reconcileValue(value) {
+  if (value === undefined) return undefined;
+  if (value === true || value === 1 || value === "on" || value === "true" || value === "1") return true;
+  if (value === false || value === 0 || value === "off" || value === "false" || value === "0") return false;
+  throw new Error("Reconcile must be on or off");
+}
+
 export async function boardRules(projectId) {
   await ready();
-  const rows = await query("SELECT age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides, role_profiles_json FROM board_rules WHERE project_id = ?", [projectId]);
+  const rows = await query("SELECT age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides, role_profiles_json, reconcile FROM board_rules WHERE project_id = ?", [projectId]);
   if (!rows.length) return {
-    ageWarnDays: 14, wipLimit: null, gates: null,
+    ageWarnDays: 14, wipLimit: null, gates: null, reconcile: false,
     handoffWarnRatio: null, handoffTurnEndRatio: null, handoffHardRatio: null,
     handoffReserveTokens: null, handoffScope: null, handoffRoleOverrides: null, roleProfiles: null,
   };
@@ -831,6 +861,7 @@ export async function boardRules(projectId) {
   return {
     ageWarnDays: Number(row.age_warn_days), wipLimit: row.wip_limit == null ? null : Number(row.wip_limit),
     gates: parseJson(row.gates_json, null),
+    reconcile: Number(row.reconcile) === 1,
     handoffWarnRatio: row.handoff_warn_ratio == null ? null : Number(row.handoff_warn_ratio),
     handoffTurnEndRatio: row.handoff_turn_end_ratio == null ? null : Number(row.handoff_turn_end_ratio),
     handoffHardRatio: row.handoff_hard_ratio == null ? null : Number(row.handoff_hard_ratio),
@@ -850,8 +881,10 @@ export function setBoardRules(projectId, rules) {
         { ...(current.handoffRoleOverrides[role] ?? {}), ...(rules.handoffRoleOverrides[role] ?? {}) },
       ]))
       : rules.handoffRoleOverrides;
+    const reconcile = reconcileValue(rules.reconcile);
     const next = {
       ...current, ...rules,
+      ...(reconcile !== undefined ? { reconcile } : {}),
       ...(mergedRoleOverrides !== undefined ? { handoffRoleOverrides: mergedRoleOverrides } : {}),
       ...(rules.roleProfiles !== undefined ? { roleProfiles: normalizeRoleProfiles(rules.roleProfiles) } : {}),
     };
@@ -868,18 +901,19 @@ export function setBoardRules(projectId, rules) {
     const hard = merged.handoffHardRatio ?? 0.7;
     if (warn > turn || turn > hard) throw new Error("Handoff ratios must satisfy warn <= turn-end <= hard");
     await run(
-      `INSERT INTO board_rules (project_id, age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides, role_profiles_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO board_rules (project_id, age_warn_days, wip_limit, gates_json, handoff_warn_ratio, handoff_turn_end_ratio, handoff_hard_ratio, handoff_reserve_tokens, handoff_scope, handoff_role_overrides, role_profiles_json, reconcile)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(project_id) DO UPDATE SET age_warn_days = excluded.age_warn_days, wip_limit = excluded.wip_limit, gates_json = excluded.gates_json,
        handoff_warn_ratio = excluded.handoff_warn_ratio, handoff_turn_end_ratio = excluded.handoff_turn_end_ratio, handoff_hard_ratio = excluded.handoff_hard_ratio,
        handoff_reserve_tokens = excluded.handoff_reserve_tokens, handoff_scope = excluded.handoff_scope, handoff_role_overrides = excluded.handoff_role_overrides,
-       role_profiles_json = excluded.role_profiles_json`,
+       role_profiles_json = excluded.role_profiles_json, reconcile = excluded.reconcile`,
       [projectId, merged.ageWarnDays, merged.wipLimit,
         merged.gates === null || merged.gates === undefined ? null : JSON.stringify(merged.gates),
         merged.handoffWarnRatio ?? null, merged.handoffTurnEndRatio ?? null, merged.handoffHardRatio ?? null,
         merged.handoffReserveTokens ?? null, merged.handoffScope ?? null,
         merged.handoffRoleOverrides == null ? null : JSON.stringify(merged.handoffRoleOverrides),
-        merged.roleProfiles == null ? null : JSON.stringify(merged.roleProfiles)],
+        merged.roleProfiles == null ? null : JSON.stringify(merged.roleProfiles),
+        merged.reconcile ? 1 : 0],
     );
     touch();
     return merged;

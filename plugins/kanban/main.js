@@ -14,6 +14,7 @@ import * as boardWeb from "./web-board.js";
 import * as listWeb from "./web-list.js";
 import * as supervisorWake from "./supervisor-wake.js";
 import * as autoMode from "./auto-mode.js";
+import * as reconciler from "./reconciler.js";
 import { normalizeEventType } from "./events.js";
 
 /** A thread a ticket's thread started joins that ticket, unless it is already on another. */
@@ -61,6 +62,15 @@ async function evaluateForThread(threadId) {
   }
 }
 
+async function reconcileThread(threadId) {
+  if (!threadId) return;
+  try {
+    await reconciler.reconcileForThread(threadId);
+  } catch (error) {
+    log("warn", `Reconciler failed for thread ${threadId}: ${error}`);
+  }
+}
+
 export async function handleEvent(job) {
   try {
     const type = normalizeEventType(job.type);
@@ -97,6 +107,7 @@ export async function handleEvent(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
     if (type === "thread.waiting" && job.threadId) {
@@ -104,6 +115,7 @@ export async function handleEvent(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
     if (type === "thread.idle" && job.threadId) {
@@ -111,6 +123,7 @@ export async function handleEvent(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
     if (type === "thread.exited" && job.threadId) {

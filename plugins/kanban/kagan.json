@@ -50,10 +50,10 @@
     "commands": [
       { "name": "list", "usage": "list [--project <id>] [--json]" },
       { "name": "move", "usage": "move <backlog|in-progress|review|done> [ticket] [--wont-do] [--json]" },
-      { "name": "ticket", "usage": "ticket <add|new|show|attach|detach|remove|delete|edit|comment|parent|start|handoff|consolidate|rank|block|unblock|followup|verdict> ... [--json]" },
-      { "name": "rules", "usage": "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--handoff-{warn,turn-end,hard}-ratio <r>] [--handoff-scope <s>] [--role-profiles <json>] [--project <id>] [--json]" },
+      { "name": "ticket", "usage": "ticket <add|new|show|attach|detach|remove|delete|edit|comment|parent|start|handoff|consolidate|rank|block|unblock|followup|verdict> ... [--footprint <scope>] [--json]" },
+      { "name": "rules", "usage": "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--reconcile on|off] [--handoff-{warn,turn-end,hard}-ratio <r>] [--handoff-scope <s>] [--role-profiles <json>] [--project <id>] [--json]" },
       { "name": "repos", "usage": "repos <list|link|unlink|issues|import> [repo] [number] [--project <id>] [--query <text>] [--label <label>] [--assignee <login>] [--author <login>] [--json]" },
-      { "name": "brief", "usage": "brief [--project <id>] [--json]" },
+      { "name": "brief", "usage": "brief [--project <id>] [--ticket <ticket>] [--json]" },
       { "name": "mode", "usage": "mode [manual|supervised|auto] [--supervisor <thread-id|none>] [--reason <text>] [--project <id>] [--json]" },
       { "name": "stack", "usage": "stack <status|watch|link|verdict> [ticket] [verdict] [--project <id>] [--pr <n>] [--parent-ticket <t>] [--base <b>] [--head <sha>] [--timeout-minutes <n>] [--json]" }
     ]

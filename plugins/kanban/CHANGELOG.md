@@ -3,6 +3,22 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the plugin uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- Opt-in project rule `reconcile` (`kg kanban rules --reconcile on|off`, default `off`) and coarse ticket
+  write-scope tags (`ticket.footprints_json`, `ticket add/edit --footprint <scope>`).
+- Level-triggered deterministic reconciler (`reconciler.js`) active only in `auto` mode with
+  `reconcile: true`: WIP- and footprint-bounded Backlog admission with writer dispatch, gate-passing
+  In progress to Review with independent reviewer dispatch, bounded Review fix rounds seeded with the
+  reviewer verdict, and gate-passing Review to Done with immediate unblocked admission. Every side
+  effect is fenced by `mode_epoch` and recorded in `effect_ledger`.
+- Scoped O(1) ticket briefing `kg kanban brief --ticket <ref> --json` returning the target ticket,
+  immediate neighborhood, recent verdicts/comments, gate diagnostics, footprint collisions and active
+  thread telemetry.
+- Exception-only supervisor wakes under deterministic reconciliation, formatted to point at
+  `kg kanban brief --ticket #<n> --json`.
+
 ## 0.4.1 — 2026-12-24
 
 ### Added
