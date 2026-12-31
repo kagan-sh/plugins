@@ -341,3 +341,32 @@ test("budget-exhausted ticket in manual mode skips autonomous wrap-up", async ()
   const ledger = await effects.listEffects(ticket.id, "wrap-up");
   assert.equal(ledger.length, 0);
 });
+
+test("reviewer verdict attribution survives attaching another reviewer and a stage transition", async () => {
+  const projectId = await project();
+  const ticket = await worktreeTicket(projectId, { stage: "review" });
+  threads.addThread("thr_attr_rev1", { projectId });
+  await store.attach(ticket.id, "thr_attr_rev1", null, "reviewer");
+  threads.addThread("thr_attr_rev2", { projectId });
+  await store.attach(ticket.id, "thr_attr_rev2", null, "reviewer");
+  assert.equal(await store.threadRole("thr_attr_rev1"), "reviewer");
+  proc.reset();
+  proc.state.handler = (program, args) => {
+    if (program !== "git") return { exitCode: 1, stdout: "", stderr: "" };
+    if (args.join(" ") === "rev-parse --is-inside-work-tree") return { exitCode: 0, stdout: "true\n", stderr: "" };
+    if (args.join(" ") === "branch --show-current") return { exitCode: 0, stdout: "kanban/1\n", stderr: "" };
+    if (args.join(" ") === "rev-parse HEAD") return { exitCode: 0, stdout: "deadbeef\n", stderr: "" };
+    if (args.join(" ") === "status --porcelain") return { exitCode: 0, stdout: "", stderr: "" };
+    if (args.join(" ") === "log -1 --oneline") return { exitCode: 0, stdout: "deadbeef work\n", stderr: "" };
+    if (args[0] === "merge-base") return { exitCode: 0, stdout: "base1234\n", stderr: "" };
+    return { exitCode: 1, stdout: "", stderr: "" };
+  };
+  try {
+    await store.recordVerdict(ticket.id, { verdict: "APPROVE", threadId: "thr_attr_rev1", headSha: "deadbeef" });
+    await store.moveTicket(ticket.id, "in-progress");
+    assert.equal(threads.state.threads.get("thr_attr_rev1").archivedAt, 1);
+    assert.equal(await store.threadRole("thr_attr_rev1"), "reviewer");
+    await store.moveTicket(ticket.id, "review");
+    assert.equal((await store.moveTicket(ticket.id, "done")).stage, "done");
+  } finally { proc.reset(); }
+});

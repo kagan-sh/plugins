@@ -8,6 +8,7 @@ register(new URL("./test/support/kagan-loader.mjs", import.meta.url).href);
 const manifest = JSON.parse(await readFile(new URL("./kagan.json", import.meta.url), "utf8"));
 const commandProgram = String(manifest.powers.run[0].program);
 const store = await import("./store.js");
+const handoffStore = await import("./store-handoff.js");
 const mode = await import("./mode.js");
 const autoMode = await import("./auto-mode.js");
 const boardData = await import("./board-data.js");
@@ -296,5 +297,36 @@ test("finishMove runs a command gate once and returns each pass from the move en
     assert.equal(result.state.data.tickets.find((item) => item.id === ticket.id).stage, "in-progress");
   } finally {
     proc.reset();
+  }
+});
+
+test("a pending handoff move leaves the retired stage's threads live for the handoff", async () => {
+  const projectId = seedProject("prj_handoff_move");
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  const cases = [
+    { from: "in-progress", to: "review", role: "writer" },
+    { from: "review", to: "in-progress", role: "reviewer" },
+  ];
+  for (const [index, entry] of cases.entries()) {
+    const ticket = await store.createTicket({ projectId, title: `Handoff move ${index}`, kind: "task", stage: entry.from });
+    const threadId = `thr_handoff_move_${index}`;
+    threads.addThread(threadId, { projectId, title: threadId });
+    await store.attach(ticket.id, threadId, null, entry.role);
+    const result = await web.handleBoardPage({
+      type: "action",
+      name: "startHandoff",
+      payload: {
+        ticketId: ticket.id,
+        pendingMove: { id: ticket.id, stage: entry.to },
+        sourceThreadIds: [threadId],
+        persona: null,
+        prompt: "Go",
+      },
+    });
+    assert.equal(result.ok, true, result.error);
+    assert.equal((await store.ticketRow(ticket.id)).stage, entry.to);
+    assert.equal(threads.state.threads.get(threadId).archivedAt, null, `${entry.from}->${entry.to} keeps the ${entry.role} live`);
+    assert.equal((await handoffStore.readHandoff(ticket.id))?.status, "collecting");
   }
 });

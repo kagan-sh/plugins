@@ -87,9 +87,10 @@ test("consolidation waits for every source and starts one successor from all han
 test("a failed successor settle resumes the saved thread instead of spawning another", async () => {
   const ticket = await setup(["thr_src"]);
   threads.addThread("thr_next", { projectId: ticket.projectId, title: "Successor" });
-  await store.attach(ticket.id, "thr_next");
   await handoffStore.saveHandoffJob(ticket.id, { sourceThreadIds: ["thr_src"], baselines: { thr_src: 0 }, nextThreadId: "thr_next" }, "handing-off", null);
+  await store.attach(ticket.id, "thr_next");
   await handoffStore.addHandoffComment(ticket.id, "thr_src", null, HANDOFF);
+  assert.equal(threads.state.threads.get("thr_src").archivedAt, null, "the source is live before the handoff resumes");
   await handoff.startHandoff(ticket.id, { sourceThreadIds: ["thr_src"], persona: null });
   assert.equal(threads.state.spawned.length, 0);
   assert.equal(threads.state.threads.get("thr_src").archivedAt, 1);

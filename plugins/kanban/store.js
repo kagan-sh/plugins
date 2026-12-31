@@ -3,6 +3,7 @@ import { KINDS, BUG_TEMPLATE, isGated, startProblem, newStartProblem, stageInvar
 import * as gates from "./gates.js";
 import { migrate, query, run, transaction } from "kagan/database";
 import * as threads from "kagan/threads";
+import { log } from "kagan/host";
 import { stage, text, rankFor, rankOrder, failInterruptedHandoff, moveScope, pendingScopeProblem, linkProblem, backlogRank } from "./model.js";
 import { forgetFacts } from "./ticket-facts.js";
 import { emitTicketChange } from "./ticket-changes.js";
@@ -94,6 +95,8 @@ export const MIGRATIONS = [
   `ALTER TABLE ticket ADD COLUMN stack_parent_ticket_id TEXT REFERENCES ticket(id) ON DELETE SET NULL`,
   `ALTER TABLE ticket ADD COLUMN stack_base_branch TEXT`,
   `ALTER TABLE board_rules ADD COLUMN role_profiles_json TEXT`,
+  // Thread rows retired when a ticket changes stage stay for role attribution (review verdicts).
+  `ALTER TABLE ticket_thread ADD COLUMN archived_by_transition INTEGER NOT NULL DEFAULT 0`,
 ];
 
 // A released version edited these two statements in place, so a board that opened before the
@@ -347,7 +350,7 @@ export async function createTicketInner(input) {
     if (blocker.proposed) throw new Error("Accept a ticket before it can block another");
     statements.push({ sql: "INSERT INTO ticket_block (blocked_id, blocker_id) VALUES (?, ?)", params: [id, blocker.id] });
   }
-  if (input.threadId) statements.push({ sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0", params: [input.threadId, id, input.persona ?? null, roleValue(input.role) ?? "writer"] });
+  if (input.threadId) statements.push({ sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0, archived_by_transition = 0", params: [input.threadId, id, input.persona ?? null, roleValue(input.role) ?? "writer"] });
   await transaction(statements);
   touch();
   const created = await ticketRow(id);
@@ -363,51 +366,63 @@ export async function createTicketInner(input) {
   return created;
 }
 
-export function attach(id, threadId, persona = null, role = null) { return serial(() => attachInner(id, threadId, persona, role)); }
-export async function attachInner(id, threadId, persona = null, role = null) {
+export function attach(id, threadId, persona = null, role = null, options = {}) { return serial(() => attachInner(id, threadId, persona, role, options)); }
+export async function attachInner(id, threadId, persona = null, role = null, options = {}) {
   const t = await ticketRow(id);
   if (t.proposed || t.stage === "done") throw new Error("Accept or reopen the ticket before attaching a thread");
   const thread = await threads.get(threadId);
   if (thread.projectId !== t.projectId) throw new Error("Attach a thread from the same project as the ticket");
   const wantedRole = roleValue(role);
   const existing = await query("SELECT role FROM ticket_thread WHERE thread_id = ?", [threadId]);
-  const finalRole = wantedRole ?? (existing[0]?.role == null ? "writer" : String(existing[0]?.role));
+  const finalRole = wantedRole ?? (existing[0]?.role == null ? "writer" : String(existing[0].role));
+  const joinParentThreadId = options.joinParentThreadId == null ? null : String(options.joinParentThreadId);
   if (finalRole !== "reviewer") {
     const conflict = await activeWriterConflict(id, threadId);
-    if (conflict) throw new Error(`Single-active-writer invariant: ${conflict} is already writing on this ticket worktree (reviewers are exempt).`);
+    if (conflict && conflict !== joinParentThreadId) throw new Error(`Single-active-writer invariant: ${conflict} is already writing on this ticket worktree (reviewers are exempt).`);
   }
-  const superseded = await supersedeRole(id, threadId, finalRole);
-  const statements = [{
-    sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0",
+  // A child joining its parent's ticket overlaps the parent by design: it neither rotates
+  // the ticket's writer nor conflicts with the parent thread.
+  const superseded = joinParentThreadId ? { archive: [], detach: [] } : await planSupersededWriters(id, threadId, finalRole);
+  await transaction([{
+    sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0, archived_by_transition = 0",
     params: [threadId, id, persona, finalRole],
-  }];
-  for (const oldThreadId of superseded) {
-    statements.push({ sql: "DELETE FROM ticket_thread WHERE thread_id = ?", params: [oldThreadId] });
+  }]);
+  // Superseding runs after the new attachment commits: a failed archive leaves the new
+  // thread attached, and a failed attach never archives or detaches the old one.
+  for (const oldId of superseded.archive) {
+    try { await threads.archive(oldId); } catch (error) { log("warn", `Couldn't archive superseded thread ${oldId}: ${error}`); }
   }
-  await transaction(statements);
+  for (const oldId of superseded.detach) {
+    try { await run("DELETE FROM ticket_thread WHERE thread_id = ?", [oldId]); } catch (error) { log("warn", `Couldn't detach superseded thread ${oldId}: ${error}`); }
+  }
   touch();
 }
 
 /**
- * Archives and detaches earlier non-busy threads in a role when a new thread takes it over.
- * Returns the superseded thread ids to detach once the new attachment commits.
+ * Earlier non-busy writers a new writer takes over from. Reviewer rows stay on the ticket
+ * for verdict attribution. Returns archive/detach work to run once the new attach commits.
  */
-async function supersedeRole(ticketId, threadId, role) {
-  if (role !== "writer" && role !== "reviewer") return [];
+async function planSupersededWriters(ticketId, threadId, role) {
+  if (role !== "writer") return { archive: [], detach: [] };
   const links = await query("SELECT thread_id, role FROM ticket_thread WHERE ticket_id = ?", [ticketId]);
   const handoffSources = new Set((await query(
     "SELECT s.thread_id FROM handoff_source s JOIN handoff h ON h.ticket_id = s.ticket_id WHERE s.ticket_id = ?",
     [ticketId],
   )).map((row) => String(row.thread_id)));
   const candidates = links.filter((link) => String(link.thread_id) !== threadId && linkRole(link) === role);
-  if (!candidates.length) return [];
-  const read = await Promise.all(candidates.map((link) => readThread(String(link.thread_id))));
+  if (!candidates.length) return { archive: [], detach: [] };
+  const read = await Promise.all(candidates.map((link) => readThread(String(link.thread_id)).catch((error) => {
+    log("warn", `Couldn't read superseded thread ${link.thread_id}: ${error}`);
+    return undefined;
+  })));
+  const archive = [];
   const detach = [];
   for (let index = 0; index < candidates.length; index += 1) {
     const oldId = String(candidates[index].thread_id);
     // Handoff sources stay on the ticket until the handoff archives them under its own guards.
     if (handoffSources.has(oldId)) continue;
     const oldThread = read[index];
+    if (oldThread === undefined) continue;
     if (!oldThread) {
       detach.push(oldId);
       continue;
@@ -417,10 +432,10 @@ async function supersedeRole(ticketId, threadId, role) {
       continue;
     }
     if (busyThread(oldThread)) continue;
-    await threads.archive(oldId);
+    archive.push(oldId);
     detach.push(oldId);
   }
-  return detach;
+  return { archive, detach };
 }
 
 /** The role a thread holds on its ticket, or null when the thread is not attached. */
@@ -569,20 +584,20 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     }
     const links = await query("SELECT * FROM ticket_thread WHERE ticket_id = ?", [id]);
     const archive = [];
+    const retiredRole = wanted === "done" || options.deferArchive ? null : stageTransitionArchiveRole(t.stage, wanted);
+    const transitionMarked = retiredRole
+      ? links.filter((link) => linkRole(link) === retiredRole && String(link.thread_id) !== actorThreadId).map((link) => String(link.thread_id))
+      : [];
     if (wanted === "done") {
       // Read before writing anything: a failed read leaves the board as it was.
       const read = await Promise.all(links.map((link) => readThread(String(link.thread_id))));
       for (const thread of read) {
-        if (thread && thread.archivedAt === null) archive.push(thread.id);
+        if (thread && thread.archivedAt === null && !archive.includes(thread.id)) archive.push(thread.id);
       }
-    } else {
-      const retiredRole = stageTransitionArchiveRole(t.stage, wanted);
-      if (retiredRole) {
-        const candidates = links.filter((link) => linkRole(link) === retiredRole && String(link.thread_id) !== actorThreadId);
-        const read = await Promise.all(candidates.map((link) => readThread(String(link.thread_id))));
-        for (const thread of read) {
-          if (thread && thread.archivedAt === null) archive.push(thread.id);
-        }
+    } else if (transitionMarked.length) {
+      const read = await Promise.all(transitionMarked.map((threadId) => readThread(threadId)));
+      for (const thread of read) {
+        if (thread && thread.archivedAt === null) archive.push(thread.id);
       }
     }
     const now = Date.now();
@@ -597,6 +612,8 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
         { sql: "DELETE FROM kv WHERE key = ?", params: [`handoff-settle:${id}`] },
         { sql: "DELETE FROM effect_ledger WHERE ticket_id = ? AND kind IN ('settle', 'handoff', 'spawn', 'reparent', 'wrap-up')", params: [id] },
       );
+    } else if (transitionMarked.length) {
+      for (const threadId of transitionMarked) statements.push({ sql: "UPDATE ticket_thread SET archived_by_transition = 1 WHERE thread_id = ?", params: [threadId] });
     }
     const fixRound = t.stage === "review" && wanted === "in-progress";
     statements.push({ sql: `UPDATE ticket SET stage_at = CASE WHEN stage = ? THEN stage_at ELSE ? END, stage = ?, resolution = ?, pending_stage = NULL, pending_scope = NULL, fix_rounds = fix_rounds + ?, blocked_reason = CASE WHEN ? = 1 THEN NULL ELSE blocked_reason END, rank = CASE WHEN ? = 'backlog' AND rank IS NULL THEN (SELECT COALESCE(MAX(other.rank), 0) + 1 FROM ticket other WHERE other.project_id = ticket.project_id) ELSE rank END, updated_at = ? WHERE id = ?`, params: [wanted, now, wanted, kept, fixRound ? 1 : 0, options.override === true ? 1 : 0, wanted, now, id] });
@@ -614,6 +631,7 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
       if (!threadId) continue;
       failed.push(threadId);
       if (wanted === "done") await run("UPDATE ticket_thread SET archived_by_done = 0 WHERE thread_id = ?", [threadId]);
+      else await run("UPDATE ticket_thread SET archived_by_transition = 0 WHERE thread_id = ?", [threadId]);
     }
     touch();
     if (failed.length) {

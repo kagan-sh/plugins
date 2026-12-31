@@ -82,7 +82,8 @@ export async function board(projectIds, options = {}) {
   const threadById = await liveThreads(unique);
   const compact = Boolean(options.compact);
   const markedByDone = new Set(links.filter((link) => Number(link.archived_by_done) === 1).map((link) => String(link.thread_id)));
-  const missing = [...linkedIds].filter((id) => !threadById.has(id) && (compact ? !markedByDone.has(id) : true));
+  const markedByTransition = new Set(links.filter((link) => Number(link.archived_by_transition) === 1).map((link) => String(link.thread_id)));
+  const missing = [...linkedIds].filter((id) => !threadById.has(id) && !markedByTransition.has(id) && (compact ? !markedByDone.has(id) : true));
   let unknownIds = new Set();
   if (missing.length) {
     const loaded = await readLinked(missing);
@@ -190,7 +191,7 @@ export async function board(projectIds, options = {}) {
 export async function detail(id) {
   const own = await ticketRow(id);
   const [links, handoffs, sourceRows, blockRows, blockedRows, parentRow, childRows, rules] = await Promise.all([
-    query("SELECT thread_id, persona, role, archived_by_done FROM ticket_thread WHERE ticket_id = ?", [id]),
+    query("SELECT thread_id, persona, role, archived_by_done, archived_by_transition FROM ticket_thread WHERE ticket_id = ?", [id]),
     query("SELECT * FROM handoff WHERE ticket_id = ?", [id]),
     query("SELECT thread_id, comment_id FROM handoff_source WHERE ticket_id = ?", [id]),
     query("SELECT t.id, t.number, t.title, t.stage FROM ticket_block b JOIN ticket t ON t.id = b.blocker_id WHERE b.blocked_id = ?", [id]),
@@ -200,7 +201,8 @@ export async function detail(id) {
     boardRules(own.projectId),
   ]);
   const threadById = await liveThreads([own.projectId]);
-  const missing = links.map((link) => String(link.thread_id)).filter((id) => !threadById.has(id));
+  const markedByTransition = new Set(links.filter((link) => Number(link.archived_by_transition) === 1).map((link) => String(link.thread_id)));
+  const missing = links.map((link) => String(link.thread_id)).filter((id) => !threadById.has(id) && !markedByTransition.has(id));
   let unknownIds = new Set();
   if (missing.length) {
     const loaded = await readLinked(missing);

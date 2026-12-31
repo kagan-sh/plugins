@@ -305,3 +305,47 @@ test("a failed or corrupt kv value is reset, but a failed read is not invented",
   assert.equal(await store.kvGet("broken"), JSON.stringify({ fresh: true }));
   assert.deepEqual(await store.kvJson("missing", []), []);
 });
+
+test("attaching a new writer still succeeds when archiving the old writer fails", async () => {
+  const projectId = project();
+  const t = await store.createTicket({ projectId, title: "Attach archive failure", kind: "task", stage: "in-progress" });
+  threads.addThread("thr_attach_old", { projectId, status: "idle" });
+  threads.addThread("thr_attach_new", { projectId, status: "idle" });
+  await store.attach(t.id, "thr_attach_old", null, "writer");
+  threads.state.archiveError = new Error("the thread is busy");
+  try {
+    await store.attach(t.id, "thr_attach_new", null, "writer");
+  } finally {
+    threads.state.archiveError = null;
+  }
+  assert.equal(await store.threadRole("thr_attach_new"), "writer");
+  assert.equal(await store.threadRole("thr_attach_old"), null);
+  assert.equal(threads.state.threads.get("thr_attach_old").archivedAt, null);
+  const detail = await boardData.detail(t.id);
+  assert.deepEqual(detail.links.map((link) => link.threadId), ["thr_attach_new"]);
+  assert.deepEqual(detail.threads.map((thread) => thread.id), ["thr_attach_new"]);
+});
+
+test("attaching another reviewer keeps the earlier reviewer's role for prior verdicts", async () => {
+  const projectId = project();
+  const t = await store.createTicket({ projectId, title: "Two reviewers", kind: "task", stage: "review" });
+  threads.addThread("thr_reviewer_first", { projectId, status: "idle" });
+  threads.addThread("thr_reviewer_second", { projectId, status: "idle" });
+  await store.attach(t.id, "thr_reviewer_first", null, "reviewer");
+  await store.attach(t.id, "thr_reviewer_second", null, "reviewer");
+  assert.equal(await store.threadRole("thr_reviewer_first"), "reviewer");
+  assert.equal(await store.threadRole("thr_reviewer_second"), "reviewer");
+  assert.equal(threads.state.threads.get("thr_reviewer_first").archivedAt, null, "reviewers are not rotated");
+  const detail = await boardData.detail(t.id);
+  assert.deepEqual(detail.links.map((link) => link.threadId), ["thr_reviewer_first", "thr_reviewer_second"]);
+});
+
+test("a transition-archived reviewer keeps its role for verdict attribution", async () => {
+  const projectId = project();
+  const t = await store.createTicket({ projectId, title: "Rework reviewer", kind: "task", stage: "review" });
+  threads.addThread("thr_transition_reviewer", { projectId, status: "idle" });
+  await store.attach(t.id, "thr_transition_reviewer", null, "reviewer");
+  await store.moveTicket(t.id, "in-progress");
+  assert.equal(threads.state.threads.get("thr_transition_reviewer").archivedAt, 1);
+  assert.equal(await store.threadRole("thr_transition_reviewer"), "reviewer");
+});
