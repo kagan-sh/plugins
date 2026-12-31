@@ -212,38 +212,92 @@ async function checkCommand(ticket, spec) {
   return null;
 }
 
+async function runGateCheck(ticket, spec, options = {}) {
+  let problem = null;
+  if (spec.type === "ticket-shape") problem = startProblem(ticket);
+  else if (spec.type === "clean-worktree") problem = await checkCleanWorktree(ticket);
+  else if (spec.type === "unproven-completion") {
+    const comments = await query("SELECT body FROM comment WHERE ticket_id = ? ORDER BY created_at", [ticket.id]);
+    const unproven = unprovenCompletion(ticket, comments.map(row => String(row.body)));
+    if (unproven.length) problem = `Checked acceptance criteria need concrete evidence: ${unproven.map(item => `"${item}"`).join(", ")}`;
+  } else if (spec.type === "max-fix-rounds") {
+    const max = ticket.maxFixRounds ?? 2;
+    if ((ticket.fixRounds ?? 0) >= max) {
+      const actor = options.actorThreadId ?? null;
+      const supervisor = options.supervisorThreadId ?? null;
+      const canOverride = options.override === true && (actor === null || actor === supervisor);
+      if (!canOverride) problem = `Needs you: maximum fix rounds (${max}) reached. A person or the project supervisor can override with --override.`;
+    }
+  } else if (spec.type === "review-verdict") problem = await checkReviewVerdict(ticket);
+  else if (spec.type === "ci-green") problem = await checkCiGreen(ticket);
+  else if (spec.type === "command") problem = await checkCommand(ticket, spec);
+  else if (spec.type === "receipt") {
+    const result = await readReceipt(ticket, spec);
+    if (!result.ok) problem = result.error;
+  }
+  return problem ? String(problem) : null;
+}
+
+function evaluationKey(ticket, from, to, options = {}) {
+  return [ticket.id, from, to, options.actorThreadId ?? "", options.supervisorThreadId ?? "", options.override === true ? "1" : "0"].join("|");
+}
+
+/** @type {Map<string, { at: number, problem: string | null, checks: Array<{ gate: string, status: "pass" | "fail", detail: string | null }> }>} */
+const recentEvaluations = new Map();
+
+export function clearTransitionCache(ticketId = "") {
+  if (!ticketId) {
+    recentEvaluations.clear();
+    return;
+  }
+  const prefix = `${ticketId}|`;
+  for (const key of recentEvaluations.keys()) if (key.startsWith(prefix)) recentEvaluations.delete(key);
+}
+
+/**
+ * Structured gate run for a transition: one `{ gate, status, detail }` per configured gate.
+ * The result is cached briefly so the immediately following move does not run command gates twice.
+ */
+export async function evaluateTransition(ticket, from, to, options = {}) {
+  /** @type {Array<{ gate: string, status: "pass" | "fail", detail: string | null }>} */
+  const checks = [];
+  if (to === "done") {
+    const ceilingProblem = await stackCeilingProblem(ticket);
+    if (ceilingProblem) {
+      const problem = String(ceilingProblem);
+      const check = { gate: "stack-ceiling", status: /** @type {const} */ ("fail"), detail: problem };
+      recentEvaluations.set(evaluationKey(ticket, from, to, options), { at: Date.now(), problem, checks: [check] });
+      return { from, to, checks: [check], blocked: true, problem };
+    }
+  }
+  const gates = await getGates(ticket.projectId, ticket);
+  const list = gates[`${from}->${to}`] ?? [];
+  for (const spec of list) {
+    const problem = await runGateCheck(ticket, spec, options);
+    checks.push({ gate: spec.type, status: problem ? "fail" : "pass", detail: problem });
+  }
+  const failed = checks.find(check => check.status === "fail");
+  const problem = failed?.detail ?? null;
+  recentEvaluations.set(evaluationKey(ticket, from, to, options), { at: Date.now(), problem, checks });
+  return { from, to, checks, blocked: Boolean(failed), problem };
+}
+
 /** Run the configured gates for one transition. Returns the first refusal message or null. */
 export async function checkTransition(ticket, from, to, options = {}) {
+  const key = evaluationKey(ticket, from, to, options);
+  const cached = recentEvaluations.get(key);
+  if (cached && Date.now() - cached.at < 5000) {
+    recentEvaluations.delete(key);
+    return cached.problem;
+  }
   if (to === "done") {
     const ceilingProblem = await stackCeilingProblem(ticket);
     if (ceilingProblem) return ceilingProblem;
   }
-  const key = `${from}->${to}`;
   const gates = await getGates(ticket.projectId, ticket);
-  const list = gates[key] ?? [];
+  const list = gates[`${from}->${to}`] ?? [];
   for (const spec of list) {
-    let problem = null;
-    if (spec.type === "ticket-shape") problem = startProblem(ticket);
-    else if (spec.type === "clean-worktree") problem = await checkCleanWorktree(ticket);
-    else if (spec.type === "unproven-completion") {
-      const comments = await query("SELECT body FROM comment WHERE ticket_id = ? ORDER BY created_at", [ticket.id]);
-      const unproven = unprovenCompletion(ticket, comments.map(row => String(row.body)));
-      if (unproven.length) problem = `Checked acceptance criteria need concrete evidence: ${unproven.map(item => `"${item}"`).join(", ")}`;
-    } else if (spec.type === "max-fix-rounds") {
-      const max = ticket.maxFixRounds ?? 2;
-      if ((ticket.fixRounds ?? 0) >= max) {
-        const actor = options.actorThreadId ?? null;
-        const supervisor = options.supervisorThreadId ?? null;
-        const canOverride = options.override === true && (actor === null || actor === supervisor);
-        if (!canOverride) problem = `Needs you: maximum fix rounds (${max}) reached. A person or the project supervisor can override with --override.`;
-      }
-    } else if (spec.type === "review-verdict") problem = await checkReviewVerdict(ticket);
-    else if (spec.type === "ci-green") problem = await checkCiGreen(ticket);
-    else if (spec.type === "command") problem = await checkCommand(ticket, spec);
-    else if (spec.type === "receipt") {
-      const result = await readReceipt(ticket, spec);
-      if (!result.ok) problem = result.error;
-    }
+    const problem = await runGateCheck(ticket, spec, options);
     if (problem) return problem;
   }
   return null;

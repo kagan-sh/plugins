@@ -8,6 +8,8 @@ import { applyPendingFocus, button, captureFocus, el, menuControl, restoreFocus,
 import { cardSignature, renderCard } from "./cards-view.js";
 import { renderForm, requestIssues } from "./forms-view.js";
 import { renderTicketView } from "./ticket-view.js";
+import { renderOrchestratorFooter } from "./orchestrator-footer.js";
+import { applyGateResponse, beginGateTransition } from "./gate-transition.js";
 
 const root = /** @type {HTMLElement} */ (document.getElementById("app"));
 
@@ -65,6 +67,12 @@ const ui = {
   returnTicketId: null,
   view: null,
   waiting: [],
+  orchestratorOpen: false,
+  orchestratorSetupOpen: false,
+  orchestratorDraft: "",
+  orchestratorSending: false,
+  orchestratorError: "",
+  transition: null,
 };
 
 const nodes = { search: null, composer: null };
@@ -228,13 +236,27 @@ function ensureShell() {
   }
   const newTicketRow = el("div", "new-ticket-row");
   const importButton = textButton({ id: "import-issue", label: "Import issue", onClick: () => openImportForm() });
-  const shell = { toolbar, content, formWrap, boardHost, columns, states, newTicketRow, importButton, looseNode: null };
+  const footer = el("div", "board-footer");
+  footer.id = "board-footer";
+  const shell = { toolbar, content, formWrap, boardHost, columns, states, newTicketRow, importButton, looseNode: null, footer };
   for (const child of [...root.children]) {
     if (!child.classList.contains("error-banner") && !child.classList.contains("note-banner")) child.remove();
   }
-  root.append(toolbar, content);
+  root.append(toolbar, content, footer);
   ui.shell = shell;
   return shell;
+}
+
+/** @param {any} shell */
+function syncFooter(shell) {
+  const node = renderOrchestratorFooter(ctx);
+  if (!node) {
+    shell.footer.replaceChildren();
+    shell.footer.hidden = true;
+    return;
+  }
+  shell.footer.hidden = false;
+  shell.footer.replaceChildren(node);
 }
 
 function syncColumnState(state, stage, view) {
@@ -357,6 +379,7 @@ function syncShell(view) {
   syncLoose(shell, view.loose);
   for (const stage of STAGES) syncColumnState(shell.states.get(stage), stage, view);
   syncComposerRow(shell, needle);
+  syncFooter(shell);
 }
 
 function renderDialogOverlay() {
@@ -615,6 +638,8 @@ function buildToolbarControls() {
     ui.menu = null;
     ui.form = null;
     ui.jumpIndex = -1;
+    ui.transition = null;
+    ui.orchestratorError = "";
     void sendAction("selectProject", { projectId: select.value });
   });
   fragment.append(select);
@@ -831,8 +856,29 @@ function finishMove(ticketId, stage, resolution) {
   ui.dialog = null;
   if (ui.dialogReturnFocusId) ui.pendingFocusId = ui.dialogReturnFocusId;
   ui.dialogReturnFocusId = null;
+  const ticket = findTicket(ticketId) ?? (snapshot?.ticket && snapshot.ticket.id === ticketId ? snapshot.ticket : null);
+  const from = ticket?.stage ?? null;
+  if (snapshot && ticket && from && from !== stage) {
+    ui.transition = beginGateTransition(snapshot, ticket, from, stage, resolution ?? "done");
+  } else {
+    ui.transition = null;
+  }
   render();
-  void sendAction("finishMove", { id: ticketId, stage, resolution });
+  void finishMoveRequest(ticketId, stage, resolution, ui.transition);
+}
+
+/** @param {string} ticketId @param {string} stage @param {string | undefined} resolution @param {any} active */
+async function finishMoveRequest(ticketId, stage, resolution, active) {
+  const response = await sendAction("finishMove", { id: ticketId, stage, resolution });
+  if (!active || ui.transition !== active) return;
+  if (response && response.ok) {
+    ui.transition = applyGateResponse(active, response);
+  } else if (response && response.blocked) {
+    ui.transition = applyGateResponse(active, response);
+  } else {
+    ui.transition = null;
+  }
+  render();
 }
 
 /** @param {any} ticket @param {string} stage @param {string} [resolution] */
@@ -1366,6 +1412,14 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && ui.form && !ui.menu && !ui.dialog) {
     event.preventDefault();
     closeForm();
+    return;
+  }
+  if (event.key === "Escape" && ui.orchestratorOpen && !ui.menu && !ui.dialog) {
+    event.preventDefault();
+    ui.orchestratorOpen = false;
+    ui.orchestratorSetupOpen = false;
+    ui.pendingFocusId = "orchestrator-toggle";
+    render();
     return;
   }
   if (ui.dialog || ui.form || ui.menu) return;

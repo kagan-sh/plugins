@@ -6,6 +6,9 @@ import { log } from "kagan/host";
 import { backlogRank, descriptionPreview, handoffSources } from "./model.js";
 import { boardRules, handoffRecord, readThread, ready, ticket, ticketRow } from "./store.js";
 import { pruneFacts, ticketFacts } from "./ticket-facts.js";
+import * as mode from "./mode.js";
+import * as busy from "./busy.js";
+import { foldThreadMessages, supervisorLiveState } from "./ui-model.js";
 
 const THREAD_FIELDS = ["id", "projectId", "title", "status", "pinned", "lastReadAt", "latestAttentionAt", "updatedAt", "agent", "indicator", "indicatorLabel"];
 
@@ -132,7 +135,7 @@ export async function board(projectIds, options = {}) {
       const item = {
         id: t.id, projectId: t.projectId, number: t.number, title: t.title, stage: t.stage,
         proposed: t.proposed, pendingStage: t.pendingStage, parentId: t.parentId, issue: t.issue,
-        kind: t.kind, resolution: t.resolution, stageAt: t.stageAt, rank: t.rank, updatedAt,
+        kind: t.kind, resolution: t.resolution, stageAt: t.stageAt, rank: t.rank, updatedAt, gates: t.gates,
         fixRounds: t.fixRounds, handoffRollovers: t.handoffRollovers, maxFixRounds: t.maxFixRounds, maxHandoffRollovers: t.maxHandoffRollovers,
         tokensUsed: t.tokensUsed, budgetTokens: t.budgetTokens, budgetLimited: t.budgetLimited, blockedReason: t.blockedReason,
         threads: live, archivedByDone: archivedMarks, threadsUnknown,
@@ -268,5 +271,74 @@ export async function detail(id) {
     stageHistory: stageHistory.map(row => ({ stage: String(row.stage), resolution: String(row.resolution), at: Number(row.at) })),
     handoffSources: handoffSources(found),
   };
+}
+
+/** Empty orchestrator state for boards with no project selected yet. */
+export function emptyOrchestrator(projectId = null) {
+  return {
+    projectId,
+    mode: "manual",
+    modeEpoch: 0,
+    supervisorThreadId: null,
+    supervisorState: "stopped",
+    supervisor: null,
+    threads: [],
+    messages: [],
+    error: "",
+  };
+}
+
+/**
+ * Project orchestrator view: mode, attached supervisor thread, candidate project threads and recent chat.
+ * Candidate threads come from the visible board data so reading this adds no extra host list call.
+ * @param {string | null} projectId
+ * @param {{ tickets?: any[], loose?: any[] }} [data]
+ */
+export async function orchestrator(projectId, data = {}) {
+  if (!projectId) return emptyOrchestrator(null);
+  await ready();
+  const current = await mode.getMode(projectId);
+  const byId = new Map();
+  /** @type {Array<{ id: string, title: string, status: string }>} */
+  const candidates = [];
+  const add = (thread) => {
+    if (!thread) return;
+    const id = String(thread.id ?? "");
+    if (!id || byId.has(id)) return;
+    if (thread.projectId && String(thread.projectId) !== String(projectId)) return;
+    byId.set(id, thread);
+    candidates.push({ id, title: String(thread.title ?? id), status: String(thread.status ?? "") });
+  };
+  for (const thread of data?.loose ?? []) add(thread);
+  for (const item of data?.tickets ?? []) for (const thread of item.threads ?? []) add(thread);
+  const result = {
+    ...emptyOrchestrator(projectId),
+    mode: current.mode,
+    modeEpoch: current.modeEpoch,
+    supervisorThreadId: current.supervisorThreadId,
+    threads: candidates,
+  };
+  if (!current.supervisorThreadId) return result;
+  try {
+    const thread = await threads.get(current.supervisorThreadId);
+    const state = supervisorLiveState(thread, busy.isBusy(current.supervisorThreadId));
+    result.supervisor = {
+      id: String(thread.id),
+      title: String(thread.title ?? thread.id),
+      status: String(thread.status ?? ""),
+      state,
+      agent: thread.agent ?? null,
+      updatedAt: Number(thread.updatedAt ?? 0),
+    };
+    result.supervisorState = state;
+    const events = await threads.events(current.supervisorThreadId, { limit: 160, order: "desc" }).catch(() => []);
+    result.messages = foldThreadMessages(events, 20);
+    if (!candidates.some((item) => item.id === String(thread.id))) {
+      candidates.unshift({ id: String(thread.id), title: result.supervisor.title, status: result.supervisor.status });
+    }
+  } catch (error) {
+    result.error = `Couldn't read the orchestrator thread: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  return result;
 }
 

@@ -1,0 +1,221 @@
+// @ts-check
+import test from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+
+let sequence = 0;
+const moduleUrl = (name) => `${new URL(name, import.meta.url).href}?test=${++sequence}`;
+
+function setupDom(width = 1024) {
+  const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: "https://example.test/" });
+  const { window } = dom;
+  Object.defineProperty(window, "innerWidth", { value: width, configurable: true, writable: true });
+  const globals = [
+    "window", "document", "HTMLElement", "Element", "HTMLInputElement", "HTMLTextAreaElement",
+    "HTMLButtonElement", "HTMLSelectElement", "KeyboardEvent", "Event", "CustomEvent", "Node",
+    "DocumentFragment", "MouseEvent",
+  ];
+  for (const key of globals) globalThis[/** @type {keyof typeof globalThis} */ (key)] = key === "window" ? window : window[key];
+  return { dom, window, document: window.document };
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function thread(id, projectId, extra = {}) {
+  return {
+    id, projectId, title: `Thread ${id}`, status: "idle", visibility: "visible", pinned: false,
+    lastReadAt: 0, latestAttentionAt: 0, archivedAt: null, createdAt: 1, updatedAt: 1, ...extra,
+  };
+}
+
+function ticket(id, number, extra = {}) {
+  return {
+    id, projectId: "prj_1", number, title: `Ticket ${number}`, stage: "backlog", description: "",
+    kind: "task", resolution: "done", proposed: false, pendingStage: null, parentId: null,
+    issue: null, handoff: null, threads: [], links: [], archivedByDone: [], blockedBy: [], blocks: [],
+    rank: number, createdAt: 1, updatedAt: 1, stageAt: 1, ...extra,
+  };
+}
+
+function boardState(overrides = {}) {
+  const t1 = ticket("tkt_1", 1, { title: "One", rank: 1 });
+  return {
+    rev: 1, busy: false, error: "", note: "", projects: [{ id: "prj_1", name: "One" }],
+    projectId: "prj_1", shown: [], looseOpen: false,
+    data: { tickets: [t1], loose: [thread("thr_other", "prj_1", { title: "Other" })] },
+    rules: { prj_1: { ageWarnDays: 14, wipLimit: null } },
+    gates: { prj_1: { "backlog->in-progress": [{ type: "ticket-shape" }, { type: "clean-worktree" }] } },
+    orchestrator: {
+      projectId: "prj_1", mode: "supervised", modeEpoch: 3, supervisorThreadId: "thr_sup",
+      supervisorState: "active",
+      supervisor: { id: "thr_sup", title: "Orchestrator", status: "active", state: "active", updatedAt: 1 },
+      threads: [{ id: "thr_sup", title: "Orchestrator", status: "active" }, { id: "thr_other", title: "Other", status: "idle" }],
+      messages: [{ id: "m1", role: "assistant", text: "Watching the board", at: 1000 }],
+      error: "",
+    },
+    repos: [], ticketId: null, ticket: null, briefing: null, seenAt: 0, pulls: [], pullsError: null,
+    ticketRepos: [], changes: [], prepared: null, requestedMove: null, requestedStart: null, ...overrides,
+  };
+}
+
+async function mountBoard(t, initial, respond, width = 1024) {
+  const env = setupDom(width);
+  const actions = [];
+  env.window.kagan = {
+    request(message) {
+      if (message.type === "boot" || message.type === "state") return Promise.resolve({ state: initial });
+      actions.push(message);
+      return Promise.resolve(respond ? respond(message) : { ok: true });
+    },
+    post() {},
+  };
+  await import(moduleUrl("./board.js"));
+  await flush();
+  t.after(() => env.dom.window.close());
+  return { ...env, root: env.document.getElementById("app"), actions, last: () => actions.at(-1) };
+}
+
+function dragStart(el) {
+  const event = new Event("dragstart", { bubbles: true, cancelable: true });
+  const dataTransfer = { data: {}, setData(key, value) { this.data[key] = value; }, effectAllowed: "", dropEffect: "" };
+  Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+  el.dispatchEvent(event);
+}
+
+function dragOver(el, y) {
+  const event = new Event("dragover", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clientY", { value: y });
+  Object.defineProperty(event, "dataTransfer", { value: { dropEffect: "" } });
+  el.dispatchEvent(event);
+}
+
+function drop(el, y) {
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clientY", { value: y });
+  el.dispatchEvent(event);
+}
+
+test("orchestrator footer collapses, expands, sends chat and supports shortcuts", async (t) => {
+  const { root, document, window, actions, last } = await mountBoard(t, boardState());
+  const footer = root.querySelector(".orchestrator-footer");
+  assert.ok(footer);
+  assert.equal(footer.querySelector(".orchestrator-dot")?.dataset.state, "active");
+  assert.equal(footer.querySelector(".orchestrator-state")?.textContent, "Active");
+  assert.equal(footer.querySelector(".orchestrator-mode-badge")?.textContent, "supervised");
+  assert.match(footer.querySelector(".orchestrator-title")?.textContent ?? "", /Orchestrator/);
+  const toggle = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-toggle"));
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(document.getElementById("orchestrator-drawer"), null);
+
+  toggle.click();
+  await flush();
+  assert.equal(document.getElementById("orchestrator-toggle")?.getAttribute("aria-expanded"), "true");
+  const drawer = document.getElementById("orchestrator-drawer");
+  assert.ok(drawer);
+  const log = drawer.querySelector(".orchestrator-chat");
+  assert.equal(log?.getAttribute("role"), "log");
+  assert.equal(log?.getAttribute("aria-live"), "polite");
+  assert.match(drawer.textContent ?? "", /Watching the board/);
+
+  const input = /** @type {HTMLTextAreaElement} */ (document.getElementById("orchestrator-input"));
+  input.value = "Hello from the board";
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+  assert.equal(actions.some((action) => action.name === "sendOrchestrator"), false);
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await flush();
+  assert.equal(last()?.name, "sendOrchestrator");
+  assert.equal(last()?.payload.message, "Hello from the board");
+
+  const freshInput = /** @type {HTMLTextAreaElement} */ (document.getElementById("orchestrator-input"));
+  freshInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await flush();
+  assert.equal(document.getElementById("orchestrator-drawer"), null);
+  assert.equal(document.getElementById("orchestrator-toggle")?.getAttribute("aria-expanded"), "false");
+});
+
+test("orchestrator setup switches mode, attaches a thread and starts a new thread", async (t) => {
+  const { root, document, window, actions, last } = await mountBoard(t, boardState());
+  const setupButton = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-setup"));
+  setupButton.click();
+  await flush();
+  assert.ok(document.getElementById("orchestrator-setup-panel"));
+  assert.equal(document.getElementById("orchestrator-mode:supervised")?.getAttribute("aria-pressed"), "true");
+  const auto = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-mode:auto"));
+  auto.click();
+  await flush();
+  assert.equal(last()?.name, "setMode");
+  assert.equal(last()?.payload.mode, "auto");
+
+  const select = /** @type {HTMLSelectElement} */ (document.getElementById("orchestrator-thread-select"));
+  select.value = "thr_other";
+  select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await flush();
+  assert.equal(last()?.name, "attachSupervisor");
+  assert.equal(last()?.payload.threadId, "thr_other");
+
+  const start = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-start"));
+  start.click();
+  await flush();
+  assert.equal(last()?.name, "startOrchestrator");
+  assert.ok(root.querySelector(".orchestrator-footer"));
+  assert.ok(actions.some((action) => action.name === "setMode"));
+});
+
+test("moving a card shows running gates, then the blocked result and its detail", async (t) => {
+  const { root, actions } = await mountBoard(t, boardState(), (message) => {
+    if (message.name !== "finishMove") return { ok: true };
+    return {
+      ok: false,
+      blocked: true,
+      error: "Acceptance criteria missing",
+      gates: [
+        { gate: "ticket-shape", status: "fail", detail: "Acceptance criteria missing" },
+        { gate: "clean-worktree", status: "pass", detail: null },
+      ],
+    };
+  });
+  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  assert.ok(card);
+  dragStart(card);
+  const column = root.querySelector('[data-column="in-progress"]');
+  dragOver(column, 50);
+  drop(column, 50);
+  const running = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
+  assert.ok(running);
+  assert.equal(running.dataset.state, "running");
+  assert.equal(running.getAttribute("aria-live"), "polite");
+  assert.match(running.textContent ?? "", /Checking gates: Backlog → In progress/);
+  assert.deepEqual([...running.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["running", "running"]);
+  await flush();
+  assert.equal(actions.at(-1)?.name, "finishMove");
+  const blocked = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
+  assert.equal(blocked?.dataset.state, "blocked");
+  assert.match(blocked?.textContent ?? "", /Gates blocked: Backlog → In progress/);
+  assert.match(blocked?.textContent ?? "", /Acceptance criteria missing/);
+  assert.deepEqual([...blocked.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["fail", "pass"]);
+  assert.equal(blocked.querySelector(".gate-check[data-status=fail] .gate-status-word")?.textContent, "Blocked");
+});
+
+test("a passed gate run marks the transition passed", async (t) => {
+  const { root } = await mountBoard(t, boardState(), (message) => {
+    if (message.name !== "finishMove") return { ok: true };
+    return {
+      ok: true,
+      gates: [
+        { gate: "ticket-shape", status: "pass", detail: null },
+        { gate: "clean-worktree", status: "pass", detail: null },
+      ],
+    };
+  });
+  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  dragStart(card);
+  const column = root.querySelector('[data-column="in-progress"]');
+  dragOver(column, 50);
+  drop(column, 50);
+  await flush();
+  const passed = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
+  assert.equal(passed?.dataset.state, "passed");
+  assert.match(passed?.textContent ?? "", /Gates passed: Backlog → In progress/);
+  assert.deepEqual([...passed.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["pass", "pass"]);
+});

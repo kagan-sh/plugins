@@ -2,8 +2,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
+import { readFile } from "node:fs/promises";
 
 register(new URL("./test/support/kagan-loader.mjs", import.meta.url).href);
+const manifest = JSON.parse(await readFile(new URL("./kagan.json", import.meta.url), "utf8"));
+const commandProgram = String(manifest.powers.run[0].program);
 const store = await import("./store.js");
 const boardData = await import("./board-data.js");
 const threads = await import("./test/support/kagan-threads.js");
@@ -176,4 +179,96 @@ test("a waiting title is added to its own project and leaves the last error on s
   assert.equal((await boardData.board([projectId], { compact: true })).tickets.some((ticket) => ticket.title === "Waited"), true);
   const direct = await act("createTicket", { title: "Direct", projectId: otherId, waited: false });
   assert.equal(direct.state.error, "");
+});
+
+test("orchestrator state exposes mode, supervisor and recent messages, and sends chat messages", async () => {
+  const projectId = seedProject("prj_orch");
+  panel.reset();
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  threads.addThread("thr_orch", { projectId, title: "Orchestrator", status: "idle" });
+  threads.addEvent("thr_orch", { type: "message", data: { role: "user", text: "Check the board", messageId: "u1" }, at: 1000 });
+  threads.addEvent("thr_orch", { type: "message", data: { role: "agent", text: "All ", messageId: "a1" }, at: 2000 });
+  threads.addEvent("thr_orch", { type: "message", data: { role: "agent", text: "good", messageId: "a1" }, at: 3000 });
+  const set = await web.handleBoardPage({ type: "action", name: "setMode", payload: { projectId, mode: "supervised" } });
+  assert.equal(set.ok, true);
+  assert.equal(set.state.orchestrator.mode, "supervised");
+  const attached = await web.handleBoardPage({ type: "action", name: "attachSupervisor", payload: { projectId, threadId: "thr_orch" } });
+  assert.equal(attached.ok, true);
+  assert.equal(attached.state.orchestrator.supervisorThreadId, "thr_orch");
+  assert.equal(attached.state.orchestrator.supervisor.title, "Orchestrator");
+  assert.equal(attached.state.orchestrator.supervisorState, "idle");
+  assert.deepEqual(attached.state.orchestrator.messages.map((message) => [message.role, message.text]), [
+    ["user", "Check the board"],
+    ["assistant", "All good"],
+  ]);
+  const sent = await web.handleBoardPage({ type: "action", name: "sendOrchestrator", payload: { projectId, message: "Next thing" } });
+  assert.equal(sent.ok, true);
+  assert.deepEqual(threads.state.sent.at(-1), { id: "thr_orch", text: "Next thing" });
+  const detached = await web.handleBoardPage({ type: "action", name: "attachSupervisor", payload: { projectId, threadId: null } });
+  assert.equal(detached.ok, true);
+  assert.equal(detached.state.orchestrator.supervisorThreadId, null);
+  assert.equal(detached.state.orchestrator.supervisorState, "stopped");
+});
+
+test("starting an orchestrator spawns a project thread and attaches it", async () => {
+  const projectId = seedProject("prj_orch_start");
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  const before = threads.state.spawned.length;
+  const started = await web.handleBoardPage({ type: "action", name: "startOrchestrator", payload: { projectId } });
+  assert.equal(started.ok, true);
+  assert.equal(threads.state.spawned.length, before + 1);
+  const spawned = threads.state.spawned.at(-1);
+  assert.equal(spawned.options.projectId, projectId);
+  assert.equal(spawned.options.program, host.state.values.defaultProgram);
+  assert.equal(spawned.options.environment.kind, "project-default");
+  assert.equal(started.state.orchestrator.supervisorThreadId, spawned.id);
+  assert.equal(started.state.orchestrator.supervisor.title, "Project orchestrator");
+});
+
+test("a send with no orchestrator thread fails inline without taking over the board error banner", async () => {
+  const projectId = seedProject("prj_orch_error");
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  const failed = await web.handleBoardPage({ type: "action", name: "sendOrchestrator", payload: { projectId, message: "Hello" } });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /Attach or start an orchestrator thread first/);
+  assert.equal(failed.state.error, "");
+});
+
+test("finishMove returns structured gate results and keeps a gate refusal inline", async () => {
+  const projectId = seedProject("prj_gate_block");
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  const ticket = await store.createTicket({ projectId, title: "Needs criteria", kind: "story", description: "" });
+  const result = await web.handleBoardPage({ type: "action", name: "finishMove", payload: { id: ticket.id, stage: "in-progress" } });
+  assert.equal(result.ok, false);
+  assert.equal(result.blocked, true);
+  assert.equal(result.state.error, "");
+  assert.deepEqual(result.gates.map((check) => [check.gate, check.status]), [["ticket-shape", "fail"]]);
+  assert.match(result.gates[0].detail, /Acceptance criteria/);
+  assert.equal(result.state.data.tickets.find((item) => item.id === ticket.id).stage, "backlog");
+});
+
+test("finishMove runs a command gate once and returns each pass from the move endpoint", async () => {
+  const projectId = seedProject("prj_gate_pass");
+  await web.handleBoardPage({ type: "boot" });
+  await web.handleBoardPage({ type: "action", name: "selectProject", payload: { projectId } });
+  const ticket = await store.createTicket({ projectId, title: "Command gate", kind: "task" });
+  await store.setBoardRules(projectId, { gates: { "backlog->in-progress": [{ type: "command", program: commandProgram, args: ["--ok"] }] } });
+  proc.reset();
+  proc.state.handler = (program, args) => {
+    if (program === commandProgram && args.join(" ") === "--ok") return { exitCode: 0, stdout: "", stderr: "" };
+    return { exitCode: 1, stdout: "", stderr: "" };
+  };
+  try {
+    const result = await web.handleBoardPage({ type: "action", name: "finishMove", payload: { id: ticket.id, stage: "in-progress" } });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.gates, [{ gate: "command", status: "pass", detail: null }]);
+    assert.equal(proc.state.calls.filter((call) => call.program === commandProgram && call.args.join(" ") === "--ok").length, 1);
+    assert.equal(result.state.data.tickets.find((item) => item.id === ticket.id).stage, "in-progress");
+  } finally {
+    proc.reset();
+  }
 });

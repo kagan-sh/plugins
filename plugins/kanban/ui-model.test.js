@@ -1,7 +1,7 @@
 // @ts-check
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ago, threadTree } from "./ui-model.js";
+import { ago, foldThreadMessages, supervisorLiveState, threadTree } from "./ui-model.js";
 
 test("a handoff time reads as a short age", () => {
   const now = Date.UTC(2026, 10, 5, 12);
@@ -19,4 +19,25 @@ test("threads list parent before child, and an orphan stays a root", () => {
   const orphan = { id: "thr_d", parentThreadId: "missing" };
   assert.deepEqual(threadTree([child, grandchild, root, orphan]), [[root, 0], [child, 1], [grandchild, 2], [orphan, 0]]);
   assert.deepEqual(threadTree([]), []);
+});
+
+test("thread messages fold streamed chunks, roles and order", () => {
+  const messages = foldThreadMessages([
+    { seq: 3, at: 30, type: "message", data: { role: "user", text: "Hello", messageId: "u1" } },
+    { seq: 1, at: 10, type: "message", data: { role: "agent", text: "Hi ", messageId: "a1" } },
+    { seq: 2, at: 20, type: "message", data: { role: "agent", text: "there", messageId: "a1" } },
+    { seq: 4, at: 40, type: "tool", data: { id: "t1", title: "read" } },
+    { seq: 5, at: 50, type: "message", data: { role: "assistant", text: "Done", messageId: "a2" } },
+  ]);
+  assert.deepEqual(messages.map((m) => [m.role, m.text]), [["assistant", "Hi there"], ["user", "Hello"], ["assistant", "Done"]]);
+  assert.equal(foldThreadMessages(messages.map((m, i) => ({ seq: i + 1, at: m.at, type: "message", data: { role: m.role === "user" ? "user" : "agent", text: m.text, messageId: m.id } })), 2).length, 2);
+});
+
+test("supervisor live state is idle, active, busy or stopped", () => {
+  assert.equal(supervisorLiveState(null), "stopped");
+  assert.equal(supervisorLiveState({ status: "idle" }), "idle");
+  assert.equal(supervisorLiveState({ status: "active" }), "active");
+  assert.equal(supervisorLiveState({ status: "active" }, true), "busy");
+  assert.equal(supervisorLiveState({ status: "error" }), "stopped");
+  assert.equal(supervisorLiveState({ status: "idle", archivedAt: 10 }), "stopped");
 });
