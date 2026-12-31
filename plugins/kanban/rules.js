@@ -65,7 +65,7 @@ export const GATE_DEFAULTS = {
   "backlog->in-progress": ["ticket-shape"],
   "in-progress->review": ["clean-worktree", "unproven-completion"],
   "review->in-progress": ["max-fix-rounds"],
-  "review->done": ["review-verdict", "unproven-completion"],
+  "review->done": ["review-verdict", "unproven-completion", "acceptance-criteria-complete"],
 };
 export const GATE_TRANSITIONS = Object.keys(GATE_DEFAULTS);
 
@@ -107,7 +107,7 @@ export function parseKind(value, allowNone = false) {
 }
 
 const HEADING = /^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/gm;
-const CRITERIA_ITEM = /^\s*[-*+]\s+\[([ xX])\]\s+\S/;
+const CRITERIA_ITEM = /^\s*[-*+]\s+\[([ xX])\]\s+(\S.*)$/;
 
 /** @param {string} text @param {string[]} names */
 function sectionBodies(text, names) {
@@ -147,28 +147,37 @@ export function section(description, name) {
 }
 
 /** @param {string} body */
-function countCriteria(body) {
-  let done = 0;
-  let total = 0;
+function criteriaItems(body) {
+  const items = [];
   let start = 0;
   for (;;) {
     const at = body.indexOf("\n", start);
     const line = at < 0 ? body.slice(start) : body.slice(start, at);
     const item = CRITERIA_ITEM.exec(line);
-    if (item) {
-      total += 1;
-      if (item[1] !== " ") done += 1;
-    }
+    if (item) items.push({ checked: item[1] !== " ", text: item[2].trim() });
     if (at < 0) break;
     start = at + 1;
   }
-  return { done, total };
+  return items;
+}
+
+/** @param {string} body */
+function countCriteria(body) {
+  const items = criteriaItems(body);
+  return { done: items.filter(item => item.checked).length, total: items.length };
 }
 
 /** @param {string} description */
 export function acceptanceCriteria(description) {
   const body = section(description, "Acceptance criteria");
   return body === null ? null : countCriteria(body);
+}
+
+/** Unchecked acceptance-criteria item texts, or [] when there is no criteria list. @param {string} description */
+export function uncheckedAcceptanceCriteria(description) {
+  const body = section(description, "Acceptance criteria");
+  if (body === null) return [];
+  return criteriaItems(body).filter(item => !item.checked).map(item => item.text);
 }
 
 /** @param {string} description @param {{ bug?: boolean }} [options] */

@@ -92,7 +92,7 @@ Stage rules: Done is locked, so new work is a `ticket followup` in Backlog with 
 
 Handoff statuses are persisted as `idle`, `requested`, `collecting`, `spawning`, `verifying`, `awaiting-archive`, `done` and `failed`. Effects such as settle steps, successor spawn and child reparenting are keyed in the SQLite `effect_ledger` so a crash can retry safely. A per-ticket handoff rollover cap (default 3) and a shared token budget (`budget_tokens`) stop runaway loops; a blocked reason marks the ticket **Needs you**.
 
-Default gates are `backlog->in-progress`: `ticket-shape`; `in-progress->review`: `clean-worktree`, `unproven-completion`; `review->in-progress`: `max-fix-rounds`; `review->done`: `review-verdict`, `unproven-completion`. A transition may also include a `command` gate (run without a shell through the plugin's allowed programs) or a `receipt` gate, which is off unless configured:
+Default gates are `backlog->in-progress`: `ticket-shape`; `in-progress->review`: `clean-worktree`, `unproven-completion`; `review->in-progress`: `max-fix-rounds`; `review->done`: `review-verdict`, `unproven-completion`, `acceptance-criteria-complete`. A transition may also include a `command` gate (run without a shell through the plugin's allowed programs) or a `receipt` gate, which is off unless configured:
 
 ```json
 {"in-progress->review":["clean-worktree",{"type":"receipt","path":".git/checks.json","baseBranch":"origin/main"}]}

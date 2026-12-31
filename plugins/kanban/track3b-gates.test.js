@@ -83,7 +83,7 @@ test("default transition gates are configured and project rules override them", 
   assert.deepEqual(defaults["backlog->in-progress"].map(g => g.type), ["ticket-shape"]);
   assert.deepEqual(defaults["in-progress->review"].map(g => g.type), ["clean-worktree", "unproven-completion"]);
   assert.deepEqual(defaults["review->in-progress"].map(g => g.type), ["max-fix-rounds"]);
-  assert.deepEqual(defaults["review->done"].map(g => g.type), ["review-verdict", "unproven-completion"]);
+  assert.deepEqual(defaults["review->done"].map(g => g.type), ["review-verdict", "unproven-completion", "acceptance-criteria-complete"]);
   assert.equal(defaults["in-progress->review"].some(g => g.type === "receipt"), false, "receipt is off by default");
   await store.setBoardRules(projectId, { gates: { "in-progress->review": ["unproven-completion"] } });
   const custom = await gates.getGates(projectId);
@@ -208,6 +208,40 @@ test("unproven-completion requires evidence for checked acceptance criteria", as
   await store.addComment(evidenceComment.id, { body: "Verified: npm test passed 12/12" });
   assert.equal((await store.moveTicket(evidenceComment.id, "review")).stage, "review");
   assert.equal(gates.unprovenCompletion({ description: "## Acceptance criteria\n\n- [x] Works" }).length, 1);
+});
+
+test("acceptance-criteria-complete blocks unchecked criteria and skips wont-do and empty lists", async () => {
+  const projectId = await project();
+  await store.setBoardRules(projectId, { gates: { "review->done": ["acceptance-criteria-complete"] } });
+  const unchecked = await store.createTicket({
+    projectId, title: "Unchecked", kind: "task", stage: "review",
+    description: "## Acceptance criteria\n\n- [x] Ready\n- [ ] Missing one\n- [ ] Missing two\n",
+  });
+  await assert.rejects(
+    () => store.moveTicket(unchecked.id, "done"),
+    /Unchecked acceptance criteria \(2 remaining\): "Missing one", "Missing two"/,
+  );
+  assert.equal(await gates.checkTransition(unchecked, "review", "done", { resolution: "wont-do" }), null);
+  assert.equal((await store.moveTicket(unchecked.id, "done", "wont-do")).resolution, "wont-do");
+
+  const checked = await store.createTicket({
+    projectId, title: "Checked", kind: "task", stage: "review",
+    description: "## Acceptance criteria\n\n- [x] Ready\n- [x] Also done\n",
+  });
+  assert.equal((await store.moveTicket(checked.id, "done")).stage, "done");
+
+  const noCriteria = await store.createTicket({ projectId, title: "No criteria", kind: "task", stage: "review", description: "## Acceptance criteria\n\nNo items\n" });
+  assert.equal((await store.moveTicket(noCriteria.id, "done")).stage, "done");
+
+  const missingSection = await store.createTicket({ projectId, title: "No section", kind: "task", stage: "review" });
+  assert.equal((await store.moveTicket(missingSection.id, "done")).stage, "done");
+
+  await store.setBoardRules(projectId, { gates: { "review->done": [] } });
+  const overridden = await store.createTicket({
+    projectId, title: "Overridden", kind: "task", stage: "review",
+    description: "## Acceptance criteria\n\n- [ ] Still open\n",
+  });
+  assert.equal((await store.moveTicket(overridden.id, "done")).stage, "done");
 });
 
 test("review-verdict needs an independent non-author APPROVE matching HEAD in a worktree", async () => {

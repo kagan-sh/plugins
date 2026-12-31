@@ -1,7 +1,7 @@
 // @ts-check
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BUG_TEMPLATE, acceptanceCriteria, daysInStage, isGated, looksLikeUserStory, parseKind, section, startProblem, USER_STORY_WARNING } from "./rules.js";
+import { BUG_TEMPLATE, acceptanceCriteria, daysInStage, isGated, looksLikeUserStory, parseKind, section, startProblem, uncheckedAcceptanceCriteria, USER_STORY_WARNING } from "./rules.js";
 
 const story = "A change.\n\n## Acceptance criteria\n\n- [x] It lands\n- [ ] It is logged\n";
 
@@ -12,6 +12,14 @@ test("acceptance criteria count only checklist items under their heading", () =>
   assert.equal(acceptanceCriteria("## Other\n- [ ] Not counted\n"), null);
   assert.deepEqual(acceptanceCriteria("## Acceptance criteria\n\n```md\n- [ ] Code block\n```\n"), { done: 0, total: 1 });
   assert.deepEqual(acceptanceCriteria("## Acceptance criteria\n\n### Sub\n- [ ] Still inside the section\n"), { done: 0, total: 1 });
+});
+
+test("unchecked acceptance criteria return their item text under the heading", () => {
+  assert.deepEqual(uncheckedAcceptanceCriteria(story), ["It is logged"]);
+  assert.deepEqual(uncheckedAcceptanceCriteria("## Acceptance criteria\n\n- [X] Caps count\n"), []);
+  assert.deepEqual(uncheckedAcceptanceCriteria("## Acceptance criteria\n\nNo items"), []);
+  assert.deepEqual(uncheckedAcceptanceCriteria("## Other\n- [ ] Not counted\n"), []);
+  assert.deepEqual(uncheckedAcceptanceCriteria("## Acceptance criteria\n\n- [ ] First\n- [x] Second\n- [ ] Third\n"), ["First", "Third"]);
 });
 
 test("a section stops at a heading of the same or higher level", () => {

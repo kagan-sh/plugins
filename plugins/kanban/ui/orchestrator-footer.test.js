@@ -367,3 +367,33 @@ test("a passed gate run marks the transition passed", async (t) => {
   assert.match(passed?.textContent ?? "", /Gates passed: Backlog → In progress/);
   assert.deepEqual([...passed.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["pass", "pass"]);
 });
+
+test("acceptance-criteria-complete renders as a named gate in a Review to Done transition", async (t) => {
+  const review = ticket("tkt_1", 1, { stage: "review", title: "One", rank: 1 });
+  const { root } = await mountBoard(
+    t,
+    boardState({
+      data: { tickets: [review], loose: [] },
+      gates: { prj_1: { "review->done": [{ type: "acceptance-criteria-complete" }] } },
+    }),
+    (message) => {
+      if (message.name !== "finishMove") return { ok: true };
+      return {
+        ok: false,
+        blocked: true,
+        error: 'Unchecked acceptance criteria (1 remaining): "It is logged"',
+        gates: [{ gate: "acceptance-criteria-complete", status: "fail", detail: 'Unchecked acceptance criteria (1 remaining): "It is logged"' }],
+      };
+    },
+  );
+  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  dragStart(card);
+  const column = root.querySelector('[data-column="done"]');
+  dragOver(column, 50);
+  drop(column, 50);
+  await flush();
+  const blocked = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
+  assert.equal(blocked?.dataset.state, "blocked");
+  assert.equal(blocked?.querySelector(".gate-name")?.textContent, "acceptance-criteria-complete");
+  assert.match(blocked?.textContent ?? "", /Unchecked acceptance criteria/);
+});
