@@ -8,7 +8,7 @@ import { boardRules, handoffRecord, readThread, ready, ticket, ticketRow } from 
 import { pruneFacts, ticketFacts } from "./ticket-facts.js";
 import * as mode from "./mode.js";
 import * as busy from "./busy.js";
-import { foldThreadMessages, supervisorLiveState } from "./ui-model.js";
+import { foldThreadChat, supervisorLiveState } from "./ui-model.js";
 
 const THREAD_FIELDS = ["id", "projectId", "title", "status", "pinned", "lastReadAt", "latestAttentionAt", "updatedAt", "agent", "indicator", "indicatorLabel"];
 
@@ -284,6 +284,7 @@ export function emptyOrchestrator(projectId = null) {
     supervisor: null,
     threads: [],
     messages: [],
+    items: [],
     error: "",
   };
 }
@@ -332,7 +333,8 @@ export async function orchestrator(projectId, data = {}) {
     };
     result.supervisorState = state;
     const events = await threads.events(current.supervisorThreadId, { limit: 160, order: "desc" }).catch(() => []);
-    result.messages = foldThreadMessages(events, 20);
+    result.items = foldThreadChat(events, 40);
+    result.messages = result.items.filter((item) => item.kind === "message").slice(-20);
     if (!candidates.some((item) => item.id === String(thread.id))) {
       candidates.unshift({ id: String(thread.id), title: result.supervisor.title, status: result.supervisor.status });
     }

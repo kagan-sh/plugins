@@ -54,6 +54,23 @@ test("a ticket with no kind or task is never held in Backlog", async () => {
   assert.equal((await boardData.detail(none.id)).titleWarning, null);
 });
 
+test("the orchestrator view folds thought and tool events into typed chat items", async () => {
+  const projectId = await project();
+  const mode = await import("./mode.js");
+  threads.addThread("thr_orch_items", { projectId, title: "Orchestrator" });
+  await mode.setMode(projectId, { mode: "supervised", supervisorThreadId: "thr_orch_items" });
+  threads.addEvent("thr_orch_items", { type: "message", data: { role: "user", text: "Check", messageId: "u1" }, at: 10 });
+  threads.addEvent("thr_orch_items", { type: "thought", data: { text: "Think ", messageId: "th1" }, at: 20 });
+  threads.addEvent("thr_orch_items", { type: "thought", data: { text: "more", messageId: "th1" }, at: 30 });
+  threads.addEvent("thr_orch_items", { type: "tool", data: { id: "tool_1", title: "read board", status: "running" }, at: 40 });
+  const view = await boardData.orchestrator(projectId, {});
+  assert.deepEqual(view.items.map((item) => item.kind), ["message", "thought", "tool"]);
+  assert.equal(view.items[1].text, "Think more");
+  assert.equal(view.items[2].title, "read board");
+  assert.equal(view.items[2].status, "running");
+  assert.deepEqual(view.messages.map((message) => [message.role, message.text]), [["user", "Check"]]);
+});
+
 test("the board and one ticket's detail do not read each linked thread one by one", async () => {
   const projectId = await project();
   for (let i = 1; i <= 4; i++) {
