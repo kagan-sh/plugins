@@ -1,7 +1,8 @@
 // @ts-check
-// Collapsible project orchestrator footer: status bar, setup and embedded chat drawer.
+// Collapsible project orchestrator footer: single status bar, setup view and chat drawer.
 import { stamp } from "../view-model.js";
 import { el, textButton, tiny } from "./dom.js";
+import { markdownView } from "./markdown.js";
 
 const MODES = ["manual", "supervised", "auto"];
 
@@ -24,9 +25,8 @@ function orchestratorData(snapshot) {
 /** @param {string} state */
 function stateLabel(state) {
   if (state === "busy") return "Busy";
-  if (state === "active") return "Active";
-  if (state === "idle") return "Idle";
-  return "Stopped";
+  if (state === "active" || state === "idle") return "Idle";
+  return "Off";
 }
 
 /** @param {any} ctx @param {string} name @param {Record<string, any>} payload */
@@ -57,13 +57,10 @@ async function submitMessage(ctx) {
 
 /** @param {any} ctx @param {any} data */
 function renderSetup(ctx, data) {
-  const ui = ctx.ui;
   const busy = Boolean(ctx.snapshot?.busy);
   const panel = el("div", "orchestrator-setup");
   panel.id = "orchestrator-setup-panel";
 
-  const modeRow = el("div", "orchestrator-setup-row");
-  modeRow.append(el("span", "orchestrator-setup-label", "Mode"));
   const segmented = el("div", "orchestrator-mode-group");
   segmented.setAttribute("role", "group");
   segmented.setAttribute("aria-label", "Orchestrator mode");
@@ -82,11 +79,8 @@ function renderSetup(ctx, data) {
     });
     segmented.append(option);
   }
-  modeRow.append(segmented);
-  panel.append(modeRow);
+  panel.append(segmented);
 
-  const threadRow = el("div", "orchestrator-setup-row");
-  threadRow.append(el("span", "orchestrator-setup-label", "Thread"));
   const select = el("select", "kagan-select orchestrator-thread-select");
   select.id = "orchestrator-thread-select";
   select.setAttribute("aria-label", "Orchestrator thread");
@@ -116,11 +110,13 @@ function renderSetup(ctx, data) {
     });
     ctx.render();
   });
-  threadRow.append(select);
+  panel.append(select);
+
   const newThread = textButton({
     id: "orchestrator-start",
     label: "New thread",
     title: "Start a new project orchestrator thread",
+    className: "orchestrator-start",
     onClick: async () => {
       if (busy) return;
       await runActionResult(ctx, "startOrchestrator", { projectId: data.projectId ?? ctx.snapshot?.projectId });
@@ -128,14 +124,7 @@ function renderSetup(ctx, data) {
     },
   });
   newThread.disabled = busy;
-  threadRow.append(newThread);
-  panel.append(threadRow);
-
-  if (data.supervisorThreadId) {
-    panel.append(tiny("The selected thread receives board chat messages and the project supervisor role."));
-  } else {
-    panel.append(tiny("Attach an existing project thread or start a new one to use the orchestrator."));
-  }
+  panel.append(newThread);
   return panel;
 }
 
@@ -162,7 +151,9 @@ function renderMessages(ctx, data) {
       meta.append(el("span", "orchestrator-message-role", role === "user" ? "You" : "Orchestrator"));
       meta.append(el("time", "orchestrator-message-time", message.at ? stamp(Number(message.at)) : ""));
       row.append(meta);
-      row.append(el("div", "orchestrator-message-text", String(message.text ?? "")));
+      const body = el("div", "orchestrator-message-text");
+      body.append(markdownView(String(message.text ?? ""), (url) => ctx.openUrl(url)));
+      row.append(body);
       inner.append(row);
     }
   }
@@ -180,11 +171,16 @@ function renderComposer(ctx, data) {
   });
   const input = el("textarea", "kagan-field orchestrator-input");
   input.id = "orchestrator-input";
-  input.rows = 2;
+  input.rows = 1;
   input.value = String(ui.orchestratorDraft ?? "");
   input.setAttribute("aria-label", "Message the orchestrator");
-  input.placeholder = data.supervisorThreadId ? "Message the orchestrator…" : "Attach an orchestrator thread first";
+  input.placeholder = "Message orchestrator… (Enter to send, Shift+Enter for newline)";
   input.disabled = !data.supervisorThreadId;
+  const autoGrow = () => {
+    input.style.height = "auto";
+    const height = Math.min(Math.max(Number(input.scrollHeight) || 34, 34), 96);
+    input.style.height = `${height}px`;
+  };
   const send = el("button", "kagan-button primary small orchestrator-send", ui.orchestratorSending ? "Sending…" : "Send");
   send.type = "submit";
   send.id = "orchestrator-send";
@@ -193,6 +189,7 @@ function renderComposer(ctx, data) {
   input.addEventListener("input", () => {
     ui.orchestratorDraft = input.value;
     send.disabled = Boolean(ctx.snapshot?.busy) || !data.supervisorThreadId || ui.orchestratorSending || !String(input.value ?? "").trim();
+    autoGrow();
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -212,7 +209,7 @@ function renderComposer(ctx, data) {
   const row = el("div", "orchestrator-composer-row");
   row.append(input, send);
   form.append(row);
-  form.append(tiny("Enter to send · Shift+Enter for a new line · Esc to close"));
+  autoGrow();
   return form;
 }
 
@@ -223,7 +220,7 @@ export function renderOrchestratorFooter(ctx) {
   const data = orchestratorData(ctx.snapshot);
   const open = Boolean(ui.orchestratorOpen);
   const setupOpen = Boolean(ui.orchestratorSetupOpen);
-  const busy = Boolean(ctx.snapshot.busy);
+  const chatOpen = open && !setupOpen;
   const modeValue = data.mode;
 
   const section = el("section", `orchestrator-footer${open ? " open" : ""}`);
@@ -237,12 +234,12 @@ export function renderOrchestratorFooter(ctx) {
   dot.setAttribute("aria-hidden", "true");
   bar.append(dot);
   bar.append(el("span", "orchestrator-label", "Orchestrator"));
+  bar.append(el("span", "orchestrator-title truncate", data.supervisor?.title || "Not set"));
   const state = el("span", "orchestrator-state", stateLabel(data.supervisorState));
   state.dataset.state = data.supervisorState;
   state.setAttribute("role", "status");
   state.setAttribute("aria-live", "polite");
   bar.append(state);
-  bar.append(el("span", "orchestrator-title truncate", data.supervisor?.title || "No thread attached"));
 
   const modeBadge = el("button", "orchestrator-mode-badge", modeValue);
   modeBadge.type = "button";
@@ -258,14 +255,24 @@ export function renderOrchestratorFooter(ctx) {
   bar.append(modeBadge);
   bar.append(el("span", "spacer"));
 
+  if (data.supervisorThreadId) {
+    bar.append(textButton({
+      id: "orchestrator-open-thread",
+      label: "Open thread",
+      title: "Open the orchestrator thread",
+      onClick: () => void ctx.sendAction("openThread", { threadId: data.supervisorThreadId }),
+    }));
+  }
+
   const setupButton = textButton({
     id: "orchestrator-setup",
     label: "Setup",
     title: "Set up the project orchestrator",
     onClick: () => {
-      ui.orchestratorOpen = true;
-      ui.orchestratorSetupOpen = !setupOpen || !open;
-      ui.pendingFocusId = ui.orchestratorSetupOpen ? `orchestrator-mode:${modeValue}` : "orchestrator-toggle";
+      const next = !(open && setupOpen);
+      ui.orchestratorOpen = next;
+      ui.orchestratorSetupOpen = next;
+      ui.pendingFocusId = next ? `orchestrator-mode:${modeValue}` : "orchestrator-setup";
       ctx.render();
     },
   });
@@ -273,15 +280,20 @@ export function renderOrchestratorFooter(ctx) {
   setupButton.setAttribute("aria-controls", "orchestrator-setup-panel");
   bar.append(setupButton);
 
-  const toggle = el("button", "kagan-button small orchestrator-toggle", open ? "Hide chat" : "Chat");
+  const toggle = el("button", "kagan-button small orchestrator-toggle", chatOpen ? "Hide chat" : "Show chat");
   toggle.type = "button";
   toggle.id = "orchestrator-toggle";
-  toggle.setAttribute("aria-expanded", String(open));
+  toggle.setAttribute("aria-expanded", String(chatOpen));
   toggle.setAttribute("aria-controls", "orchestrator-drawer");
-  toggle.title = open ? "Collapse the orchestrator chat" : "Expand the orchestrator chat";
+  toggle.title = chatOpen ? "Collapse the orchestrator chat" : "Expand the orchestrator chat";
   toggle.addEventListener("click", () => {
-    ui.orchestratorOpen = !ui.orchestratorOpen;
-    if (!ui.orchestratorOpen) ui.orchestratorSetupOpen = false;
+    if (chatOpen) {
+      ui.orchestratorOpen = false;
+      ui.orchestratorSetupOpen = false;
+    } else {
+      ui.orchestratorOpen = true;
+      ui.orchestratorSetupOpen = false;
+    }
     ui.pendingFocusId = "orchestrator-toggle";
     ctx.render();
   });
@@ -291,52 +303,26 @@ export function renderOrchestratorFooter(ctx) {
   if (open) {
     const drawer = el("div", "orchestrator-drawer");
     drawer.id = "orchestrator-drawer";
-    const head = el("div", "orchestrator-drawer-head");
-    const dot2 = el("span", "orchestrator-dot");
-    dot2.dataset.state = data.supervisorState;
-    dot2.setAttribute("aria-hidden", "true");
-    head.append(dot2);
-    head.append(el("strong", "orchestrator-drawer-title", "Project orchestrator"));
-    const state2 = el("span", "orchestrator-state", stateLabel(data.supervisorState));
-    state2.dataset.state = data.supervisorState;
-    head.append(state2);
-    if (data.supervisorThreadId) {
-      head.append(el("span", "orchestrator-thread-id truncate", data.supervisorThreadId));
-    }
-    head.append(el("span", "spacer"));
-    if (data.supervisorThreadId) {
-      head.append(textButton({
-        id: "orchestrator-open-thread",
-        label: "Open thread",
-        onClick: () => void ctx.sendAction("openThread", { threadId: data.supervisorThreadId }),
-      }));
-    }
-    const setupToggle = textButton({
-      id: "orchestrator-setup-toggle",
-      label: setupOpen ? "Hide setup" : "Setup",
-      onClick: () => {
-        ui.orchestratorSetupOpen = !ui.orchestratorSetupOpen;
-        ui.pendingFocusId = "orchestrator-setup-toggle";
-        ctx.render();
-      },
-    });
-    setupToggle.setAttribute("aria-expanded", String(setupOpen));
-    setupToggle.setAttribute("aria-controls", "orchestrator-setup-panel");
-    head.append(setupToggle);
-    drawer.append(head);
-
-    if (setupOpen) drawer.append(renderSetup(ctx, data));
-
+    drawer.dataset.view = setupOpen ? "setup" : "chat";
     const errorText = String(ui.orchestratorError || data.error || "");
-    if (errorText) {
+    if (setupOpen) {
+      drawer.append(renderSetup(ctx, data));
+    } else {
+      if (errorText) {
+        const error = el("div", "orchestrator-error");
+        error.setAttribute("role", "alert");
+        error.append(tiny(errorText, "destructive"));
+        drawer.append(error);
+      }
+      drawer.append(renderMessages(ctx, data));
+      drawer.append(renderComposer(ctx, data));
+    }
+    if (setupOpen && errorText) {
       const error = el("div", "orchestrator-error");
       error.setAttribute("role", "alert");
       error.append(tiny(errorText, "destructive"));
       drawer.append(error);
     }
-
-    drawer.append(renderMessages(ctx, data));
-    drawer.append(renderComposer(ctx, data));
     section.append(drawer);
   }
   return section;
