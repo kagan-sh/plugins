@@ -8,8 +8,70 @@ export function noteTitle(result) {
   return { ...result, titleWarning: USER_STORY_WARNING };
 }
 
+export const COMMAND_USAGE = {
+  list: "list [--project <id>] [--json]",
+  brief: "brief [--project <id>] [--json]",
+  mode: "mode [manual|supervised|auto] [--supervisor <thread-id|none>] [--reason <text>] [--project <id>] [--json]",
+  rules: "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--handoff-warn-ratio <r>] [--handoff-turn-end-ratio <r>] [--handoff-hard-ratio <r>] [--handoff-reserve-tokens <n>] [--handoff-scope <total|after-prefix>] [--handoff-role <role>] [--role-profiles <json>] [--project <id>] [--json]",
+  move: "move <backlog|in-progress|review|done> [ticket] [--wont-do] [--override] [--json]",
+  ticket: "ticket <action> [options] [--json]",
+  repos: "repos <list|link|unlink|issues|import> [repo] [number] [--project <id>] [--query <text>] [--label <label>] [--assignee <login>] [--author <login>] [--json]",
+  stack: "stack <status|watch|link|verdict> [ticket] [verdict] [--project <id>] [--pr <n>] [--parent-ticket <t>] [--base <b>] [--head <sha>] [--timeout-minutes <n>] [--json]",
+};
+
+export const TICKET_ACTION_USAGE = {
+  add: "ticket add <title> [--desc <text>] [--kind <story|bug|task>] [--parent <ticket>] [--blocked-by <ticket>[,<ticket>...]] [--stage <stage>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--json]",
+  new: "ticket new [thread-id] [--kind <story|bug|task>] [--stage <stage>] [--role <role>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--json]",
+  detach: "ticket detach [thread-id] [--json]",
+  remove: "ticket remove [thread-id] [--json]",
+  show: "ticket show [ticket] [--json]",
+  attach: "ticket attach <ticket> [thread-id] [--role <role>] [--json]",
+  delete: "ticket delete <ticket> [--json]",
+  edit: "ticket edit <ticket> [--title <text>] [--desc <text>] [--kind <kind>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--json]",
+  rank: "ticket rank <ticket> (--top | --bottom | --before <ticket> | --after <ticket>) [--json]",
+  block: "ticket block <ticket> --by <ticket>[,<ticket>...] [--json]",
+  unblock: "ticket unblock <ticket> --by <ticket>[,<ticket>...] [--json]",
+  comment: "ticket comment <ticket> <text> [--json]",
+  parent: "ticket parent <ticket> (--to <ticket> | --none) [--json]",
+  start: "ticket start <ticket> [--persona <name>] [--prompt <text>] [--role <role>] [--send] [--json]",
+  handoff: "ticket handoff <ticket> [thread-id...] [--persona <name>] [--prompt <text>] [--consolidate] [--json]",
+  consolidate: "ticket consolidate <ticket> [thread-id...] [--persona <name>] [--prompt <text>] [--json]",
+  followup: "ticket followup <done-ticket> <title> [--kind <story|bug|task>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--json]",
+  verdict: "ticket verdict <ticket> <approve|request-changes|reject> [--sha <sha>] [--note <text>] [--json]",
+};
+
+function topLevelHelp() {
+  const lines = ["Usage: kg kanban <command> [options]", "", "Commands:"];
+  for (const usage of Object.values(COMMAND_USAGE)) lines.push(`  kg kanban ${usage}`);
+  lines.push("", "Every command accepts --help or -h.");
+  return lines.join("\n");
+}
+
+/** Concise usage for one command, one ticket action, or every command. */
+export function helpText(command, args = []) {
+  const name = String(command ?? "").trim();
+  if (!name || name === "help" || name === "--help" || name === "-h") return topLevelHelp();
+  if (name === "ticket") {
+    const action = typeof args[0] === "string" ? args[0].trim() : "";
+    if (action) {
+      if (Object.hasOwn(TICKET_ACTION_USAGE, action)) {
+        const lines = [`Usage: kg kanban ${TICKET_ACTION_USAGE[action]}`];
+        if (action === "start") lines.push("--send sends the pasted prompt automatically. It needs supervised or auto mode.");
+        return lines.join("\n");
+      }
+      return `Usage: kg kanban ${COMMAND_USAGE.ticket}\nUnknown ticket action ${action}.`;
+    }
+    const lines = [`Usage: kg kanban ${COMMAND_USAGE.ticket}`, "", "Actions:"];
+    for (const usage of Object.values(TICKET_ACTION_USAGE)) lines.push(`  kg kanban ${usage}`);
+    return lines.join("\n");
+  }
+  if (Object.hasOwn(COMMAND_USAGE, name)) return `Usage: kg kanban ${COMMAND_USAGE[name]}`;
+  return `Unknown command ${name}.\n\n${topLevelHelp()}`;
+}
+
 /** `--json` is one JSON document. Without it, the JSON stays for agents and the prose follows for people. */
 export function formatResult(result, json) {
+  if (result && typeof result === "object" && typeof result.help === "string") return `${result.help}\n`;
   if (result === undefined) return json ? "null\n" : "Done\n";
   const value = noteTitle(result);
   if (json) return `${JSON.stringify(value)}\n`;
