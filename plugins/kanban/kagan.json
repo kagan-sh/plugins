@@ -54,7 +54,8 @@
       { "name": "rules", "usage": "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--handoff-warn-ratio <r>] [--handoff-turn-end-ratio <r>] [--handoff-hard-ratio <r>] [--handoff-scope <s>] [--project <id>] [--json]" },
       { "name": "repos", "usage": "repos <list|link|unlink|issues|import> [repo] [number] [--project <id>] [--query <text>] [--label <label>] [--assignee <login>] [--author <login>] [--json]" },
       { "name": "brief", "usage": "brief [--project <id>] [--json]" },
-      { "name": "mode", "usage": "mode [manual|supervised|auto] [--supervisor <thread-id|none>] [--reason <text>] [--project <id>] [--json]" }
+      { "name": "mode", "usage": "mode [manual|supervised|auto] [--supervisor <thread-id|none>] [--reason <text>] [--project <id>] [--json]" },
+      { "name": "stack", "usage": "stack <status|watch|link|verdict> [ticket] [verdict] [--project <id>] [--pr <n>] [--parent-ticket <t>] [--base <b>] [--head <sha>] [--timeout-minutes <n>] [--json]" }
     ]
   }],
   "events": ["thread.created", "thread.started", "thread.waiting", "thread.idle", "thread.failed", "thread.exited", "thread.stopped", "thread.turn.started", "thread.turn.ended", "thread.archived", "thread.unarchived", "thread.deleted", "thread.usage", "panel.closed"],

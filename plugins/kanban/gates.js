@@ -6,6 +6,7 @@ import { GATE_DEFAULTS } from "./rules.js";
 import { section, startProblem } from "./rules.js";
 import { collectWorktreeInfo, readReceipt, runGit, ticketGitDir } from "./worktree.js";
 import { checkCounts } from "./checks.js";
+import { stackCeilingProblem } from "./stack.js";
 
 const GATE_TYPES = new Set(["ticket-shape", "clean-worktree", "unproven-completion", "max-fix-rounds", "review-verdict", "ci-green", "command", "receipt"]);
 
@@ -213,6 +214,10 @@ async function checkCommand(ticket, spec) {
 
 /** Run the configured gates for one transition. Returns the first refusal message or null. */
 export async function checkTransition(ticket, from, to, options = {}) {
+  if (to === "done") {
+    const ceilingProblem = await stackCeilingProblem(ticket);
+    if (ceilingProblem) return ceilingProblem;
+  }
   const key = `${from}->${to}`;
   const gates = await getGates(ticket.projectId, ticket);
   const list = gates[key] ?? [];

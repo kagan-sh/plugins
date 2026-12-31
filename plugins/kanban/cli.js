@@ -1,12 +1,12 @@
 // @ts-check
 import { formatResult } from "./format.js";
-import { briefCommand, listCommand, modeCommand, moveCommand, reposCommand, rulesCommand, ticketCommand } from "./commands.js";
+import { briefCommand, listCommand, modeCommand, moveCommand, reposCommand, rulesCommand, stackCommand, ticketCommand } from "./commands.js";
 
 export function parse(argv) {
   const args = [];
   /** @type {Record<string, any>} */
   const flags = {};
-  const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit", "reason", "supervisor", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role", "budget-tokens", "max-fix-rounds", "max-handoff-rollovers", "sha", "note", "verdict"]);
+  const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit", "reason", "supervisor", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role", "budget-tokens", "max-fix-rounds", "max-handoff-rollovers", "sha", "note", "verdict", "pr", "parent-ticket", "base", "notes", "head", "timeout-minutes"]);
   const bools = new Set(["json", "wont-do", "top", "bottom", "none", "override"]);
   for (let ix = 0; ix < argv.length; ix++) {
     const arg = argv[ix];
@@ -51,6 +51,7 @@ export async function execute(job, parsed = parse(job.argv)) {
   if (job.command === "move") return moveCommand(job, ctx);
   if (job.command === "repos") return reposCommand(job, ctx);
   if (job.command === "ticket") return ticketCommand(job, ctx);
+  if (job.command === "stack") return stackCommand(job, ctx);
   throw new Error(`Unknown command ${job.command}`);
 }
 

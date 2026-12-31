@@ -86,6 +86,12 @@ export const MIGRATIONS = [
   `CREATE INDEX review_verdict_ticket ON review_verdict(ticket_id, id)`,
   `ALTER TABLE handoff ADD COLUMN role TEXT`,
   `ALTER TABLE handoff_source ADD COLUMN window_id TEXT`,
+  // Track 4A: stacked pull request tracking, patch-id verdicts and deterministic stack watcher.
+  `CREATE TABLE pr_verdict (id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL REFERENCES ticket(id) ON DELETE CASCADE, project_id TEXT NOT NULL, pr_number INTEGER, base_branch TEXT, head_sha TEXT NOT NULL, patch_id TEXT NOT NULL, verdict TEXT NOT NULL CHECK(verdict IN ('PASS','PASS+NOTES','FAIL')), verifier_thread_id TEXT, verifier_role TEXT, notes TEXT, verified_at INTEGER NOT NULL)`,
+  `CREATE INDEX pr_verdict_ticket ON pr_verdict(ticket_id, id)`,
+  `ALTER TABLE ticket ADD COLUMN pr_number INTEGER`,
+  `ALTER TABLE ticket ADD COLUMN stack_parent_ticket_id TEXT REFERENCES ticket(id) ON DELETE SET NULL`,
+  `ALTER TABLE ticket ADD COLUMN stack_base_branch TEXT`,
 ];
 
 // A released version edited these two statements in place, so a board that opened before the
@@ -183,6 +189,9 @@ export function ticket(row) {
     tokensUsed: row.tokens_used == null ? 0 : Number(row.tokens_used), budgetLimited: Boolean(row.budget_limited),
     blockedReason: row.blocked_reason == null || String(row.blocked_reason).trim() === "" ? null : String(row.blocked_reason),
     blockerHistory: parseJson(row.blocker_history, []),
+    prNumber: row.pr_number == null ? null : Number(row.pr_number),
+    stackParentTicketId: row.stack_parent_ticket_id == null || String(row.stack_parent_ticket_id) === "" ? null : String(row.stack_parent_ticket_id),
+    stackBaseBranch: row.stack_base_branch == null || String(row.stack_base_branch) === "" ? null : String(row.stack_base_branch),
     createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
   };
 }

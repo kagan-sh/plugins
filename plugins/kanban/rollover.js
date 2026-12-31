@@ -64,6 +64,9 @@ export async function evaluateRollover(ticketId, threadId, options = {}) {
   if (budgetExhausted) {
     if (!ticket.budgetLimited) await run("UPDATE ticket SET budget_limited = 1, updated_at = ? WHERE id = ?", [Date.now(), ticket.id]);
     const currentMode = await mode.getMode(ticket.projectId);
+    if (!mode.modeAllows(currentMode.mode, "wrap-up")) {
+      return { action: "manual-mode", ratio, role, config, mode: currentMode.mode };
+    }
     const captured = currentMode.modeEpoch;
     const queued = await mode.runQueuedAction(ticket.projectId, captured, async () => {
       const wrap = await sendBudgetWrapUp(ticket.id, threadId, { modeEpoch: captured });

@@ -275,6 +275,7 @@ test("shared token budget accumulates across ticket threads and sends one wrap-u
   await telemetry.recordUsage("thr_b2", { used: 250, size: 10000 });
   assert.equal((await store.ticketRow(ticket.id)).tokensUsed, 400);
   assert.equal((await store.ticketRow(ticket.id)).budgetLimited, true);
+  await mode.setMode(projectId, { mode: "supervised" });
   threads.state.sendIfIdleCalls.length = 0;
   host.reset();
   const first = await rollover.evaluateRollover(ticket.id, "thr_b1");
@@ -290,4 +291,19 @@ test("shared token budget accumulates across ticket threads and sends one wrap-u
   await mode.setMode(projectId, { mode: "auto" });
   const handoff = await import("./handoff.js");
   await assert.rejects(() => handoff.startHandoff(ticket.id, { auto: true, sourceThreadIds: ["thr_b1"], persona: null }), /Token budget exhausted|budget/);
+});
+
+test("budget-exhausted ticket in manual mode skips autonomous wrap-up", async () => {
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Manual budget", kind: "task", budgetTokens: 100 });
+  threads.addThread("thr_manual_budget", { projectId });
+  await store.attach(ticket.id, "thr_manual_budget");
+  await telemetry.recordUsage("thr_manual_budget", { used: 150, size: 10000 });
+  threads.state.sendIfIdleCalls.length = 0;
+  const outcome = await rollover.evaluateRollover(ticket.id, "thr_manual_budget");
+  assert.equal(outcome.action, "manual-mode");
+  assert.equal(threads.state.sendIfIdleCalls.length, 0);
+  assert.equal((await store.ticketRow(ticket.id)).budgetLimited, true);
+  const ledger = await effects.listEffects(ticket.id, "wrap-up");
+  assert.equal(ledger.length, 0);
 });
