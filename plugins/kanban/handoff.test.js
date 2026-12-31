@@ -40,7 +40,7 @@ test("a handoff asks the source, saves the reply and archives it once the succes
   await flush();
   assert.equal(threads.state.sent.length, 1);
   assert.match(threads.state.sent[0].text, /## Handoff/);
-  assert.equal((await handoffStore.readHandoff(ticket.id)).status, "handing-off");
+  assert.equal((await handoffStore.readHandoff(ticket.id)).status, "collecting");
 
   threads.state.output = "before\n" + HANDOFF;
   await handoff.collectHandoff("thr_s");
@@ -101,7 +101,7 @@ test("a source that has not written anything yet stays handing off", async () =>
   await handoff.startHandoff(ticket.id, { sourceThreadIds: ["thr_s"], persona: null, prompt: "Go" });
   await flush();
   await handoff.collectHandoff("thr_s");
-  assert.equal((await handoffStore.readHandoff(ticket.id)).status, "handing-off");
+  assert.equal((await handoffStore.readHandoff(ticket.id)).status, "collecting");
   assert.equal(threads.state.spawned.length, 0);
 });
 

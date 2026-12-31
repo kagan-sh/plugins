@@ -84,7 +84,8 @@ test("a board index gives the same drag decisions as the linear search", () => {
   assert.deepEqual(dropCardIndexed("thread:thr_b", "middle", host, tickets, loose, index), dropOnCard("thread:thr_b", "middle", host, tickets, loose));
   assert.equal(dropCardIndexed("ticket:tkt_2", "middle", epic, tickets, loose, index).action, "nest");
   assert.equal(dropOnColumn("thread:thr_b", "review", tickets, index).action, "create");
-  assert.equal(dropOnColumn("ticket:tkt_2", "done", tickets, index).action, "move");
+  assert.equal(dropOnColumn("ticket:tkt_2", "in-progress", tickets, index).action, "move");
+  assert.equal(dropOnColumn("ticket:tkt_2", "done", tickets, index).action, "refuse");
   assert.equal(dropOnLoose("thread:thr_a", tickets, index).action, "detach");
 });
 
@@ -125,19 +126,22 @@ test("a failed handoff needs attention even when the error text is empty", () =>
 
 test("a move with live threads confirms Done and offers a handoff before it archives", () => {
   const working = { ...elsewhere, threads: [{ id: "thr_a" }] };
-  assert.equal(planMove(working, "done").action, "confirm-done");
+  const reviewing = { ...elsewhere, stage: "review", threads: [{ id: "thr_a" }] };
+  assert.equal(planMove(working, "done").action, "refuse");
   assert.equal(planMove(working, "review").action, "handoff");
   assert.equal(planMove(working, "backlog").action, "move");
-  assert.equal(planMove({ ...elsewhere, threads: [] }, "done").action, "move");
+  assert.equal(planMove(reviewing, "done").action, "confirm-done");
+  assert.equal(planMove({ ...elsewhere, stage: "review", threads: [] }, "done").action, "move");
   assert.equal(planMove(gated, "in-progress").action, "refuse");
   assert.equal(planMove(working, "in-progress").action, "ignore");
 });
 
-test("a ticket leaving Done offers a handoff from the threads its Done move archived", () => {
+test("Done is locked and cannot be dragged back to an earlier stage", () => {
   const done = { ...elsewhere, stage: "done", threads: [], archivedByDone: [{ id: "thr_a" }] };
-  assert.equal(planMove(done, "in-progress").action, "handoff");
-  assert.equal(planMove(done, "review").action, "handoff");
-  assert.equal(planMove({ ...done, archivedByDone: [] }, "in-progress").action, "move");
+  assert.equal(planMove(done, "in-progress").action, "refuse");
+  assert.equal(planMove(done, "review").action, "refuse");
+  assert.equal(planMove(done, "backlog").action, "refuse");
+  assert.match(planMove(done, "in-progress").reason, /Done is locked/);
 });
 
 test("a handoff retry finishes cleanup and does not spawn again", () => {

@@ -56,7 +56,7 @@ test("opening the board opens the shown project's board, not a ticket that needs
   const ticket = await store.createTicket({ projectId: own, title: "Needs a look", kind: "task" });
   await store.proposeMove(ticket.id, "in-progress");
   const elsewhere = await store.createTicket({ projectId: other, title: "Elsewhere needs you", kind: "task" });
-  await store.proposeMove(elsewhere.id, "review");
+  await store.proposeMove(elsewhere.id, "in-progress");
   host.reset();
   await handleCommand({ command: "open-board", projectId: other });
   assert.deepEqual(host.state.openedPanels.at(-1), {

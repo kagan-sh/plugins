@@ -1,13 +1,13 @@
 // @ts-check
 import { formatResult } from "./format.js";
-import { listCommand, moveCommand, reposCommand, rulesCommand, ticketCommand } from "./commands.js";
+import { briefCommand, listCommand, modeCommand, moveCommand, reposCommand, rulesCommand, ticketCommand } from "./commands.js";
 
 export function parse(argv) {
   const args = [];
   /** @type {Record<string, any>} */
   const flags = {};
-  const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit"]);
-  const bools = new Set(["json", "wont-do", "top", "bottom", "none"]);
+  const values = new Set(["project", "desc", "stage", "title", "persona", "prompt", "parent", "to", "query", "label", "assignee", "author", "kind", "before", "after", "by", "blocked-by", "warn-days", "wip-limit", "reason", "supervisor", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role", "budget-tokens", "max-fix-rounds", "max-handoff-rollovers", "sha", "note", "verdict"]);
+  const bools = new Set(["json", "wont-do", "top", "bottom", "none", "override"]);
   for (let ix = 0; ix < argv.length; ix++) {
     const arg = argv[ix];
     if (arg === "--") { args.push(...argv.slice(ix + 1)); break; }
@@ -45,6 +45,8 @@ function contextOf(job, parsed) {
 export async function execute(job, parsed = parse(job.argv)) {
   const ctx = contextOf(job, parsed);
   if (job.command === "list") return listCommand(job, ctx);
+  if (job.command === "brief") return briefCommand(job, ctx);
+  if (job.command === "mode") return modeCommand(job, ctx);
   if (job.command === "rules") return rulesCommand(job, ctx);
   if (job.command === "move") return moveCommand(job, ctx);
   if (job.command === "repos") return reposCommand(job, ctx);

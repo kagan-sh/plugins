@@ -47,8 +47,10 @@ the `openUrl` power (opens links in your browser).
 | Threads | Drag a thread onto a card to attach it. A thread on no ticket is loose. |
 | New ticket | Use **New ticket** in the toolbar or press **C**, type a title, then press Enter. |
 | Start gates | A story needs acceptance criteria. A bug needs steps to reproduce, Expected and Actual. |
-| Handoff | Ask a thread for a handoff. Start the next thread from the handoff. |
-| GitHub | Link a repository. Import open issues once. Read the pull request of a branch. |
+| Handoff | Ask a thread for a handoff. Start the next thread from the handoff. A handoff carries a machine-written **Authoritative State** checked against SQLite and git; the prior reply is fenced as untrusted prose. |
+| Supervisor | Project modes `manual`, `supervised` and `auto`; `kg kanban brief --json` returns one snapshot with quiet ticks and decision-first escalations. |
+| Gates | Four configurable transition gates: ticket shape, clean worktree and unproven completion, max fix rounds, and review verdict. Gates are per project through `kg kanban rules`. |
+| Reviewer threads | Threads tagged `reviewer` (or started with the review persona or `--role reviewer`) may read, comment and post verdicts, but cannot move Done, move In progress to Backlog, edit or delete tickets, archive threads, or change rules or mode. |
 | History | Each ticket keeps its comments, blockers, sub-tickets and stage history. |
 
 | Task | How |
@@ -63,14 +65,33 @@ the `openUrl` power (opens links in your browser).
 
 ```sh
 kg kanban list --json
+kg kanban brief --json
+kg kanban mode supervised --supervisor <thread-id> --reason "triage"
 kg kanban ticket add "Title" --desc "Text" --kind story
 kg kanban ticket show '#1'
 kg kanban ticket comment '#1' "A decision"
+kg kanban ticket followup '#1' "Follow-up work"
+kg kanban ticket verdict '#1' approve --note "Checked the diff"
 kg kanban move review '#1'
 kg kanban move done '#1' --wont-do
+kg kanban rules --gates '{"in-progress->review":["clean-worktree","unproven-completion"]}'
 kg kanban repos link owner/name
 kg kanban repos import owner/name 123
 ```
+
+Modes are `manual` (default; no autonomous actions), `supervised` (rollover and maintenance actions allowed) and `auto` (also dispatch). Every mode change increments `mode_epoch`, and a queued autonomous action refuses to run if the epoch changed after it was queued.
+
+Stage rules: Done is locked, so new work is a `ticket followup` in Backlog with `parent_id` pointing back; stages cannot be skipped except an immediate `move done --wont-do`; `Review -> Backlog` is refused; `In progress -> Backlog` is for a person or the project supervisor thread only; only one active writer may work a ticket worktree (reviewers are exempt).
+
+Handoff statuses are persisted as `idle`, `requested`, `collecting`, `spawning`, `verifying`, `awaiting-archive`, `done` and `failed`. Effects such as settle steps, successor spawn and child reparenting are keyed in the SQLite `effect_ledger` so a crash can retry safely. A per-ticket handoff rollover cap (default 3) and a shared token budget (`budget_tokens`) stop runaway loops; a blocked reason marks the ticket **Needs you**.
+
+Default gates are `backlog->in-progress`: `ticket-shape`; `in-progress->review`: `clean-worktree`, `unproven-completion`; `review->in-progress`: `max-fix-rounds`; `review->done`: `review-verdict`, `unproven-completion`. A transition may also include a `command` gate (run without a shell through the plugin's allowed programs) or a `receipt` gate, which is off unless configured:
+
+```json
+{"in-progress->review":["clean-worktree",{"type":"receipt","path":".git/checks.json","baseBranch":"origin/main"}]}
+```
+
+The receipt JSON must contain `base_sha`, `head_sha` and `status: "PASSED"`, matching the worktree HEAD and the merge-base. Receipt and command paths never leave the repository. Context rollover thresholds default to warn `0.35`, turn end `0.50`, hard `0.70`, with a `24000` token reserve for `after-prefix` scope; override them per project with `kg kanban rules` or per role (`supervisor`, `backlog`, `implementer`, `reviewer`).
 
 - `#N` is a ticket number in the project. A ticket id and a thread id also work.
 - Add `--json` for one JSON document.
@@ -89,6 +110,9 @@ Settings:
 | Agents add tickets | Turn this off to make an agent ticket a proposal. |
 | Agents move tickets | Turn this off to make an agent move a proposal. |
 | Agents can move to Done | Allow an agent to move to Done, delete a ticket or archive a thread. Done archives every live thread. |
+| Context warn / turn-end / hard ratios | Rollover thresholds as a fraction of the context window (defaults `0.35`, `0.50`, `0.70`). |
+| Context reserve tokens / scope | Reserve used by `after-prefix` scope (default `24000`); scope is `total` or `after-prefix`. |
+| Per-role rollover overrides | JSON object keyed by `supervisor`, `backlog`, `implementer` or `reviewer`, overriding threshold keys for that role. |
 
 ## For agents
 

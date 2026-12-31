@@ -18,5 +18,5 @@ today, and what the plugin does instead.
 - **Live work panel** — `threads.output` is raw scrollback and `threads.events` is bounded, so the
   ticket shows a thread tree and its stage history, not a transcript.
 - **Agent tools** — the plugin registers none. Agents use the CLI commands and the skill.
-- **Panel lifecycle** — the API sends no event when a panel closes, so the plugin treats a refused
-  `kagan/panel` push as closed and stops refreshing until the page asks for state again.
+- **Panel lifecycle** — the host sends `panel.closed` with the panel id, so the board and list stop
+  refreshing as soon as its page closes; a refused page push still acts as a fallback signal.

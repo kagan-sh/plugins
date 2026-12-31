@@ -2,6 +2,34 @@
 // Delivery rules shared by the CLI, the store and the board.
 
 export const KINDS = ["story", "bug", "task"];
+export const GATE_DEFAULTS = {
+  "backlog->in-progress": ["ticket-shape"],
+  "in-progress->review": ["clean-worktree", "unproven-completion"],
+  "review->in-progress": ["max-fix-rounds"],
+  "review->done": ["review-verdict", "unproven-completion"],
+};
+export const GATE_TRANSITIONS = Object.keys(GATE_DEFAULTS);
+
+/** Why a stage move breaks an invariant, or null when the transition is allowed. */
+export function stageInvariantProblem(from, to, { resolution = "done", actorThreadId = null, supervisorThreadId = null } = {}) {
+  if (from === to) return null;
+  if (from === "done") return "Done is locked. Create a follow-up ticket with `kg kanban ticket followup` instead.";
+  if (resolution === "wont-do" && to === "done") return null;
+  if (from === "review" && to === "in-progress") return null;
+  if (to === "backlog") {
+    if (from === "review") return "A ticket cannot move from Review back to Backlog. Move it to In progress instead.";
+    if (from === "in-progress" && actorThreadId && actorThreadId !== supervisorThreadId) {
+      return "Only a person or the project supervisor can move a ticket from In progress back to Backlog.";
+    }
+    return null;
+  }
+  const next = { backlog: "in-progress", "in-progress": "review", review: "done" }[from];
+  if (next !== to) {
+    const name = (stage) => stage === "in-progress" ? "In progress" : stage[0].toUpperCase() + stage.slice(1);
+    return `Stages cannot be skipped: move the ticket to ${name(next)} first.`;
+  }
+  return null;
+}
 
 /** @param {string | null | undefined} kind */
 export function kindWord(kind) {

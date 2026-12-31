@@ -133,6 +133,8 @@ export async function board(projectIds, options = {}) {
         id: t.id, projectId: t.projectId, number: t.number, title: t.title, stage: t.stage,
         proposed: t.proposed, pendingStage: t.pendingStage, parentId: t.parentId, issue: t.issue,
         kind: t.kind, resolution: t.resolution, stageAt: t.stageAt, rank: t.rank, updatedAt,
+        fixRounds: t.fixRounds, handoffRollovers: t.handoffRollovers, maxFixRounds: t.maxFixRounds, maxHandoffRollovers: t.maxHandoffRollovers,
+        tokensUsed: t.tokensUsed, budgetTokens: t.budgetTokens, budgetLimited: t.budgetLimited, blockedReason: t.blockedReason,
         threads: live, archivedByDone: archivedMarks, threadsUnknown,
         handoff: handoffOf(job, sourcesByTicket.get(t.id) ?? [], true),
         acceptanceCriteria: facts.acceptanceCriteria,
@@ -140,13 +142,13 @@ export async function board(projectIds, options = {}) {
         preview: t.proposed ? descriptionPreview(t.description) : null,
         blockedBy: [], blocks: [],
       };
-      if (options.links !== false) item.links = own.map((link) => ({ threadId: String(link.thread_id), persona: link.persona }));
+      if (options.links !== false) item.links = own.map((link) => ({ threadId: String(link.thread_id), persona: link.persona, role: link.role == null ? "writer" : String(link.role) }));
       tickets.push(item);
       continue;
     }
     const item = {
       ...t, threads: live, archivedByDone, threadsUnknown,
-      links: own.map((link) => ({ threadId: String(link.thread_id), persona: link.persona })),
+      links: own.map((link) => ({ threadId: String(link.thread_id), persona: link.persona, role: link.role == null ? "writer" : String(link.role) })),
       handoff: handoffOf(job, sourcesByTicket.get(t.id) ?? []),
       startProblem: facts.startProblem,
       updatedAt, blockedBy: [], blocks: [],
@@ -185,7 +187,7 @@ export async function board(projectIds, options = {}) {
 export async function detail(id) {
   const own = await ticketRow(id);
   const [links, handoffs, sourceRows, blockRows, blockedRows, parentRow, childRows, rules] = await Promise.all([
-    query("SELECT thread_id, persona, archived_by_done FROM ticket_thread WHERE ticket_id = ?", [id]),
+    query("SELECT thread_id, persona, role, archived_by_done FROM ticket_thread WHERE ticket_id = ?", [id]),
     query("SELECT * FROM handoff WHERE ticket_id = ?", [id]),
     query("SELECT thread_id, comment_id FROM handoff_source WHERE ticket_id = ?", [id]),
     query("SELECT t.id, t.number, t.title, t.stage FROM ticket_block b JOIN ticket t ON t.id = b.blocker_id WHERE b.blocked_id = ?", [id]),
@@ -236,7 +238,7 @@ export async function detail(id) {
   const found = {
     ...own, threads: live, archivedByDone,
     threadsUnknown: links.some((link) => unknownIds.has(String(link.thread_id))),
-    links: links.map((link) => ({ threadId: String(link.thread_id), persona: link.persona })),
+    links: links.map((link) => ({ threadId: String(link.thread_id), persona: link.persona, role: link.role == null ? "writer" : String(link.role) })),
     handoff: handoffOf(handoffs[0], sourceRows),
     updatedAt,
     blockedBy: blockRows.map((row) => ({ id: String(row.id), number: Number(row.number), title: String(row.title), stage: String(row.stage) })),

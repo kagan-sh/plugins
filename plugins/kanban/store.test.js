@@ -62,12 +62,12 @@ test("a move records its column time, history and the WIP warning", async () => 
 test("an accepted move is refused once the ticket changed after the proposal", async () => {
   const projectId = project();
   const t = await store.createTicket({ projectId, title: "Ship", kind: "task" });
-  await store.proposeMove(t.id, "review");
+  await store.proposeMove(t.id, "in-progress");
   const proposed = await store.ticketRow(t.id);
-  assert.equal(proposed.pendingStage, "review");
+  assert.equal(proposed.pendingStage, "in-progress");
   assert.ok(proposed.pendingScope);
   await store.editTicket(t.id, { title: "Renamed" });
-  await assert.rejects(() => store.moveTicket(t.id, "review"), /changed after the move was proposed/);
+  await assert.rejects(() => store.moveTicket(t.id, "in-progress"), /changed after the move was proposed/);
   await store.dismissMove(t.id);
   assert.equal((await store.ticketRow(t.id)).pendingStage, null);
 });
@@ -104,7 +104,7 @@ test("a story needs its criteria and a bug its sections before leaving Backlog",
   assert.equal((await store.moveTicket(story.id, "in-progress")).stage, "in-progress");
   const bug = await store.createTicket({ projectId, title: "Bug", kind: "bug", description: "" });
   assert.match((await store.ticketRow(bug.id)).description, /## Steps to reproduce/);
-  await assert.rejects(() => store.moveTicket(bug.id, "review"), /Steps to reproduce/);
+  await assert.rejects(() => store.moveTicket(bug.id, "in-progress"), /Steps to reproduce/);
   await store.moveTicket(bug.id, "done", "wont-do");
   assert.equal((await store.ticketRow(bug.id)).resolution, "wont-do");
 });
@@ -150,19 +150,19 @@ test("comments are stored, edited, read in camelCase and deleted", async () => {
   assert.equal((await boardData.detail(t.id)).comments.length, 0);
 });
 
-test("Done archives live threads and only the threads it archived come back", async () => {
+test("Done archives live threads and locks them archived", async () => {
   const projectId = project();
   const t = await store.createTicket({ projectId, title: "Ship", kind: "task" });
   threads.addThread("thr_a", { projectId });
   threads.addThread("thr_b", { projectId, archivedAt: 1 });
   await store.attach(t.id, "thr_a");
   await store.attach(t.id, "thr_b");
-  await store.moveTicket(t.id, "done");
+  await store.moveTicket(t.id, "done", "wont-do");
   assert.equal(threads.state.threads.get("thr_a").archivedAt, 1);
   assert.equal((await boardData.detail(t.id)).threads.length, 0);
   assert.equal((await boardData.detail(t.id)).archivedByDone.length, 1);
-  await store.moveTicket(t.id, "in-progress");
-  assert.equal(threads.state.threads.get("thr_a").archivedAt, null);
+  await assert.rejects(() => store.moveTicket(t.id, "in-progress"), /Done is locked/);
+  assert.equal(threads.state.threads.get("thr_a").archivedAt, 1);
   assert.equal(threads.state.threads.get("thr_b").archivedAt, 1);
 });
 
@@ -176,7 +176,7 @@ test("a thread that cannot be archived leaves the ticket in Done, and a second m
   threads.state.archiveError = new Error("the thread is busy");
   let moved;
   try {
-    moved = await store.moveTicket(t.id, "done");
+    moved = await store.moveTicket(t.id, "done", "wont-do");
   } finally {
     threads.state.archiveError = null;
   }
@@ -192,25 +192,23 @@ test("a thread that cannot be archived leaves the ticket in Done, and a second m
   assert.equal((await boardData.detail(t.id)).archivedByDone.length, 2);
 });
 
-test("leaving Done does not unarchive a thread that is already live", async () => {
+test("Done is locked and follow-up tickets start in Backlog with parent_id", async () => {
   const projectId = project();
-  const t = await store.createTicket({ projectId, title: "Retry", kind: "task" });
-  threads.addThread("thr_live", { projectId });
-  await store.attach(t.id, "thr_live");
-  await store.moveTicket(t.id, "done");
-  // The move wrote the mark and then died before its archive, so the thread is still live.
-  threads.state.threads.get("thr_live").archivedAt = null;
-  const before = threads.state.unarchived.length;
-  await store.moveTicket(t.id, "in-progress");
-  assert.equal(threads.state.unarchived.length, before);
-  assert.equal(threads.state.threads.get("thr_live").archivedAt, null);
+  const t = await store.createTicket({ projectId, title: "Shipped", kind: "task" });
+  await store.moveTicket(t.id, "done", "wont-do");
+  await assert.rejects(() => store.moveTicket(t.id, "in-progress"), /Done is locked/);
+  const followup = await store.followupTicket(t.id, { title: "Follow up", kind: "task" });
+  assert.equal(followup.stage, "backlog");
+  assert.equal(followup.parentId, t.id);
+  await assert.rejects(() => store.followupTicket(followup.id, { title: "Nope" }), /not Done/);
 });
 
 test("a failed thread read does not move a ticket or drop its thread", async () => {
   const projectId = project();
-  const t = await store.createTicket({ projectId, title: "Locked", kind: "task" });
+  const t = await store.createTicket({ projectId, title: "Locked", kind: "task", stage: "review" });
   threads.addThread("thr_lock", { projectId });
   await store.attach(t.id, "thr_lock");
+  await store.recordVerdict(t.id, { verdict: "APPROVE", threadId: null });
   threads.state.readError = new Error("database locked");
   try {
     await assert.rejects(() => store.moveTicket(t.id, "done"), /database locked/);
@@ -218,25 +216,9 @@ test("a failed thread read does not move a ticket or drop its thread", async () 
   } finally {
     threads.state.readError = null;
   }
-  assert.equal((await store.ticketRow(t.id)).stage, "backlog");
+  assert.equal((await store.ticketRow(t.id)).stage, "review");
   assert.equal(threads.state.threads.get("thr_lock").archivedAt, null);
   assert.equal((await boardData.detail(t.id)).threads.length, 1);
-});
-
-test("leaving Done keeps the thread when it cannot be read", async () => {
-  const projectId = project();
-  const t = await store.createTicket({ projectId, title: "Return", kind: "task" });
-  threads.addThread("thr_back", { projectId });
-  await store.attach(t.id, "thr_back");
-  await store.moveTicket(t.id, "done");
-  threads.state.readError = new Error("database locked");
-  try {
-    await assert.rejects(() => store.moveTicket(t.id, "in-progress"), /database locked/);
-  } finally {
-    threads.state.readError = null;
-  }
-  assert.equal((await store.ticketRow(t.id)).stage, "done");
-  assert.equal((await boardData.detail(t.id)).archivedByDone.length, 1);
 });
 
 test("a proposal can sit under an accepted parent, and a proposal cannot parent or block", async () => {
@@ -257,43 +239,4 @@ test("a failed or corrupt kv value is reset, but a failed read is not invented",
   assert.deepEqual(await store.kvJson("broken", { fresh: true }), { fresh: true });
   assert.equal(await store.kvGet("broken"), JSON.stringify({ fresh: true }));
   assert.deepEqual(await store.kvJson("missing", []), []);
-});
-
-test("leaving Done restores the lifecycle owner before its child and fails with the thread name", async () => {
-  const projectId = project();
-  const t = await store.createTicket({ projectId, title: "Owned", kind: "task" });
-  threads.addThread("thr_owner", { projectId });
-  threads.addThread("thr_child", { projectId, lifecycleOwnerThreadId: "thr_owner" });
-  await store.attach(t.id, "thr_child");
-  await store.attach(t.id, "thr_owner");
-  await store.moveTicket(t.id, "done");
-  threads.state.unarchived.length = 0;
-  await store.moveTicket(t.id, "in-progress");
-  assert.deepEqual(threads.state.unarchived, ["thr_owner", "thr_child"]);
-  assert.equal((await store.ticketRow(t.id)).stage, "in-progress");
-
-  const blocked = await store.createTicket({ projectId, title: "Blocked", kind: "task" });
-  threads.addThread("thr_absent_owner", { projectId, archivedAt: 5 });
-  threads.addThread("thr_orphan", { projectId, lifecycleOwnerThreadId: "thr_absent_owner" });
-  await store.attach(blocked.id, "thr_orphan");
-  await store.moveTicket(blocked.id, "done");
-  await assert.rejects(() => store.moveTicket(blocked.id, "in-progress"), /Couldn't restore thread thr_orphan: unarchive the lifecycle owner first/);
-  assert.equal((await store.ticketRow(blocked.id)).stage, "done");
-  assert.equal((await boardData.detail(blocked.id)).archivedByDone.length, 1);
-});
-
-test("leaving Done restores a shared worktree once", async () => {
-  const projectId = project();
-  const t = await store.createTicket({ projectId, title: "Shared worktree", kind: "task" });
-  threads.state.environments.set("env_shared", { id: "env_shared", projectId, path: "/tmp/shared", status: "destroyed", provider: "worktree" });
-  threads.addThread("thr_shared_a", { projectId, environmentId: "env_shared" });
-  threads.addThread("thr_shared_b", { projectId, environmentId: "env_shared" });
-  await store.attach(t.id, "thr_shared_a");
-  await store.attach(t.id, "thr_shared_b");
-  await store.moveTicket(t.id, "done");
-  threads.state.restored.length = 0;
-  await store.moveTicket(t.id, "in-progress");
-  assert.equal(threads.state.restored.length, 1);
-  assert.equal(threads.state.threads.get("thr_shared_a").archivedAt, null);
-  assert.equal(threads.state.threads.get("thr_shared_b").archivedAt, null);
 });

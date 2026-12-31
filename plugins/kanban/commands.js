@@ -6,6 +6,9 @@ import * as store from "./store.js";
 import * as boardData from "./board-data.js";
 import * as handoff from "./handoff.js";
 import * as github from "./github.js";
+import * as mode from "./mode.js";
+import * as brief from "./brief.js";
+import { collectWorktreeInfo } from "./worktree.js";
 import { stage } from "./model.js";
 
 const blockerRefs = (value) => String(value ?? "").split(",").map(part => part.trim()).filter(Boolean);
@@ -16,18 +19,74 @@ async function resolveAll(value, context) {
   return ids;
 }
 
+async function actorRole(job) {
+  if (!job?.threadId) return null;
+  const stored = await store.threadRole(job.threadId).catch(() => null);
+  if (stored) return stored;
+  const thread = await threads.get(job.threadId).catch(() => null);
+  return thread?.metadata?.role ?? thread?.role ?? null;
+}
+
+async function assertNotReviewer(job, action) {
+  if (await actorRole(job) === "reviewer") throw new Error(`A reviewer thread is read-only and cannot ${action}.`);
+  return false;
+}
+
+const RULE_FLAGS = ["warn-days", "wip-limit", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates"];
+
 export async function listCommand(_job, ctx) {
   return boardData.board([ctx.project()]);
 }
 
-export async function rulesCommand(_job, ctx) {
+function parseJsonFlag(value, name) {
+  try { return JSON.parse(String(value)); } catch { throw new Error(`${name} must be valid JSON`); }
+}
+
+export async function rulesCommand(job, ctx) {
   const id = ctx.project();
-  if (ctx.flags["warn-days"] === undefined && ctx.flags["wip-limit"] === undefined) return store.boardRules(id);
-  /** @type {{ageWarnDays?: number, wipLimit?: number | null}} */
+  const changing = RULE_FLAGS.some(flag => ctx.flags[flag] !== undefined);
+  if (!changing) return store.boardRules(id);
+  await assertNotReviewer(job, "change board rules");
+  /** @type {{ageWarnDays?: number, wipLimit?: number | null, gates?: any, handoffWarnRatio?: number, handoffTurnEndRatio?: number, handoffHardRatio?: number, handoffReserveTokens?: number, handoffScope?: string, handoffRoleOverrides?: any}} */
   const change = {};
   if (ctx.flags["warn-days"] !== undefined) change.ageWarnDays = Number(ctx.flags["warn-days"]);
   if (ctx.flags["wip-limit"] !== undefined) change.wipLimit = ctx.flags["wip-limit"] === "off" ? null : Number(ctx.flags["wip-limit"]);
+  if (ctx.flags.gates !== undefined) change.gates = parseJsonFlag(ctx.flags.gates, "--gates");
+  const thresholds = {};
+  if (ctx.flags["handoff-warn-ratio"] !== undefined) thresholds.handoffWarnRatio = Number(ctx.flags["handoff-warn-ratio"]);
+  if (ctx.flags["handoff-turn-end-ratio"] !== undefined) thresholds.handoffTurnEndRatio = Number(ctx.flags["handoff-turn-end-ratio"]);
+  if (ctx.flags["handoff-hard-ratio"] !== undefined) thresholds.handoffHardRatio = Number(ctx.flags["handoff-hard-ratio"]);
+  if (ctx.flags["handoff-reserve-tokens"] !== undefined) thresholds.handoffReserveTokens = Number(ctx.flags["handoff-reserve-tokens"]);
+  if (ctx.flags["handoff-scope"] !== undefined) thresholds.handoffScope = String(ctx.flags["handoff-scope"]);
+  if (ctx.flags["handoff-role"] !== undefined) {
+    if (!Object.keys(thresholds).length) throw new Error("--handoff-role needs a handoff threshold flag");
+    const role = String(ctx.flags["handoff-role"]);
+    const current = await store.boardRules(id);
+    const overrides = { ...(current.handoffRoleOverrides ?? {}) };
+    overrides[role] = { ...(overrides[role] ?? {}), ...thresholds };
+    change.handoffRoleOverrides = overrides;
+  } else Object.assign(change, thresholds);
   return store.setBoardRules(id, change);
+}
+
+export async function modeCommand(job, ctx) {
+  const id = ctx.project();
+  const changed = ctx.args.length > 0 || ctx.flags.supervisor !== undefined || ctx.flags.reason !== undefined;
+  if (!changed) return mode.getMode(id);
+  await assertNotReviewer(job, "change the project mode");
+  const wanted = ctx.args[0];
+  if (ctx.args.length > 1) throw new Error("Usage: mode [manual|supervised|auto] [--supervisor <thread-id|none>] [--reason <text>]");
+  if (wanted !== undefined && !mode.MODES.includes(wanted)) throw new Error("Mode must be manual, supervised, or auto");
+  return mode.setMode(id, {
+    mode: wanted,
+    supervisorThreadId: ctx.flags.supervisor,
+    reason: ctx.flags.reason,
+    actorThreadId: job.threadId ?? null,
+  });
+}
+
+export async function briefCommand(_job, ctx) {
+  return brief.brief(ctx.project(), { ack: true });
 }
 
 export async function moveCommand(job, ctx) {
@@ -35,20 +94,27 @@ export async function moveCommand(job, ctx) {
   const wanted = stage(ctx.args[0]);
   const resolution = ctx.flags["wont-do"] ? "wont-do" : "done";
   if (ctx.flags["wont-do"] && wanted !== "done") throw new Error("--wont-do only goes with move done");
-  if (wanted === "done" && job.threadId && settings().agentMoveToDone !== true) throw new Error("Agents can move tickets to Done is off");
   const t = await store.resolveTicket(ctx.args[1], ctx.ticketContext);
+  const role = await actorRole(job);
+  if (role === "reviewer") {
+    if (wanted === "done") throw new Error("A reviewer thread is read-only and cannot move a ticket to Done.");
+    if (wanted === "backlog" && t.stage === "in-progress") throw new Error("A reviewer thread is read-only and cannot move a ticket from In progress to Backlog.");
+  }
+  if (wanted === "done" && job.threadId && settings().agentMoveToDone !== true) throw new Error("Agents can move tickets to Done is off");
   if (job.threadId && settings().agentAutoApproveMoves === false) {
     if (ctx.flags["wont-do"]) throw new Error("Won't do cannot be proposed while moves wait for approval. Run `kg kanban move done` and tell the person to pick Won't do when they accept.");
-    await store.proposeMove(t.id, wanted);
+    await store.proposeMove(t.id, wanted, { actorThreadId: job.threadId ?? null });
     return { proposed: true, stage: wanted, id: t.id, number: t.number, title: t.title, note: `Proposed moving #${t.number} ${t.title} to ${wanted}. The person accepts it on the board.` };
   }
-  return store.moveTicket(t.id, wanted, resolution);
+  return store.moveTicket(t.id, wanted, resolution, { actorThreadId: job.threadId ?? null, override: ctx.flags.override === true });
 }
 
 export async function reposCommand(job, ctx) {
   const [action, repo, number] = ctx.args;
   if (action === "list") return store.listRepos(ctx.project());
   if (action === "issues") return github.listIssues(ctx.project(), ctx.flags);
+  if (action !== "link" && action !== "unlink" && action !== "import") throw new Error("Usage: repos <list|link|unlink|issues|import>");
+  await assertNotReviewer(job, "change linked repositories");
   if (!repo) throw new Error("Name a repository");
   if (action === "link") return store.linkRepo(ctx.project(), await github.normalizeRepo(repo));
   if (action === "unlink") return store.unlinkRepo(ctx.project(), repo);
@@ -58,13 +124,17 @@ export async function reposCommand(job, ctx) {
 
 export async function ticketCommand(job, ctx) {
   const [action, ref, ...rest] = ctx.args;
+  const role = await actorRole(job);
+  if (role === "reviewer" && !["show", "comment", "verdict"].includes(action)) {
+    throw new Error(`A reviewer thread is read-only and cannot run ticket ${action ?? ""}.`);
+  }
   const handler = {
     add: () => addTicket(job, ctx, [ref, ...rest]),
     new: () => newTicket(job, ctx, ref),
     detach: () => store.detach(ctx.thread(ref)),
     remove: () => removeThread(job, ctx, ref),
     show: async () => boardData.detail((await ticket(ctx, ref)).id),
-    attach: async () => store.attach((await ticket(ctx, ref)).id, ctx.thread(rest[0])),
+    attach: async () => store.attach((await ticket(ctx, ref)).id, ctx.thread(rest[0]), null, ctx.flags.role ?? null),
     delete: () => deleteTicket(job, ctx, ref),
     edit: () => editTicket(ctx, ref),
     rank: () => rankTicket(ctx, ref),
@@ -75,6 +145,8 @@ export async function ticketCommand(job, ctx) {
     start: async () => handoff.startThread((await ticket(ctx, ref)).id, ctx.flags),
     handoff: async () => handoff.startHandoff((await ticket(ctx, ref)).id, { ...ctx.flags, sourceThreadIds: rest.length ? rest : [ctx.thread()], consolidate: false }),
     consolidate: async () => handoff.startHandoff((await ticket(ctx, ref)).id, { ...ctx.flags, sourceThreadIds: rest.length ? rest : [ctx.thread()], consolidate: true }),
+    followup: () => followupTicket(job, ctx, ref, rest),
+    verdict: () => verdictTicket(job, ctx, ref, rest),
   }[action];
   if (!handler) throw new Error(`Unknown ticket command ${action ?? ""}`);
   return handler();
@@ -82,6 +154,16 @@ export async function ticketCommand(job, ctx) {
 
 async function ticket(ctx, ref) {
   return store.resolveTicket(ref, ctx.ticketContext);
+}
+
+function ticketLimitsFromFlags(flags) {
+  /** @type {Record<string, any>} */
+  const out = {};
+  if (flags["budget-tokens"] !== undefined) out.budgetTokens = flags["budget-tokens"] === "none" ? null : Number(flags["budget-tokens"]);
+  if (flags["max-fix-rounds"] !== undefined) out.maxFixRounds = Number(flags["max-fix-rounds"]);
+  if (flags["max-handoff-rollovers"] !== undefined) out.maxHandoffRollovers = Number(flags["max-handoff-rollovers"]);
+  if (flags.gates !== undefined) out.gates = parseJsonFlag(flags.gates, "--gates");
+  return out;
 }
 
 async function addTicket(job, ctx, words) {
@@ -94,6 +176,7 @@ async function addTicket(job, ctx, words) {
   const created = await store.createTicket({
     projectId: ctx.project(), title: words.join(" "), description: ctx.flags.desc, stage: wanted, kind,
     blockerIds: await resolveAll(ctx.flags["blocked-by"], ctx.ticketContext), parentId, proposed, checkStart: true,
+    ...ticketLimitsFromFlags(ctx.flags),
   });
   return { ...created, note: proposed ? `Proposed #${created.number} ${created.title}. The person accepts it on the board.` : `Created #${created.number} ${created.title}.` };
 }
@@ -104,7 +187,10 @@ async function newTicket(job, ctx, ref) {
   if (existing) throw new Error(`${t.id} is already on #${existing.number}. Run \`kg kanban ticket detach\` first.`);
   const kind = ctx.flags.kind === undefined ? "story" : parseKind(ctx.flags.kind);
   const proposed = Boolean(job.threadId && settings().agentAutoApproveAdds !== true);
-  const created = await store.createTicket({ projectId: ctx.ticketContext.projectId ?? t.projectId, title: t.title, threadId: t.id, stage: ctx.flags.stage, kind, checkStart: true, proposed });
+  const created = await store.createTicket({
+    projectId: ctx.ticketContext.projectId ?? t.projectId, title: t.title, threadId: t.id, stage: ctx.flags.stage, kind, checkStart: true, proposed,
+    role: ctx.flags.role ?? null, ...ticketLimitsFromFlags(ctx.flags),
+  });
   return { ...created, note: proposed ? `Proposed #${created.number} ${created.title} with thread ${t.id}. The person accepts it on the board.` : `Created #${created.number} ${created.title} with thread ${t.id}.` };
 }
 
@@ -120,9 +206,36 @@ async function deleteTicket(job, ctx, ref) {
 }
 
 async function editTicket(ctx, ref) {
-  if (ctx.flags.title === undefined && ctx.flags.desc === undefined && ctx.flags.kind === undefined) throw new Error("Supply --title, --desc, or --kind");
+  const hasLimit = ctx.flags["budget-tokens"] !== undefined || ctx.flags["max-fix-rounds"] !== undefined || ctx.flags["max-handoff-rollovers"] !== undefined || ctx.flags.gates !== undefined;
+  if (ctx.flags.title === undefined && ctx.flags.desc === undefined && ctx.flags.kind === undefined && !hasLimit) throw new Error("Supply --title, --desc, --kind, --budget-tokens, --max-fix-rounds, --max-handoff-rollovers, or --gates");
   const t = await ticket(ctx, ref);
-  return store.editTicket(t.id, { title: ctx.flags.title, description: ctx.flags.desc, kind: ctx.flags.kind === undefined ? undefined : parseKind(ctx.flags.kind, true) });
+  return store.editTicket(t.id, {
+    title: ctx.flags.title, description: ctx.flags.desc,
+    kind: ctx.flags.kind === undefined ? undefined : parseKind(ctx.flags.kind, true),
+    ...ticketLimitsFromFlags(ctx.flags),
+  });
+}
+
+async function followupTicket(job, ctx, ref, words) {
+  if (!words.length) throw new Error("Usage: ticket followup <done-ticket> <title>");
+  const source = await ticket(ctx, ref);
+  const kind = ctx.flags.kind === undefined ? "task" : parseKind(ctx.flags.kind);
+  const proposed = Boolean(job.threadId && settings().agentAutoApproveAdds !== true);
+  const created = await store.followupTicket(source.id, { title: words.join(" "), kind, proposed, ...ticketLimitsFromFlags(ctx.flags) });
+  return { ...created, note: `Created follow-up #${created.number} ${created.title} in Backlog under #${source.number}.` };
+}
+
+async function verdictTicket(job, ctx, ref, words) {
+  const t = await ticket(ctx, ref);
+  const raw = String(words[0] ?? ctx.flags.verdict ?? "").trim().toLowerCase().replace(/_/g, "-");
+  const verdict = raw === "approve" || raw === "approved" ? "APPROVE"
+    : raw === "request-changes" || raw === "changes" ? "REQUEST_CHANGES"
+      : raw === "reject" || raw === "rejected" ? "REJECT" : null;
+  if (!verdict) throw new Error("Usage: ticket verdict <ticket> <approve|request-changes|reject> [--sha <sha>] [--note <text>]");
+  const headSha = ctx.flags.sha ?? (await collectWorktreeInfo(t)).headSha ?? null;
+  const note = ctx.flags.note ?? null;
+  const body = `${verdict}${headSha ? ` ${headSha}` : ""}${note ? ` — ${note}` : ""}`;
+  return store.recordVerdict(t.id, { verdict, threadId: job.threadId ?? null, headSha, note, commentBody: body });
 }
 
 async function rankTicket(ctx, ref) {

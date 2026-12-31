@@ -26,7 +26,13 @@
     "showPullRequests": { "type": "boolean", "title": "Show the pull request of a ticket's branch (reads through gh)", "default": true },
     "agentAutoApproveAdds": { "type": "boolean", "title": "Agents add tickets straight onto the board", "default": false },
     "agentAutoApproveMoves": { "type": "boolean", "title": "Agents move tickets without asking you", "default": true },
-    "agentMoveToDone": { "type": "boolean", "title": "Agents can move to Done, delete a ticket, or archive another thread (archives every live thread)", "default": false }
+    "agentMoveToDone": { "type": "boolean", "title": "Agents can move to Done, delete a ticket, or archive another thread (archives every live thread)", "default": false },
+    "handoffWarnRatio": { "type": "number", "title": "Context warn ratio (handoff warning)", "default": 0.35 },
+    "handoffTurnEndRatio": { "type": "number", "title": "Context turn-end ratio (auto handoff at turn boundary)", "default": 0.5 },
+    "handoffHardRatio": { "type": "number", "title": "Context hard ratio (auto handoff as soon as safe)", "default": 0.7 },
+    "handoffReserveTokens": { "type": "number", "title": "Tokens reserved for the next turn (after-prefix scope)", "default": 24000 },
+    "handoffScope": { "type": "select", "title": "Context ratio scope", "options": ["total", "after-prefix"], "default": "total" },
+    "handoffRoleOverrides": { "type": "string", "title": "Per-role rollover overrides as JSON (supervisor, backlog, implementer, reviewer)" }
   },
   "commands": [
     { "id": "board", "title": "Kanban board", "description": "Open the board of this thread's project", "when": "thread", "header": true, "icon": "icons/board.svg" },
@@ -44,11 +50,13 @@
     "commands": [
       { "name": "list", "usage": "list [--project <id>] [--json]" },
       { "name": "move", "usage": "move <backlog|in-progress|review|done> [ticket] [--wont-do] [--json]" },
-      { "name": "ticket", "usage": "ticket <add|new|show|attach|detach|remove|delete|edit|comment|parent|start|handoff|consolidate|rank|block|unblock> ... [--json]" },
-      { "name": "rules", "usage": "rules [--warn-days <days>] [--wip-limit <tickets|off>] [--project <id>] [--json]" },
-      { "name": "repos", "usage": "repos <list|link|unlink|issues|import> [repo] [number] [--project <id>] [--query <text>] [--label <label>] [--assignee <login>] [--author <login>] [--json]" }
+      { "name": "ticket", "usage": "ticket <add|new|show|attach|detach|remove|delete|edit|comment|parent|start|handoff|consolidate|rank|block|unblock|followup|verdict> ... [--json]" },
+      { "name": "rules", "usage": "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--handoff-warn-ratio <r>] [--handoff-turn-end-ratio <r>] [--handoff-hard-ratio <r>] [--handoff-scope <s>] [--project <id>] [--json]" },
+      { "name": "repos", "usage": "repos <list|link|unlink|issues|import> [repo] [number] [--project <id>] [--query <text>] [--label <label>] [--assignee <login>] [--author <login>] [--json]" },
+      { "name": "brief", "usage": "brief [--project <id>] [--json]" },
+      { "name": "mode", "usage": "mode [manual|supervised|auto] [--supervisor <thread-id|none>] [--reason <text>] [--project <id>] [--json]" }
     ]
   }],
-  "events": ["thread.created", "thread.started", "thread.waiting", "thread.idle", "thread.failed", "thread.exited", "thread.stopped", "thread.turn.started", "thread.turn.ended", "thread.archived", "thread.unarchived", "thread.deleted"],
+  "events": ["thread.created", "thread.started", "thread.waiting", "thread.idle", "thread.failed", "thread.exited", "thread.stopped", "thread.turn.started", "thread.turn.ended", "thread.archived", "thread.unarchived", "thread.deleted", "thread.usage", "panel.closed"],
   "skills": ["skills/kanban"]
 }

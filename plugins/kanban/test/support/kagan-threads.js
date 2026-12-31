@@ -9,6 +9,9 @@ export const state = {
   spawned: [],
   unarchived: [],
   restored: [],
+  reparented: [],
+  sendIfIdleCalls: [],
+  interactions: new Map(),
   listOptions: [],
   calls: { get: 0, list: 0, events: 0, changes: 0 },
   output: "",
@@ -25,6 +28,9 @@ export function reset() {
   state.spawned.length = 0;
   state.unarchived.length = 0;
   state.restored.length = 0;
+  state.reparented.length = 0;
+  state.sendIfIdleCalls.length = 0;
+  state.interactions.clear();
   state.listOptions.length = 0;
   state.calls = { get: 0, list: 0, events: 0, changes: 0 };
   state.output = "";
@@ -65,6 +71,24 @@ export async function spawn(options) {
 }
 export async function stop(id) { await get(id); }
 export async function send(id, text) { await get(id); state.sent.push({ id, text }); }
+export async function sendIfIdle(id, text, options = {}) {
+  const thread = await get(id);
+  state.sendIfIdleCalls.push({ id, text, options });
+  if (["active", "starting", "stopping", "pending"].includes(thread.status)) {
+    if (!options.queueIfBusy) return { sent: false, queued: false, reason: "thread is busy" };
+    return { sent: false, queued: true };
+  }
+  state.sent.push({ id, text });
+  return { sent: true, queued: false };
+}
+export async function pendingInteractions(id) { await get(id); return state.interactions.get(id) ?? []; }
+export async function reparent(childId, newParentId) {
+  const child = await get(childId);
+  if (newParentId) await get(newParentId);
+  child.parentThreadId = newParentId;
+  state.reparented.push({ childId, parentId: newParentId });
+  return child;
+}
 export async function output(id) { await get(id); return { output: state.output }; }
 export async function archive(id) {
   if (state.archiveError) throw state.archiveError;

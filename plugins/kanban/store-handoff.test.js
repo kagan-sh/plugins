@@ -23,7 +23,7 @@ test("a handoff job keeps its sources, baselines and saved comments", async () =
   const t = await setup();
   await handoffStore.saveHandoffJob(t.id, { persona: "implementer", prompt: "Go", sourceThreadIds: ["thr_s"], baselines: { thr_s: 123 } }, "handing-off", null);
   let job = await handoffStore.readHandoff(t.id);
-  assert.equal(job.status, "handing-off");
+  assert.equal(job.status, "collecting");
   assert.equal(job.sources[0], "thr_s");
   assert.deepEqual(await handoffStore.pendingHandoffSources(t.id), [{ threadId: "thr_s", baseline: 123 }]);
   await handoffStore.addHandoffComment(t.id, "thr_s", "implementer", "## Handoff\n\n### Goal\nGo\n\n### Verified\nTests");
