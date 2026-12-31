@@ -4,6 +4,7 @@
 import * as mode from "./mode.js";
 import * as store from "./store.js";
 import * as busy from "./busy.js";
+import { normalizeEventType } from "./events.js";
 import * as threads from "kagan/threads";
 import { log as hostLog } from "kagan/host";
 import { onTicketChange } from "./ticket-changes.js";
@@ -21,8 +22,7 @@ const THREAD_LABELS = {
 };
 
 function normalizeEvent(type) {
-  const raw = String(type ?? "");
-  return raw.startsWith("thread.") ? raw : `thread.${raw}`;
+  return normalizeEventType(type);
 }
 
 function normalizeKind(kind) {

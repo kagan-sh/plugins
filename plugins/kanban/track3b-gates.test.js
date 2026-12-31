@@ -496,3 +496,24 @@ test("transition and ticket change listeners are isolated and a throwing listene
   changes.emitTransition({ ticketId: "tkt_isolation", stage: "passed" });
   assert.equal(heard.length, 1);
 });
+
+test("max-fix-rounds override is human-only even for the autonomous supervisor", async () => {
+  const projectId = await project();
+  await mode.setMode(projectId, { mode: "auto", supervisorThreadId: "thr_supervisor" });
+  const ticket = await store.createTicket({ projectId, title: "Human cap", kind: "task", stage: "review", maxFixRounds: 2 });
+  await store.moveTicket(ticket.id, "in-progress");
+  await store.moveTicket(ticket.id, "review");
+  await store.moveTicket(ticket.id, "in-progress");
+  await store.moveTicket(ticket.id, "review");
+  assert.equal((await store.ticketRow(ticket.id)).fixRounds, 2);
+  await assert.rejects(
+    () => execute({ command: "move", argv: ["in-progress", ticket.id, "--override", "--json"], projectId, threadId: "thr_supervisor" }),
+    /Needs you: maximum fix rounds \(2\) reached\. Only a person can override with --override\./,
+  );
+  const blocked = await store.ticketRow(ticket.id);
+  assert.equal(blocked.stage, "review");
+  assert.match(blocked.blockedReason, /Only a person can override/);
+  const human = await execute({ command: "move", argv: ["in-progress", ticket.id, "--override", "--json"], projectId, threadId: null });
+  assert.equal(human.stage, "in-progress");
+  assert.equal(human.fixRounds, 3);
+});

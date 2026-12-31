@@ -28,36 +28,78 @@ export async function getMode(projectId) {
   return modeRecord(rows[0], projectId);
 }
 
+async function writeModeTransition(projectId, change) {
+  const current = await getMode(projectId);
+  const mode = change.mode === undefined ? current.mode : String(change.mode);
+  if (!MODES.includes(mode)) throw new Error("Mode must be manual, supervised, or auto");
+  let supervisorThreadId = current.supervisorThreadId;
+  if (change.supervisorThreadId !== undefined) {
+    const raw = change.supervisorThreadId;
+    supervisorThreadId = raw === null || raw === "" || raw === "none" ? null : String(raw);
+    if (supervisorThreadId !== null && !/^[A-Za-z0-9_.:-]+$/.test(supervisorThreadId)) throw new Error("Supervisor must be a thread id, or none");
+  }
+  const expected = change.expectedEpoch;
+  if (expected !== undefined && expected !== null && Number(expected) !== current.modeEpoch) {
+    throw new Error(`Mode changed since this action was queued (epoch ${expected} -> ${current.modeEpoch})`);
+  }
+  return { current, mode, supervisorThreadId };
+}
+
+async function commitModeTransition(projectId, current, mode, supervisorThreadId, change) {
+  const epoch = current.modeEpoch + 1;
+  const now = Date.now();
+  await run(
+    `INSERT INTO project_mode (project_id, mode, mode_epoch, supervisor_thread_id, updated_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(project_id) DO UPDATE SET mode = excluded.mode, mode_epoch = excluded.mode_epoch, supervisor_thread_id = excluded.supervisor_thread_id, updated_at = excluded.updated_at`,
+    [projectId, mode, epoch, supervisorThreadId, now],
+  );
+  await run(
+    "INSERT INTO mode_transition (project_id, mode, mode_epoch, supervisor_thread_id, reason, actor_thread_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [projectId, mode, epoch, supervisorThreadId, change.reason ? String(change.reason).slice(0, 1000) : null, change.actorThreadId ? String(change.actorThreadId) : null, now],
+  );
+  await run(
+    "DELETE FROM mode_transition WHERE project_id = ? AND id NOT IN (SELECT id FROM mode_transition WHERE project_id = ? ORDER BY id DESC LIMIT 50)",
+    [projectId, projectId],
+  );
+  store.touch();
+  return { ...current, projectId, mode, modeEpoch: epoch, supervisorThreadId, updatedAt: now };
+}
+
 /** Every mode transition increments mode_epoch and keeps only the last 50 transitions. */
 export function setMode(projectId, change = {}) {
   return store.serial(async () => {
     await store.ready();
+    const { current, mode, supervisorThreadId } = await writeModeTransition(projectId, change);
+    return commitModeTransition(projectId, current, mode, supervisorThreadId, change);
+  });
+}
+
+/**
+ * Swaps the project supervisor for an autonomous rollover under the captured mode epoch.
+ * Idempotent once the successor already holds the slot; refuses if the epoch moved on.
+ */
+export function replaceSupervisor(projectId, previousThreadId, nextThreadId, options = {}) {
+  return store.serial(async () => {
+    await store.ready();
     const current = await getMode(projectId);
-    const mode = change.mode === undefined ? current.mode : String(change.mode);
-    if (!MODES.includes(mode)) throw new Error("Mode must be manual, supervised, or auto");
-    let supervisorThreadId = current.supervisorThreadId;
-    if (change.supervisorThreadId !== undefined) {
-      const raw = change.supervisorThreadId;
-      supervisorThreadId = raw === null || raw === "" || raw === "none" ? null : String(raw);
-      if (supervisorThreadId !== null && !/^[A-Za-z0-9_.:-]+$/.test(supervisorThreadId)) throw new Error("Supervisor must be a thread id, or none");
+    if (nextThreadId !== null && nextThreadId !== "" && !/^[A-Za-z0-9_.:-]+$/.test(String(nextThreadId))) {
+      throw new Error("Supervisor must be a thread id, or none");
     }
-    const epoch = current.modeEpoch + 1;
-    const now = Date.now();
-    await run(
-      `INSERT INTO project_mode (project_id, mode, mode_epoch, supervisor_thread_id, updated_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(project_id) DO UPDATE SET mode = excluded.mode, mode_epoch = excluded.mode_epoch, supervisor_thread_id = excluded.supervisor_thread_id, updated_at = excluded.updated_at`,
-      [projectId, mode, epoch, supervisorThreadId, now],
-    );
-    await run(
-      "INSERT INTO mode_transition (project_id, mode, mode_epoch, supervisor_thread_id, reason, actor_thread_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [projectId, mode, epoch, supervisorThreadId, change.reason ? String(change.reason).slice(0, 1000) : null, change.actorThreadId ? String(change.actorThreadId) : null, now],
-    );
-    await run(
-      "DELETE FROM mode_transition WHERE project_id = ? AND id NOT IN (SELECT id FROM mode_transition WHERE project_id = ? ORDER BY id DESC LIMIT 50)",
-      [projectId, projectId],
-    );
-    store.touch();
-    return { ...current, projectId, mode, modeEpoch: epoch, supervisorThreadId, updatedAt: now };
+    if (String(current.supervisorThreadId ?? "") === String(nextThreadId)) return { ...current, already: true };
+    if (previousThreadId !== undefined && previousThreadId !== null && String(current.supervisorThreadId ?? "") !== String(previousThreadId)) {
+      if (String(current.supervisorThreadId ?? "") !== String(nextThreadId)) {
+        throw new Error(`Supervisor changed for project ${projectId}: expected ${previousThreadId}, found ${current.supervisorThreadId ?? "none"}`);
+      }
+      return { ...current, already: true };
+    }
+    const change = {
+      supervisorThreadId: nextThreadId === null || nextThreadId === "" ? null : String(nextThreadId),
+      reason: options.reason,
+      actorThreadId: options.actorThreadId,
+      expectedEpoch: options.expectedEpoch,
+    };
+    const written = await writeModeTransition(projectId, change);
+    return commitModeTransition(projectId, written.current, written.mode, written.supervisorThreadId, change);
   });
 }
 

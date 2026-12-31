@@ -1,11 +1,12 @@
 // @ts-check
 import * as threads from "kagan/threads";
+import { normalizeEventType } from "./events.js";
 
 // A thread's `status` says only whether its program runs. Whether it is mid-turn comes from its turn events,
 // so the list keeps that here: the job loop records each event, and a load reads each running thread's latest.
 const busy = new Set();
-const TURN = new Set(["thread.turn.started", "turn.started"]);
-const QUIET = new Set(["turn.ended", "waiting", "idle", "exited", "stopped", "failed"]);
+const TURN = new Set(["thread.turn.started"]);
+const QUIET = new Set(["thread.turn.ended", "thread.waiting", "thread.idle", "thread.exited", "thread.stopped", "thread.failed"]);
 
 /** True while the thread's program is working on a turn. */
 export function isBusy(threadId) {
@@ -14,9 +15,9 @@ export function isBusy(threadId) {
 
 /** Records one thread event from the job loop. Returns true when the busy state changed. */
 export function record(type, threadId) {
-  const kind = String(type).replace(/^thread\./, "");
+  const kind = normalizeEventType(type);
   const had = busy.has(threadId);
-  if (TURN.has(kind) || TURN.has(type)) busy.add(threadId);
+  if (TURN.has(kind)) busy.add(threadId);
   else if (QUIET.has(kind)) busy.delete(threadId);
   return had !== busy.has(threadId);
 }
@@ -25,7 +26,10 @@ export function record(type, threadId) {
 export async function seed(running) {
   await Promise.all(running.slice(0, 40).map(async thread => {
     const latest = await threads.events(thread.id, { limit: 8, order: "desc" }).catch(() => []);
-    const turn = latest.find(event => TURN.has(String(event.type)) || QUIET.has(String(event.type)));
+    const turn = latest.find(event => {
+      const kind = normalizeEventType(event.type);
+      return TURN.has(kind) || QUIET.has(kind);
+    });
     if (turn) record(String(turn.type), thread.id);
   }));
 }
