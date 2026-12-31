@@ -4,7 +4,7 @@ import { AGE_WARN_DAYS, daysInStage } from "../rules.js";
 import { criteriaLine, needsYou, openBlockers, pendingMoveControls, subTicketLine, threadStatusLine } from "../model.js";
 import { HANDING_OFF, cardPreview, statusWord } from "../view-model.js";
 import { button, chip, el, menuControl, statusMark, textButton, tiny } from "./dom.js";
-import { renderGateTransition } from "./gate-transition.js";
+import { renderGateTransition, renderHandoffTransition } from "./gate-transition.js";
 
 const STAGE_TITLES = { backlog: "Backlog", "in-progress": "In progress", review: "Review", done: "Done" };
 const STAGES = ["backlog", "in-progress", "review", "done"];
@@ -35,23 +35,21 @@ export function renderPendingMove(ctx, t, prefix) {
 export function renderHandoffState(ctx, t, prefix) {
   const job = t.handoff;
   if (!job) return null;
-  if (HANDING_OFF.has(String(job.status))) {
-    const progress = job.consolidate && job.total ? ` ${job.done ?? 0} of ${job.total}` : "";
-    const row = el("div", "handoff-state");
-    row.append(el("span", "primary-dot"), tiny(`${job.consolidate ? "Consolidating" : "Handing off"}${progress}…`));
-    return row;
-  }
-  if (job.status === "awaiting-archive") {
-    const box = el("div", "handoff-state stack");
-    if (job.error) box.append(tiny(String(job.error), "destructive"));
-    const row = el("div", "card-actions");
-    row.append(tiny("Some handoff sources are still live. Archive them when the new thread has what it needs.", "grow"));
-    row.append(textButton({
-      id: `${prefix}:archive-sources`,
-      label: "Archive sources",
-      onClick: () => ctx.sendAction("archiveSources", { id: t.id }),
-    }));
-    box.append(row);
+  const status = String(job.status);
+  if (HANDING_OFF.has(status) || status === "awaiting-archive") {
+    const box = el("div", status === "awaiting-archive" ? "handoff-state stack" : "handoff-state");
+    const inset = renderHandoffTransition(job, { id: t.id, error: status === "awaiting-archive" ? job.error ?? null : null });
+    if (inset) box.append(inset);
+    if (status === "awaiting-archive") {
+      const row = el("div", "card-actions");
+      row.append(tiny("Some handoff sources are still live. Archive them when the new thread has what it needs.", "grow"));
+      row.append(textButton({
+        id: `${prefix}:archive-sources`,
+        label: "Archive sources",
+        onClick: () => ctx.sendAction("archiveSources", { id: t.id }),
+      }));
+      box.append(row);
+    }
     return box;
   }
   if (job.status !== "failed" && !job.error) return null;
@@ -237,8 +235,9 @@ export function cardSignature(ctx, t) {
   const archived = (t.archivedByDone ?? []).map((thread) => String(thread.id)).join(",");
   const start = t.startProblem ?? "";
   const unknown = t.threadsUnknown ? "unknown" : "";
-  const transition = ctx.ui.transition && ctx.ui.transition.ticketId === t.id
-    ? [ctx.ui.transition.stage, ctx.ui.transition.from, ctx.ui.transition.to, ctx.ui.transition.error, ...(ctx.ui.transition.checks ?? []).map((check) => `${check.gate}:${check.status}:${check.detail ?? ""}`)].join(":")
+  const live = ctx.transitionFor ? ctx.transitionFor(t.id) : (ctx.ui.transition && ctx.ui.transition.ticketId === t.id ? ctx.ui.transition : null);
+  const transition = live
+    ? [live.stage, live.from, live.to, live.actor ?? "", live.error, ...(live.checks ?? []).map((check) => `${check.gate}:${check.status}:${check.detail ?? ""}:${check.durationMs ?? ""}`)].join(":")
     : "";
   return [t.id, t.number, t.title, t.stage, t.kind, t.resolution, t.pendingStage, t.projectId, project, rules, parentText, childrenText, threads, blockers, criteria, handoff, age, issue, archived, start, unknown, over, expanded, menu, drag, jump, transition].join("|");
 }
@@ -250,11 +249,22 @@ export function renderCard(ctx, t) {
   const card = el("div", "ticket-card");
   card.id = `ticket:${t.id}`;
   card.dataset.ticketId = t.id;
+  card.dataset.stage = t.stage;
   card.dataset.drag = `ticket:${t.id}`;
   card.draggable = true;
   card.tabIndex = 0;
   card.setAttribute("role", "group");
   card.setAttribute("aria-label", `#${t.number} ${t.title}`);
+  const liveTransition = ctx.transitionFor ? ctx.transitionFor(t.id) : (ctx.ui.transition && ctx.ui.transition.ticketId === t.id ? ctx.ui.transition : null);
+  if (liveTransition) {
+    card.dataset.transitionState = String(liveTransition.stage ?? "running");
+    if (liveTransition.stage === "running") card.classList.add("transition-running");
+    else if (liveTransition.stage === "passed") card.classList.add("transition-passed");
+    else if (liveTransition.stage === "blocked") {
+      card.classList.add("transition-blocked");
+      if (!ctx.reboundFor || ctx.reboundFor(t.id, liveTransition)) card.classList.add("card-rebound");
+    }
+  }
   if (ctx.ui.jumpId === t.id) card.classList.add("jump-target");
   if (ctx.ui.drag && ctx.ui.drag.kind === "ticket" && ctx.ui.drag.id === t.id) card.classList.add("dimmed");
   if (over) {
@@ -285,11 +295,14 @@ export function renderCard(ctx, t) {
     const pending = renderPendingMove(ctx, t, `card:${t.id}`);
     if (pending) card.append(pending);
   }
-  if (ctx.ui.transition && ctx.ui.transition.ticketId === t.id) {
-    const gateNode = renderGateTransition(ctx.ui.transition, {
+  if (liveTransition) {
+    const gateNode = renderGateTransition(liveTransition, {
       onDismiss: () => {
-        ctx.ui.transition = null;
-        ctx.render();
+        if (ctx.dismissTransition) ctx.dismissTransition(t.id);
+        else {
+          ctx.ui.transition = null;
+          ctx.render();
+        }
       },
     });
     if (gateNode) card.append(gateNode);
