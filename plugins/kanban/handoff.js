@@ -93,6 +93,32 @@ async function stateForTicket(ticket) {
   return { worktree, moveScope: scope, prChecks: checks };
 }
 
+async function archiveFailedThread(threadId) {
+  if (threadId === null || threadId === undefined || String(threadId) === "") return;
+  try {
+    await threads.archive(String(threadId));
+  } catch (error) {
+    log("warn", `Couldn't archive failed thread ${threadId}: ${error}`);
+  }
+}
+
+function failedThreadError(thread) {
+  return new Error(`Thread ${thread?.id ?? "unknown"} failed to start`);
+}
+
+/** Runs the post-spawn settle; a failed or error-status thread is archived before the failure surfaces. */
+async function settleOrArchive(ticket, thread, options) {
+  try {
+    if (String(thread?.status) === "error") throw failedThreadError(thread);
+    await settleSpawnedThread(ticket, thread, options);
+    const fresh = await threads.get(thread.id).catch(() => thread);
+    if (String(fresh?.status) === "error") throw failedThreadError(thread);
+  } catch (error) {
+    await archiveFailedThread(thread?.id);
+    throw error;
+  }
+}
+
 /** @param {any} ticket @param {any} thread @param {{persona?: string | null, role?: string | null, prompt?: string, personaText?: string, announce?: boolean, autoSend?: boolean, progress?: Record<string, boolean>, onProgress?: (progress: Record<string, boolean>) => Promise<void> | void}} [options] */
 async function settleSpawnedThread(ticket, thread, options = {}) {
   const persona = options.persona ?? null;
@@ -227,6 +253,42 @@ export function supervisorPrompt(projectId, handoffText, options = {}) {
   return supervisorSuccessorPrompt(projectId, handoffText, options);
 }
 
+/** Live, ready writer/implementer threads win over other attached threads that still have an environment. */
+async function reusableEnvironmentId(ticket) {
+  let links;
+  try {
+    links = await handoffStore.ticketThreads(ticket.id);
+  } catch (error) {
+    log("warn", `Couldn't read ticket threads for #${ticket.number}: ${error}`);
+    return null;
+  }
+  const candidates = [];
+  for (const link of links) {
+    const thread = await store.readThread(link.threadId).catch((error) => {
+      log("warn", `Couldn't read thread ${link.threadId}: ${error}`);
+      return null;
+    });
+    if (!thread?.environmentId) continue;
+    const env = await threads.environment(String(thread.environmentId)).catch(() => null);
+    if (!env || env.status === "destroyed" || env.status === "error") continue;
+    const writer = link.role === "writer" || link.role === "implementer";
+    const liveReady = writer && thread.archivedAt === null && thread.status !== "error" && env.status === "ready";
+    const rank = liveReady ? 0 : writer ? 1 : 2;
+    candidates.push({ environmentId: String(thread.environmentId), rank, order: candidates.length });
+  }
+  candidates.sort((left, right) => left.rank - right.rank || left.order - right.order);
+  return candidates[0]?.environmentId ?? null;
+}
+
+/** origin/HEAD, else origin/main, else null so the host chooses its default base. */
+async function resolveWorktreeBaseBranch(cwd) {
+  const symbolic = await exec("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd }).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+  const head = symbolic.exitCode === 0 ? String(symbolic.stdout).trim() : "";
+  if (head) return head;
+  const main = await exec("git", ["rev-parse", "--verify", "origin/main"], { cwd }).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+  return main.exitCode === 0 && String(main.stdout).trim() ? "origin/main" : null;
+}
+
 /** @param {any} ticket @param {{persona?: string | null, prompt?: string, role?: string | null, autoSend?: boolean, onSpawned?: (thread: any) => Promise<void> | void, progress?: Record<string, boolean>, onProgress?: (progress: Record<string, boolean>) => Promise<void> | void}} [options] */
 export async function spawnForTicket(ticket, options = {}) {
   const personaText = await personaBody(options.persona);
@@ -250,33 +312,49 @@ export async function spawnForTicket(ticket, options = {}) {
       await threads.restoreEnvironment(links[0].threadId);
     }
     environment = { kind: "reuse", environmentId: ticket.environmentId };
-  } else if (project.kind === "personal") {
-    environment = { kind: "personal" };
   } else {
-    const git = await exec("git", ["rev-parse", "--verify", "HEAD"], { cwd: project.path });
-    environment = git.exitCode === 0
-      ? { kind: "worktree", branch: `kanban/${ticket.number}` }
-      : { kind: "project-default" };
+    const attachedEnvironmentId = await reusableEnvironmentId(ticket);
+    if (attachedEnvironmentId) {
+      environment = { kind: "reuse", environmentId: attachedEnvironmentId };
+    } else if (project.kind === "personal") {
+      environment = { kind: "personal" };
+    } else {
+      const git = await exec("git", ["rev-parse", "--verify", "HEAD"], { cwd: project.path });
+      if (git.exitCode === 0) {
+        const baseBranch = await resolveWorktreeBaseBranch(project.path);
+        environment = { kind: "worktree", ...(baseBranch ? { baseBranch } : {}), branch: `kanban/${ticket.number}` };
+      } else {
+        environment = { kind: "project-default" };
+      }
+    }
   }
   const title = `#${ticket.number} ${ticket.title}`;
-  const thread = await threads.spawn({
-    projectId: ticket.projectId,
-    program,
-    ...(profile?.link ? { link: profile.link } : {}),
-    ...(spawnOptions ? { options: spawnOptions } : {}),
-    title,
-    environment,
-    metadata: {
-      kanbanTicketId: ticket.id,
-      kanbanTicketNumber: ticket.number,
-      ...(explicitMode ? { kanbanExplicitMode: explicitMode } : {}),
-      persona: options.persona ?? null,
-      role,
-      hint: `Run kg kanban ticket show ${ticket.id} first; read its description and comments.`,
-    },
-  });
-  if (options.onSpawned) await options.onSpawned(thread);
-  await settleSpawnedThread(ticket, thread, {
+  let thread;
+  try {
+    thread = await threads.spawn({
+      projectId: ticket.projectId,
+      program,
+      ...(profile?.link ? { link: profile.link } : {}),
+      ...(spawnOptions ? { options: spawnOptions } : {}),
+      title,
+      environment,
+      metadata: {
+        kanbanTicketId: ticket.id,
+        kanbanTicketNumber: ticket.number,
+        ...(explicitMode ? { kanbanExplicitMode: explicitMode } : {}),
+        persona: options.persona ?? null,
+        role,
+        hint: `Run kg kanban ticket show ${ticket.id} first; read its description and comments.`,
+      },
+    });
+    if (String(thread?.status) === "error") throw failedThreadError(thread);
+    if (options.onSpawned) await options.onSpawned(thread);
+    if (String(thread?.status) === "error") throw failedThreadError(thread);
+  } catch (error) {
+    await archiveFailedThread(thread?.id);
+    throw error;
+  }
+  await settleOrArchive(ticket, thread, {
     persona: options.persona ?? null,
     role,
     prompt: options.prompt ?? "",
@@ -511,7 +589,7 @@ async function finishSuccessorInner(id, job) {
     next = await threads.get(nextId);
   }
   if (job.nextThreadId) {
-    await settleSpawnedThread(ticket, next, {
+    await settleOrArchive(ticket, next, {
       persona: job.persona,
       role: job.role ?? null,
       prompt,

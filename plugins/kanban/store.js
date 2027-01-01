@@ -731,7 +731,8 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
       for (const threadId of transitionMarked) statements.push({ sql: "UPDATE ticket_thread SET archived_by_transition = 1 WHERE thread_id = ?", params: [threadId] });
     }
     const fixRound = t.stage === "review" && wanted === "in-progress";
-    statements.push({ sql: `UPDATE ticket SET stage_at = CASE WHEN stage = ? THEN stage_at ELSE ? END, stage = ?, resolution = ?, pending_stage = NULL, pending_scope = NULL, fix_rounds = fix_rounds + ?, blocked_reason = CASE WHEN ? = 1 THEN NULL ELSE blocked_reason END, rank = CASE WHEN ? = 'backlog' AND rank IS NULL THEN (SELECT COALESCE(MAX(other.rank), 0) + 1 FROM ticket other WHERE other.project_id = ticket.project_id) ELSE rank END, updated_at = ? WHERE id = ?`, params: [wanted, now, wanted, kept, fixRound ? 1 : 0, options.override === true ? 1 : 0, wanted, now, id] });
+    const clearBlockedReason = options.override === true || wanted === "done";
+    statements.push({ sql: `UPDATE ticket SET stage_at = CASE WHEN stage = ? THEN stage_at ELSE ? END, stage = ?, resolution = ?, pending_stage = NULL, pending_scope = NULL, fix_rounds = fix_rounds + ?, blocked_reason = CASE WHEN ? = 1 THEN NULL ELSE blocked_reason END, rank = CASE WHEN ? = 'backlog' AND rank IS NULL THEN (SELECT COALESCE(MAX(other.rank), 0) + 1 FROM ticket other WHERE other.project_id = ticket.project_id) ELSE rank END, updated_at = ? WHERE id = ?`, params: [wanted, now, wanted, kept, fixRound ? 1 : 0, clearBlockedReason ? 1 : 0, wanted, now, id] });
     if (t.stage !== wanted || t.resolution !== kept) statements.push({ sql: "INSERT INTO stage_history (ticket_id, stage, resolution, at) VALUES (?, ?, ?, ?)", params: [id, wanted, kept, now] });
     // A person's stage move fences queued auto+reconcile actions by advancing mode_epoch (spec 2.B.5).
     if (moving && !actorThreadId) {

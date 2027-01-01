@@ -29,17 +29,19 @@ test("shouldApplyAutoMode only allows non-supervisor workers in auto mode", () =
   assert.equal(autoMode.shouldApplyAutoMode({ mode: "auto" }, ""), false);
 });
 
-test("spawnOptions defaults mode=auto only in auto mode and never keeps a bypass mode", () => {
-  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, null), { mode: "auto" });
-  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, {}), { mode: "auto" });
-  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { reasoning: "high" }), { reasoning: "high", mode: "auto" });
+test("spawnOptions never injects mode=auto, keeps explicit safe modes and strips bypass modes", () => {
+  assert.equal(autoMode.spawnOptions({ mode: "auto" }, null), null);
+  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, {}), {});
+  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { reasoning: "high" }), { reasoning: "high" });
   assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "build", reasoning: "high" }), { mode: "build", reasoning: "high" });
+  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "auto" }), { mode: "auto" });
   assert.deepEqual(autoMode.spawnOptions({ mode: "manual" }, { reasoning: "high" }), { reasoning: "high" });
   assert.equal(autoMode.spawnOptions({ mode: "supervised" }, null), null);
   assert.equal(autoMode.spawnOptions({ mode: "manual" }, null), null);
-  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "approve_all" }), { mode: "auto" });
-  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "bypassPermissions" }), { mode: "auto" });
-  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "danger-full-access" }), { mode: "auto" });
+  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "approve_all" }), {});
+  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "approve_all", reasoning: "high" }), { reasoning: "high" });
+  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "bypassPermissions" }), {});
+  assert.deepEqual(autoMode.spawnOptions({ mode: "auto" }, { mode: "danger-full-access" }), {});
 });
 
 test("createAutoMode applies safe mode=auto once per worker and deduplicates repeated events", async () => {
@@ -125,7 +127,7 @@ test("createAutoMode catches setOption rejection and logs at debug", async () =>
   assert.match(logs.at(-1).message, /mode=auto/);
 });
 
-test("ticket start in an auto-mode project defaults spawn options to mode=auto", async (t) => {
+test("ticket start in an auto-mode project omits options when the profile has no mode", async (t) => {
   t.after(() => autoMode.resetAutoMode());
   const projectId = await project();
   const ticket = await store.createTicket({ projectId, title: "Auto start", kind: "task" });
@@ -133,7 +135,7 @@ test("ticket start in an auto-mode project defaults spawn options to mode=auto",
   threads.state.spawned.length = 0;
   await execute({ command: "ticket", argv: ["start", ticket.id, "--json"], projectId, threadId: null });
   const spawn = threads.state.spawned.at(-1);
-  assert.deepEqual(spawn.options.options, { mode: "auto" });
+  assert.equal(Object.hasOwn(spawn.options, "options"), false);
 });
 
 test("ticket start suppresses mode=auto in manual or supervised mode and respects an explicit mode", async (t) => {
@@ -166,7 +168,8 @@ test("ticket start suppresses mode=auto in manual or supervised mode and respect
   });
   threads.state.spawned.length = 0;
   await execute({ command: "ticket", argv: ["start", bypassTicket.id, "--json"], projectId: bypassProject, threadId: null });
-  assert.deepEqual(threads.state.spawned.at(-1).options.options, { mode: "auto" });
+  assert.deepEqual(threads.state.spawned.at(-1).options.options, {});
+  assert.equal(Object.hasOwn(threads.state.spawned.at(-1).options.options, "mode"), false);
 });
 
 test("attaching a thread to a ticket in an auto-mode project applies safe mode=auto", async (t) => {
