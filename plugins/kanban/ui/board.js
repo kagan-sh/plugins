@@ -59,6 +59,7 @@ const ui = {
   composerPending: false,
   narrow: null,
   focusDialog: false,
+  focusForm: false,
   drag: null,
   over: null,
   pendingMoveRequest: null,
@@ -554,6 +555,16 @@ function focusAfterRender() {
     const target = root.querySelector(".dialog [data-autofocus], .dialog select, .dialog button");
     if (target instanceof HTMLElement) target.focus();
   }
+  if (ui.focusForm) {
+    ui.focusForm = false;
+    const formRoot = root.querySelector(".board-form-wrap:not([hidden]) .form-card");
+    const target = formRoot && (
+      formRoot.querySelector("[data-autofocus]")
+      ?? formRoot.querySelector("input:not(:disabled), textarea:not(:disabled), select:not(:disabled)")
+      ?? formRoot.querySelector("button:not(:disabled)")
+    );
+    if (target instanceof HTMLElement) target.focus();
+  }
 }
 
 /** What had the focus is gone: stay near it, on a control where the board's letter keys still work. @param {any} saved */
@@ -835,6 +846,7 @@ function openReposForm(opener = "repos") {
   ui.menu = null;
   ui.form = { kind: "repos", repo: "" };
   ui.formOpener = opener;
+  ui.focusForm = true;
   ui.issues = [];
   ui.issuesError = "";
   ui.issuesLoading = false;
@@ -971,6 +983,7 @@ function openRulesForm(opener = "rules") {
     wipLimit: rules.wipLimit == null ? "" : String(rules.wipLimit),
   };
   ui.formOpener = opener;
+  ui.focusForm = true;
   render();
 }
 
@@ -978,6 +991,7 @@ function openImportForm() {
   ui.menu = null;
   ui.form = { kind: "import" };
   ui.formOpener = "import-issue";
+  ui.focusForm = true;
   ui.issues = [];
   ui.issuesError = "";
   ui.issuesLoading = false;

@@ -1049,8 +1049,8 @@ test("More holds Repos and Rules only on a narrow screen, and focus returns to M
   rules?.click();
   await flush();
   assert.ok(document.getElementById("save-rules"));
-  assert.equal(document.activeElement?.id, "board-more");
-  query(document, ".form-card")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.ok(document.activeElement?.closest(".form-card"), "opening Rules from More moves focus into the modal");
+  document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   assert.equal(document.getElementById("save-rules"), null);
   assert.equal(document.activeElement?.id, "board-more");
   void actions;
@@ -1902,6 +1902,41 @@ test("board forms open as modal dialogs and dismiss via Escape, backdrop click, 
   document.getElementById("cancel-form")?.click();
   assert.equal(backdrop.hidden, true);
   assert.equal(document.activeElement?.id, "repos");
+});
+
+test("board form modals move initial focus inside the dialog and trap Tab cycling", async (t) => {
+  const { root, document, window } = await mountBoard(t, boardState({ repos: ["kagan-sh/plugins"] }));
+
+  // Rules modal focuses its first input on open and traps Tab / Shift+Tab.
+  document.getElementById("rules")?.focus();
+  document.getElementById("rules")?.click();
+  assert.equal(document.activeElement?.id, "rule-warn-days");
+  const controls = queryAll(root, ".board-form-backdrop .form-card button:not(:disabled), .board-form-backdrop .form-card input:not(:disabled)");
+  assert.ok(controls.length >= 4);
+  const first = controls[0];
+  const last = controls.at(-1);
+  assert.ok(first && last);
+  last.focus();
+  last.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+  assert.equal(document.activeElement, first, "Tab from last modal control wraps to first");
+  first.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+  assert.equal(document.activeElement, last, "Shift+Tab from first modal control wraps to last");
+  document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal(document.activeElement?.id, "rules");
+
+  // Linked repos modal focuses its repo input on open.
+  document.getElementById("repos")?.focus();
+  document.getElementById("repos")?.click();
+  assert.equal(document.activeElement?.id, "repo-input");
+  document.getElementById("close-form")?.click();
+  assert.equal(document.activeElement?.id, "repos");
+
+  // Import issue modal focuses its search input on open.
+  document.getElementById("import-issue")?.focus();
+  document.getElementById("import-issue")?.click();
+  assert.equal(document.activeElement?.id, "issue-query");
+  document.getElementById("cancel-form")?.click();
+  assert.equal(document.activeElement?.id, "import-issue");
 });
 
 test("modal form and inline repo row CSS keep columns fixed and prevent button truncation", async () => {
