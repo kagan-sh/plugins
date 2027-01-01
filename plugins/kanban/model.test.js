@@ -8,6 +8,7 @@ import {
   resolveHandoffOptions, threadStartupInput,
   moveScope, pendingScopeProblem, backlogRank, linkProblem, canBlock, sidebarRows,
   linkChoices, boardIndex, dropOnCard as dropCardIndexed, sortColumn,
+  threadDisplayStatus, threadIsWorking, threadStatusLine,
 } from "./model.js";
 
 const story = "A change.\n\n## Acceptance criteria\n\n- [ ] It lands\n";
@@ -342,4 +343,24 @@ test("a move uses the pushed start fact instead of a missing description", () =>
   assert.equal(planMove(compactBlocked, "in-progress").action, "refuse");
   const compactTickets = [compactStory, { ...part, description: undefined, startProblem: null }];
   assert.equal(dropOnColumn("ticket:tkt_5", "in-progress", compactTickets).action, "move");
+});
+
+test("alive active ACP threads with busy=false are treated as idle rather than working", () => {
+  const aliveIdle = { id: "thr_1", status: "active", busy: false };
+  const midTurn = { id: "thr_2", status: "active", busy: true };
+  const starting = { id: "thr_3", status: "starting", busy: false };
+  const running = { id: "thr_4", status: "running", busy: false };
+
+  assert.equal(threadIsWorking(aliveIdle), false);
+  assert.equal(threadDisplayStatus(aliveIdle), "idle");
+  assert.equal(threadStatusLine([aliveIdle]), null);
+
+  assert.equal(threadIsWorking(midTurn), true);
+  assert.equal(threadDisplayStatus(midTurn), "active");
+  assert.equal(threadStatusLine([midTurn]), "Thread status · 1 working");
+
+  assert.equal(threadIsWorking(starting), true);
+  assert.equal(threadDisplayStatus(starting), "starting");
+  assert.equal(threadIsWorking(running), true);
+  assert.equal(threadStatusLine([aliveIdle, midTurn, starting]), "Thread status · 2 working");
 });

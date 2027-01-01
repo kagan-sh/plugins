@@ -1,13 +1,108 @@
 // @ts-check
 // Collapsible project orchestrator footer: single status bar, setup view and chat drawer.
 import { stamp } from "../view-model.js";
-import { el, textButton, tiny } from "./dom.js";
+import { el, svgIcon, textButton, tiny } from "./dom.js";
 import { markdownView } from "./markdown.js";
 
 const MODES = ["manual", "supervised", "auto"];
 const ACTIVE_TOOL_STATUS = new Set(["running", "active", "pending", "started", "queued", "in_progress", "in-progress"]);
+const ERROR_TOOL_STATUS = new Set(["failed", "error", "errored", "cancelled", "canceled"]);
+const DRAWER_HEIGHT_KEY = "kagan.kanban.orchestratorHeight";
+const MIN_DRAWER_HEIGHT = 180;
+const MAX_DRAWER_HEIGHT = 560;
+const NESTED_SUBCOMMAND = new Set(["kanban", "thread", "environment", "pr", "issue", "repo", "run", "workflow"]);
 /** @type {WeakMap<object, any>} */
 const footerStates = new WeakMap();
+
+/** @returns {number | null} */
+function readSavedDrawerHeight() {
+  try {
+    const raw = window.localStorage?.getItem(DRAWER_HEIGHT_KEY);
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= MIN_DRAWER_HEIGHT ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** @param {number | null} height */
+function saveDrawerHeight(height) {
+  try {
+    if (height == null) window.localStorage?.removeItem(DRAWER_HEIGHT_KEY);
+    else window.localStorage?.setItem(DRAWER_HEIGHT_KEY, String(Math.round(height)));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+/** @param {number} height */
+function clampDrawerHeight(height) {
+  const viewportCap = Math.max(240, Math.round((window.innerHeight || 900) * 0.62));
+  return Math.max(MIN_DRAWER_HEIGHT, Math.min(Math.min(MAX_DRAWER_HEIGHT, viewportCap), Math.round(height)));
+}
+
+/** @param {string} value */
+function pathBasename(value) {
+  const cleaned = value.trim().replace(/^["'`]|["'`]$/g, "").replace(/[),;]+$/, "");
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : cleaned;
+}
+
+/**
+ * Convert a raw tool title into a concise human-readable action label and icon kind.
+ * @param {string} rawTitle @param {boolean} active
+ * @returns {{ label: string, icon: "file" | "terminal" | "wrench" }}
+ */
+export function summarizeToolCall(rawTitle, active = false) {
+  const title = String(rawTitle ?? "").trim();
+  if (!title) return { label: active ? "Running tool" : "Tool call", icon: "wrench" };
+
+  const fileMatch = title.match(/^(File|Read|View|Open|Edit|Write|Create|Delete|Remove)\s+(.+)$/i);
+  if (fileMatch) {
+    const verb = fileMatch[1].toLowerCase();
+    const target = pathBasename(fileMatch[2].split(/\s+/)[0] ?? fileMatch[2]);
+    const action = verb === "file" || verb === "read" || verb === "view" || verb === "open"
+      ? (active ? "Reading" : "Read")
+      : verb === "edit"
+        ? (active ? "Editing" : "Edited")
+        : verb === "write" || verb === "create"
+          ? (active ? "Writing" : "Wrote")
+          : (active ? "Updating" : "Updated");
+    return { label: `${action} ${target}`, icon: "file" };
+  }
+
+  const runMatch = title.match(/^Run\s+(.+)$/i);
+  if (runMatch) {
+    const rest = runMatch[1].trim();
+    const short = rest.length > 44 ? `${rest.slice(0, 41)}…` : rest;
+    return { label: `${active ? "Running" : "Ran"} ${short}`, icon: "wrench" };
+  }
+
+  const primaryCmd = title.split(/\s*(?:&&|\|\||;|\|)\s*/)[0].trim();
+  const tokens = primaryCmd.split(/\s+/).filter(Boolean);
+  const first = tokens[0] ?? "";
+  const looksLikeShell = first === "kg" || first === "git" || first === "gh" || first.startsWith("./")
+    || /[;&|]/.test(title) || tokens.some((tok) => /^--?[a-zA-Z]/.test(tok));
+  if (tokens.length >= 2 && looksLikeShell) {
+    const words = [first];
+    for (let i = 1; i < tokens.length && words.length < 3; i += 1) {
+      const tok = tokens[i];
+      if (tok.startsWith("-")) break;
+      if (tok.includes("/") || tok.includes("\\")) {
+        words.push(pathBasename(tok));
+        break;
+      }
+      words.push(tok);
+      if (words.length === 2 && !NESTED_SUBCOMMAND.has(tok.toLowerCase())) break;
+    }
+    return { label: `${active ? "Running" : "Ran"} ${words.join(" ")}`, icon: "terminal" };
+  }
+
+  const compact = title.replace(/(?:\.\.\/|\/)[\w./-]+\/([\w.-]+)/g, "$1");
+  const trimmed = compact.length > 48 ? `${compact.slice(0, 45)}…` : compact;
+  return { label: active ? `Running ${trimmed}` : trimmed, icon: "wrench" };
+}
 
 /** @param {any} raw */
 function normalizeItems(raw) {
@@ -208,11 +303,12 @@ function buildComposer(ctx, state) {
     event.preventDefault();
     void submitMessage(ctx);
   });
+  const box = el("div", "orchestrator-composer-box");
   const input = el("textarea", "kagan-field orchestrator-input");
   input.id = "orchestrator-input";
   input.rows = 1;
   input.setAttribute("aria-label", "Message the orchestrator");
-  input.placeholder = "Message orchestrator… (Enter to send, Shift+Enter for newline)";
+  input.placeholder = "Message orchestrator…";
   input.addEventListener("input", () => {
     ctx.ui.orchestratorDraft = input.value;
     updateSendButton(ctx, state);
@@ -236,13 +332,75 @@ function buildComposer(ctx, state) {
   const send = el("button", "kagan-button primary small orchestrator-send", "Send");
   send.type = "submit";
   send.id = "orchestrator-send";
-  const row = el("div", "orchestrator-composer-row");
-  row.append(input, send);
-  form.append(row);
+  const inner = el("div", "orchestrator-composer-inner");
+  box.append(input, send);
+  const hint = el("div", "orchestrator-composer-hint", "Enter to send · Shift+Enter for newline");
+  inner.append(box, hint);
+  form.append(inner);
   state.composer = form;
   state.input = input;
   state.send = send;
   return form;
+}
+
+/** @param {any} state @param {HTMLElement} drawer */
+function attachResizeHandle(state, drawer) {
+  const handle = el("div", "orchestrator-resize-handle");
+  handle.id = "orchestrator-resize-handle";
+  handle.tabIndex = 0;
+  handle.setAttribute("role", "separator");
+  handle.setAttribute("aria-orientation", "horizontal");
+  handle.setAttribute("aria-label", "Resize orchestrator chat");
+  handle.title = "Drag to resize chat (double-click to reset)";
+  handle.append(el("span", "orchestrator-resize-grip"));
+
+  const applyHeight = (next) => {
+    const clamped = clampDrawerHeight(next);
+    drawer.style.height = `${clamped}px`;
+    state.drawerHeight = clamped;
+    return clamped;
+  };
+
+  const saved = state.drawerHeight ?? readSavedDrawerHeight();
+  if (saved != null) applyHeight(saved);
+
+  handle.addEventListener("dblclick", () => {
+    state.drawerHeight = null;
+    drawer.style.removeProperty("height");
+    saveDrawerHeight(null);
+  });
+
+  handle.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const current = state.drawerHeight ?? (drawer.getBoundingClientRect().height || 260);
+    const delta = event.key === "ArrowUp" ? 24 : -24;
+    saveDrawerHeight(applyHeight(current + delta));
+  });
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = drawer.getBoundingClientRect().height || state.drawerHeight || 260;
+    let latest = startHeight;
+    state.root.classList.add("resizing");
+    const onMove = (moveEvent) => {
+      latest = applyHeight(startHeight + (startY - moveEvent.clientY));
+    };
+    const onUp = () => {
+      state.root.classList.remove("resizing");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      saveDrawerHeight(latest);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  });
+
+  return handle;
 }
 
 /** @param {any} ctx */
@@ -251,6 +409,7 @@ function createFooterState(ctx) {
   const state = {
     root: null,
     bar: null,
+    actions: null,
     dot: null,
     title: null,
     stateNode: null,
@@ -259,6 +418,8 @@ function createFooterState(ctx) {
     setupButton: null,
     toggle: null,
     drawer: null,
+    resizeHandle: null,
+    drawerHeight: readSavedDrawerHeight(),
     view: null,
     errorNode: null,
     errorText: null,
@@ -298,6 +459,7 @@ function createFooterState(ctx) {
     ctx.render();
   });
   const spacer = el("span", "spacer");
+  const actions = el("div", "orchestrator-bar-actions");
   const setupButton = textButton({
     id: "orchestrator-setup",
     label: "Setup",
@@ -331,10 +493,12 @@ function createFooterState(ctx) {
     ctx.ui.pendingFocusId = "orchestrator-toggle";
     ctx.render();
   });
-  bar.append(dot, label, title, stateNode, modeBadge, spacer, setupButton, toggle);
+  actions.append(setupButton, toggle);
+  bar.append(dot, label, title, stateNode, modeBadge, spacer, actions);
   root.append(bar);
   state.root = root;
   state.bar = bar;
+  state.actions = actions;
   state.dot = dot;
   state.title = title;
   state.stateNode = stateNode;
@@ -346,7 +510,9 @@ function createFooterState(ctx) {
 
 /** @param {any} state */
 function teardownView(state) {
+  if (state.resizeHandle && state.resizeHandle.parentNode) state.resizeHandle.remove();
   if (state.drawer && state.drawer.parentNode) state.drawer.remove();
+  state.resizeHandle = null;
   state.drawer = null;
   state.view = null;
   state.errorNode = null;
@@ -366,6 +532,9 @@ function buildChatView(ctx, state) {
   const drawer = el("div", "orchestrator-drawer");
   drawer.id = "orchestrator-drawer";
   drawer.dataset.view = "chat";
+
+  const handle = attachResizeHandle(state, drawer);
+  state.root.insertBefore(handle, state.bar);
 
   const error = el("div", "orchestrator-error");
   error.setAttribute("role", "alert");
@@ -388,6 +557,7 @@ function buildChatView(ctx, state) {
 
   drawer.append(error, chat, composer);
   state.root.append(drawer);
+  state.resizeHandle = handle;
   state.drawer = drawer;
   state.view = "chat";
   state.errorNode = error;
@@ -396,6 +566,29 @@ function buildChatView(ctx, state) {
   state.chatInner = inner;
   state.emptyNode = empty;
   state.emptyText = emptyText;
+}
+
+/**
+ * Group consecutive tool items into collapsible runs while preserving messages and thoughts.
+ * @param {any[]} items
+ */
+function buildDisplayEntries(items) {
+  /** @type {any[]} */
+  const entries = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item.kind !== "tool") {
+      entries.push({ kind: item.kind, item, index });
+      continue;
+    }
+    const prev = entries.at(-1);
+    if (prev && prev.kind === "tool-group") {
+      prev.items.push({ item, index });
+    } else {
+      entries.push({ kind: "tool-group", id: item.id, items: [{ item, index }] });
+    }
+  }
+  return entries;
 }
 
 /** @param {any} ctx @param {any} state @param {any} data */
@@ -420,20 +613,22 @@ function updateChatView(ctx, state, data) {
   const lastIndex = items.length - 1;
   let lastMessageIndex = -1;
   for (let index = 0; index < items.length; index += 1) if (items[index].kind === "message") lastMessageIndex = index;
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index];
-    let key = `${item.kind}:${item.id}`;
-    if (seen.has(key)) key = `${key}:${index}`;
+
+  const entries = buildDisplayEntries(items);
+  for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+    const entry = entries[entryIndex];
+    const baseId = entry.kind === "tool-group" ? entry.id : entry.item.id;
+    let key = `${entry.kind}:${baseId}`;
+    if (seen.has(key)) key = `${key}:${entryIndex}`;
     seen.add(key);
     let record = state.itemRecords.get(key);
     if (!record) {
-      record = createItemRecord(item.kind, key);
+      record = createItemRecord(entry.kind, key);
       state.itemRecords.set(key, record);
     }
-    const isLatest = index === lastIndex;
-    if (item.kind === "tool") updateToolRecord(record, item, working, isLatest);
-    else if (item.kind === "thought") updateThoughtRecord(record, item, working && index > lastMessageIndex);
-    else updateMessageRecord(ctx, record, item);
+    if (entry.kind === "tool-group") updateToolGroupRecord(record, entry.items, working, lastIndex);
+    else if (entry.kind === "thought") updateThoughtRecord(record, entry.item, working && entry.index > lastMessageIndex);
+    else updateMessageRecord(ctx, record, entry.item);
     desired.push(record.node);
   }
 
@@ -460,16 +655,27 @@ function createItemRecord(kind, key) {
   if (kind === "thought") {
     const node = el("details", "orchestrator-thought");
     node.dataset.msgKey = key;
-    const summary = el("summary", "orchestrator-thought-summary", "Thought");
+    const summary = el("summary", "orchestrator-thought-summary");
+    const chevron = svgIcon("chevron-right", "orchestrator-disclosure-chevron");
+    const label = el("span", "orchestrator-thought-label", "Thought");
+    summary.append(chevron, label);
     const body = el("div", "orchestrator-thought-text");
     node.append(summary, body);
-    return { kind, key, node, summary, body, text: null, active: null };
+    return { kind, key, node, summary, label, body, text: null, active: null };
   }
-  if (kind === "tool") {
-    const node = el("div", "orchestrator-tool");
+  if (kind === "tool-group") {
+    const node = el("details", "orchestrator-tool-group");
     node.dataset.msgKey = key;
     node.dataset.status = "done";
-    return { kind, key, node, text: null };
+    const summary = el("summary", "orchestrator-tool-summary");
+    const dot = el("span", "orchestrator-tool-dot");
+    dot.setAttribute("aria-hidden", "true");
+    const label = el("span", "orchestrator-tool-summary-text");
+    const chevron = svgIcon("chevron-right", "orchestrator-disclosure-chevron");
+    summary.append(dot, label, chevron);
+    const list = el("div", "orchestrator-tool-list");
+    node.append(summary, list);
+    return { kind, key, node, summary, dot, label, list, signature: null };
   }
   const node = el("article", "orchestrator-message");
   node.dataset.msgKey = key;
@@ -509,7 +715,7 @@ function updateThoughtRecord(record, item, active) {
     record.body.textContent = String(item.text ?? "");
   }
   const label = active ? "Thinking" : "Thought";
-  if (record.summary.textContent !== label) record.summary.textContent = label;
+  if (record.label.textContent !== label) record.label.textContent = label;
   const activeValue = String(active);
   if (record.node.dataset.active !== activeValue) record.node.dataset.active = activeValue;
   if (record.active !== active) {
@@ -518,24 +724,68 @@ function updateThoughtRecord(record, item, active) {
   }
 }
 
-/** @param {any} record @param {any} item @param {boolean} working @param {boolean} isLatest */
-function updateToolRecord(record, item, working, isLatest) {
-  const status = String(item.status ?? "");
-  const lower = status.toLowerCase();
+/** @param {any} item @param {boolean} working @param {boolean} isLatest */
+function resolveToolStatus(item, working, isLatest) {
+  const rawStatus = String(item.status ?? "");
+  const lower = rawStatus.toLowerCase();
   const active = ACTIVE_TOOL_STATUS.has(lower)
     ? (working || isLatest)
     : lower === "" && working;
-  const statusValue = active ? "running" : (lower || "done");
-  if (record.node.dataset.status !== statusValue) record.node.dataset.status = statusValue;
-  const text = active
-    ? `Running: ${item.title}`
-    : status
-      ? `Tool: ${item.title} (${status})`
-      : `Tool: ${item.title}`;
-  if (record.text !== text) {
-    record.text = text;
-    record.node.textContent = text;
+  if (active) return { statusValue: "running", active: true, failed: false, rawStatus };
+  const failed = ERROR_TOOL_STATUS.has(lower);
+  return { statusValue: failed ? "failed" : (lower || "done"), active: false, failed, rawStatus };
+}
+
+/** @param {any} record @param {Array<{ item: any, index: number }>} entries @param {boolean} working @param {number} lastIndex */
+function updateToolGroupRecord(record, entries, working, lastIndex) {
+  const resolved = entries.map(({ item, index }) => {
+    const info = resolveToolStatus(item, working, index === lastIndex);
+    const summary = summarizeToolCall(item.title, info.active);
+    return { item, ...info, summary };
+  });
+
+  const runningItem = [...resolved].reverse().find((entry) => entry.active);
+  const failedCount = resolved.filter((entry) => entry.failed).length;
+  const groupStatus = runningItem ? "running" : failedCount ? "failed" : "done";
+  const count = resolved.length;
+
+  let summaryText = "";
+  if (count === 1) {
+    summaryText = resolved[0].summary.label;
+  } else if (runningItem) {
+    summaryText = `${runningItem.summary.label} (${count} tool calls)`;
+  } else {
+    const latest = resolved[count - 1].summary.label;
+    summaryText = `${count} tool calls · ${latest}`;
   }
+
+  const signature = `${groupStatus}|${summaryText}|${resolved.map((r) => `${r.item.id}:${r.statusValue}:${r.item.title}`).join("||")}`;
+  if (record.signature === signature) return;
+  record.signature = signature;
+
+  record.node.dataset.status = groupStatus;
+  record.node.dataset.count = String(count);
+  record.dot.dataset.status = groupStatus;
+  record.label.textContent = summaryText;
+
+  const rows = resolved.map((entry) => {
+    const row = el("div", "orchestrator-tool-item");
+    row.dataset.status = entry.statusValue;
+    const head = el("div", "orchestrator-tool-item-head");
+    head.append(
+      svgIcon(entry.summary.icon, "orchestrator-tool-item-icon"),
+      el("span", "orchestrator-tool-item-label", entry.summary.label),
+    );
+    if (entry.rawStatus) {
+      head.append(el("span", "orchestrator-tool-item-status", entry.rawStatus));
+    }
+    row.append(head);
+    if (entry.item.title !== entry.summary.label) {
+      row.append(el("div", "orchestrator-tool-raw", entry.item.title));
+    }
+    return row;
+  });
+  record.list.replaceChildren(...rows);
 }
 
 /** @param {any} ctx @param {any} state @param {any} data */
@@ -569,7 +819,7 @@ function syncFooterState(ctx, state, data) {
         },
       });
     }
-    if (state.openThread.parentNode !== state.bar) state.bar.insertBefore(state.openThread, state.setupButton);
+    if (state.openThread.parentNode !== state.actions) state.actions.insertBefore(state.openThread, state.setupButton);
   } else if (state.openThread && state.openThread.parentNode) {
     state.openThread.remove();
   }

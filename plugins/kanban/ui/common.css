@@ -125,6 +125,12 @@ textarea:focus-visible,
   padding: 0 var(--space-xs);
 }
 
+.kagan-icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+}
+
 .menu-anchor {
   position: relative;
   display: inline-flex;

@@ -290,7 +290,7 @@ function statusMark(thread) {
     if (!mark) return null;
     box.append(el("span", mark, mark === "failed-bang" ? "!" : undefined));
     label = thread.indicatorLabel || thread.indicator;
-  } else if (thread.status === "starting" || ui.busySet.has(thread.id)) {
+  } else if (thread.status === "starting" || thread.status === "running" || ui.busySet.has(thread.id) || thread.busy === true) {
     box.append(el("span", "spinner"));
     label = statusWord(thread.status === "starting" ? "starting" : "active");
   } else if (thread.status === "error") {

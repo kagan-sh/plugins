@@ -133,8 +133,9 @@ test("orchestrator footer collapses, expands, sends chat and supports shortcuts"
 
   const input = /** @type {HTMLTextAreaElement} */ (document.getElementById("orchestrator-input"));
   assert.equal(input.rows, 1);
-  assert.equal(input.placeholder, "Message orchestrator… (Enter to send, Shift+Enter for newline)");
-  assert.equal(drawer.querySelector(".orchestrator-composer > .tiny"), null);
+  assert.equal(input.placeholder, "Message orchestrator…");
+  assert.match(drawer.querySelector(".orchestrator-composer-hint")?.textContent ?? "", /Enter to send/);
+  assert.ok(document.getElementById("orchestrator-resize-handle"));
   input.value = "Hello from the board";
   input.dispatchEvent(new window.Event("input", { bubbles: true }));
   input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
@@ -283,12 +284,13 @@ test("orchestrator chat reconciles in place and keeps message identity, scroll a
   assert.equal(chat.scrollTop, 10, "scrolled-up chats keep their position");
 });
 
-test("orchestrator chat renders thinking and tool activity cleanly", async (t) => {
+test("orchestrator chat renders thinking and grouped collapsible tool activity cleanly", async (t) => {
   const initial = boardState();
   initial.orchestrator.supervisorState = "busy";
   initial.orchestrator.items = [
     { kind: "thought", id: "th1", text: "Inspecting the board", at: 1000 },
-    { kind: "tool", id: "tool_1", title: "read board", status: "running", at: 1100 },
+    { kind: "tool", id: "tool_1", title: "File ../../../.gemini/scratch/ruleset-30121012.json", status: "completed", at: 1050 },
+    { kind: "tool", id: "tool_2", title: "kg thread run --project-id prj_1 --parent-thread-id thr_1", status: "running", at: 1100 },
   ];
   const { document, window } = await mountBoard(t, initial);
   /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-toggle")).click();
@@ -297,22 +299,45 @@ test("orchestrator chat renders thinking and tool activity cleanly", async (t) =
   assert.ok(thought);
   assert.equal(thought.open, true);
   assert.match(thought.textContent ?? "", /Inspecting the board/);
-  const tool = query(document, ".orchestrator-tool");
-  assert.equal(tool?.textContent, "Running: read board");
-  assert.equal(tool?.getAttribute("data-status"), "running");
+  const group = /** @type {HTMLDetailsElement | null} */ (query(document, ".orchestrator-tool-group"));
+  assert.ok(group);
+  assert.equal(group.tagName, "DETAILS");
+  assert.equal(group.getAttribute("data-status"), "running");
+  assert.equal(group.getAttribute("data-count"), "2");
+  assert.equal(group.querySelector(".orchestrator-tool-summary-text")?.textContent, "Running kg thread run (2 tool calls)");
+  assert.equal(group.querySelectorAll(".orchestrator-tool-item").length, 2);
+  assert.equal(group.querySelector(".orchestrator-tool-item-label")?.textContent, "Read ruleset-30121012.json");
 
   const done = boardState({ rev: 2 });
   done.orchestrator.supervisorState = "idle";
   done.orchestrator.items = [
     { kind: "thought", id: "th1", text: "Inspecting the board", at: 1000 },
-    { kind: "tool", id: "tool_1", title: "read board", status: "completed", at: 1200 },
+    { kind: "tool", id: "tool_1", title: "File ../../../.gemini/scratch/ruleset-30121012.json", status: "completed", at: 1050 },
+    { kind: "tool", id: "tool_2", title: "kg thread run --project-id prj_1 --parent-thread-id thr_1", status: "completed", at: 1200 },
     { kind: "message", id: "m1", role: "assistant", text: "All done", at: 1300 },
   ];
   pushState(window, done);
   const collapsed = /** @type {HTMLDetailsElement} */ (query(document, ".orchestrator-thought"));
   assert.equal(collapsed.open, false, "older thinking collapses once the turn is over");
-  assert.equal(collapsed.querySelector("summary")?.textContent, "Thought");
-  assert.equal(query(document, ".orchestrator-tool")?.textContent, "Tool: read board (completed)");
+  assert.equal(collapsed.querySelector(".orchestrator-thought-label")?.textContent, "Thought");
+  const doneGroup = query(document, ".orchestrator-tool-group");
+  assert.equal(doneGroup?.getAttribute("data-status"), "done");
+  assert.equal(doneGroup?.querySelector(".orchestrator-tool-summary-text")?.textContent, "2 tool calls · Ran kg thread run");
+});
+
+test("orchestrator resize handle adjusts and persists drawer height via keyboard", async (t) => {
+  const { document, window } = await mountBoard(t, boardState());
+  /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-toggle")).click();
+  await flush();
+  const handle = document.getElementById("orchestrator-resize-handle");
+  const drawer = document.getElementById("orchestrator-drawer");
+  assert.ok(handle && drawer);
+  handle.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+  assert.equal(drawer.style.height, "284px");
+  assert.equal(window.localStorage.getItem("kagan.kanban.orchestratorHeight"), "284");
+  handle.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+  assert.equal(drawer.style.height, "");
+  assert.equal(window.localStorage.getItem("kagan.kanban.orchestratorHeight"), null);
 });
 
 test("moving a card shows running gates, then the blocked result and its detail", async (t) => {

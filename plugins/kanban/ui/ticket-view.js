@@ -1,7 +1,7 @@
 // @ts-check
 // The ticket page inside the board panel.
 import { KINDS, USER_STORY_WARNING, kindWord, looksLikeUserStory, startProblem } from "../rules.js";
-import { TITLES, commentWhen, criteriaLine, descriptionPreview, linkChoices, threadStatusLine } from "../model.js";
+import { TITLES, commentWhen, criteriaLine, descriptionPreview, linkChoices, threadDisplayStatus, threadStatusLine } from "../model.js";
 import { HANDING_OFF, STATUS_WORD, commentAuthor, stamp, statusWord } from "../view-model.js";
 import { ago, threadTree } from "../ui-model.js";
 import { button, el, menuControl, statusMark, textButton, tiny, warning } from "./dom.js";
@@ -347,7 +347,8 @@ function renderThreads(ctx, t) {
     const joined = linksById.get(thread.id);
     const row = el("div", "row ticket-thread-row");
     row.style.paddingLeft = `calc(${depth} * 0.75rem)`;
-    row.append(statusMark(thread.status, statusWord(thread.status)));
+    const displayStatus = threadDisplayStatus(thread);
+    row.append(statusMark(displayStatus, statusWord(displayStatus)));
     row.append(textButton({
       id: `ticket-thread:${thread.id}`,
       label: `${thread.title}${thread.projectId !== t.projectId ? ` · ${project?.name ?? thread.projectId}` : ""}${joined?.persona ? ` · ${joined.persona}` : ""}`,

@@ -2,6 +2,70 @@
 // Small DOM helpers shared by the board and list pages.
 import { statusWord } from "../view-model.js";
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** @type {Record<string, string[]>} */
+const ICON_PATHS = {
+  "shield-check": [
+    "M8 1.75L3 3.75v4.1c0 3.05 2.13 5.5 5 6.4 2.87-.9 5-3.35 5-6.4v-4.1L8 1.75z",
+    "M5.75 8.1l1.55 1.55 3.1-3.2",
+  ],
+  "check-circle": [
+    "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12z",
+    "M5.5 8.15l1.7 1.7 3.3-3.5",
+  ],
+  "chevron-right": [
+    "M6 3.75L10.25 8 6 12.25",
+  ],
+  search: [
+    "M7.25 12.25a5 5 0 1 0 0-10 5 5 0 0 0 0 10z",
+    "M11 11l3 3",
+  ],
+  x: [
+    "M4.25 4.25l7.5 7.5",
+    "M11.75 4.25l-7.5 7.5",
+  ],
+  terminal: [
+    "M3 4.5L6.5 8 3 11.5",
+    "M8 11.5h5",
+  ],
+  file: [
+    "M4 2.25h5.25L12.5 5.5v8.25H4V2.25z",
+    "M9 2.25V5.75h3.5",
+  ],
+  wrench: [
+    "M10.4 3.1a3.2 3.2 0 0 0-3.7 4.2L3.1 10.9a1.4 1.4 0 1 0 2 2l3.6-3.6a3.2 3.2 0 0 0 4.2-3.7l-1.9 1.9-1.6-.4-.4-1.6 1.4-2.4z",
+  ],
+  check: [
+    "M3.5 8.4l2.9 2.9 6.1-6.5",
+  ],
+};
+
+/**
+ * Crisp single-color stroke SVG icon using `currentColor`.
+ * @param {keyof typeof ICON_PATHS} name @param {string} [className]
+ * @returns {SVGSVGElement}
+ */
+export function svgIcon(name, className = "") {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.5");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", `kagan-icon icon-${name} ${className}`.trim());
+  for (const d of ICON_PATHS[name] ?? []) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
 /**
  * @template {keyof HTMLElementTagNameMap} K
  * @param {K} tag @param {string} [className] @param {string} [text]
