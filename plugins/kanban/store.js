@@ -509,6 +509,27 @@ export function dismissMove(id) {
   });
 }
 
+async function humanMoveEpochStatements(projectId, from, to, at) {
+  const [modeRows, ruleRows] = await Promise.all([
+    query("SELECT mode, mode_epoch, supervisor_thread_id FROM project_mode WHERE project_id = ?", [projectId]),
+    query("SELECT reconcile FROM board_rules WHERE project_id = ?", [projectId]),
+  ]);
+  if (!modeRows.length || String(modeRows[0].mode) !== "auto") return [];
+  if (!ruleRows.length || Number(ruleRows[0].reconcile) !== 1) return [];
+  const epoch = Number(modeRows[0].mode_epoch ?? 0) + 1;
+  return [
+    { sql: "UPDATE project_mode SET mode_epoch = ?, updated_at = ? WHERE project_id = ?", params: [epoch, at, projectId] },
+    {
+      sql: "INSERT INTO mode_transition (project_id, mode, mode_epoch, supervisor_thread_id, reason, actor_thread_id, at) VALUES (?, 'auto', ?, ?, ?, NULL, ?)",
+      params: [projectId, epoch, modeRows[0].supervisor_thread_id ?? null, `Human stage move: ${from} -> ${to}`, at],
+    },
+    {
+      sql: "DELETE FROM mode_transition WHERE project_id = ? AND id NOT IN (SELECT id FROM mode_transition WHERE project_id = ? ORDER BY id DESC LIMIT 50)",
+      params: [projectId, projectId],
+    },
+  ];
+}
+
 /** @param {string | null} actorThreadId @param {string | null} supervisorThreadId */
 function transitionActor(actorThreadId, supervisorThreadId) {
   if (!actorThreadId) return "you";
@@ -629,6 +650,10 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     const fixRound = t.stage === "review" && wanted === "in-progress";
     statements.push({ sql: `UPDATE ticket SET stage_at = CASE WHEN stage = ? THEN stage_at ELSE ? END, stage = ?, resolution = ?, pending_stage = NULL, pending_scope = NULL, fix_rounds = fix_rounds + ?, blocked_reason = CASE WHEN ? = 1 THEN NULL ELSE blocked_reason END, rank = CASE WHEN ? = 'backlog' AND rank IS NULL THEN (SELECT COALESCE(MAX(other.rank), 0) + 1 FROM ticket other WHERE other.project_id = ticket.project_id) ELSE rank END, updated_at = ? WHERE id = ?`, params: [wanted, now, wanted, kept, fixRound ? 1 : 0, options.override === true ? 1 : 0, wanted, now, id] });
     if (t.stage !== wanted || t.resolution !== kept) statements.push({ sql: "INSERT INTO stage_history (ticket_id, stage, resolution, at) VALUES (?, ?, ?, ?)", params: [id, wanted, kept, now] });
+    // A person's stage move fences queued auto+reconcile actions by advancing mode_epoch (spec 2.B.5).
+    if (moving && !actorThreadId) {
+      for (const statement of await humanMoveEpochStatements(t.projectId, t.stage, wanted, now)) statements.push(statement);
+    }
     let moved;
     try {
       await transaction(statements);

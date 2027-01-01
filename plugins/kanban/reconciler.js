@@ -4,6 +4,7 @@
 // effect ledger under ticketId:windowId:step so replay is idempotent.
 import { query, run } from "kagan/database";
 import { settings, log as hostLog } from "kagan/host";
+import * as threads from "kagan/threads";
 import * as store from "./store.js";
 import * as handoff from "./handoff.js";
 import * as handoffStore from "./store-handoff.js";
@@ -19,7 +20,11 @@ import { footprintOverlap } from "./rules.js";
 
 export const RECONCILER_ACTOR = "reconciler";
 const ACTIVE_HANDOFF = new Set(["requested", "collecting", "spawning", "verifying", "awaiting-archive"]);
-const BUSY_THREAD = new Set(["active", "starting", "stopping", "pending"]);
+// ACP threads stay `status === "active"` between turns, so status alone cannot say busy.
+// Only lifecycle transitions and explicit failure/waiting states disqualify a turn boundary.
+const BLOCKING_THREAD_STATUS = new Set(["starting", "stopping", "pending", "failed", "error", "waiting"]);
+const ERROR_OUTCOMES = new Set(["error", "failed", "cancelled", "canceled", "aborted"]);
+const NEEDS_OUTCOMES = new Set(["needs-input", "needs_input", "needsinput", "needs-human", "waiting", "paused", "interrupted"]);
 const MAX_PASSES = 8;
 
 const queues = new Map();
@@ -68,6 +73,8 @@ function effectIdFor(ticket, step) {
 }
 
 async function runStep(ctx, ticket, step, kind, fn) {
+  // Fence before claiming the effect so a stale epoch never writes into effect_ledger.
+  await ctx.guard();
   return effects.runEffect({
     ticketId: ticket.id,
     projectId: ticket.projectId,
@@ -181,12 +188,30 @@ async function currentWriter(ticket) {
   return { thread: null, writerCycle };
 }
 
-async function quietTerminal(thread) {
+async function threadTurnQuiet(thread) {
   if (!thread) return false;
-  if (BUSY_THREAD.has(String(thread.status ?? ""))) return false;
-  if (busy.isBusy(String(thread.id))) return false;
-  const record = await telemetry.getTelemetry(String(thread.id)).catch(() => null);
-  if (record && (record.busy || record.promptPendingTurn)) return false;
+  if (thread.archivedAt !== null && thread.archivedAt !== undefined) return false;
+  const status = String(thread.status ?? "").toLowerCase();
+  if (BLOCKING_THREAD_STATUS.has(status)) return false;
+  const threadId = String(thread.id);
+  if (busy.isBusy(threadId)) return false;
+  const record = await telemetry.getTelemetry(threadId).catch(() => null);
+  if (!record) return false;
+  if (!telemetry.atTurnBoundary(record)) return false;
+  const outcome = String(record.lastOutcome ?? "").toLowerCase();
+  if (record.lastError || ERROR_OUTCOMES.has(outcome) || NEEDS_OUTCOMES.has(outcome)) return false;
+  const lastEvent = String(record.lastEvent ?? "").toLowerCase();
+  if (lastEvent === "thread.waiting" || lastEvent === "thread.failed") return false;
+  return record;
+}
+
+async function quietTerminal(thread, ticket) {
+  const record = await threadTurnQuiet(thread);
+  if (!record) return false;
+  const ended = Number(record.lastTurnEndedAt ?? 0);
+  if (ended <= 0) return false;
+  const stageAt = Number(ticket?.stageAt ?? 0);
+  if (ended < stageAt) return false;
   return true;
 }
 
@@ -258,6 +283,12 @@ async function closePass(ctx) {
     const ticket = store.ticket(row);
     if (ticket.pendingStage || ticket.blockedReason || ticket.budgetLimited) continue;
     if (await activeHandoffInFlight(ticket.id)) continue;
+    const verdicts = await verdictsFor(ticket);
+    const latest = verdicts[0] ?? null;
+    // Only an APPROVE at the current HEAD clears review; a newer REJECT/REQUEST_CHANGES or a
+    // still-pending review never evaluates or records close-gate diagnostics.
+    if (!latest || latest.verdict !== "APPROVE") continue;
+    if (!(await verdictMatchesHead(ticket, latest))) continue;
     const evaluated = await gates.evaluateTransition(ticket, "review", "done", { actorThreadId: RECONCILER_ACTOR, resolution: "done" });
     if (evaluated.blocked) {
       await recordGateDiagnostic(ctx, ticket, "review->done", evaluated, { signature: hashText(String(ticket.updatedAt ?? "")) }, false);
@@ -293,6 +324,75 @@ async function haltForReviewVerdict(ctx, ticket, verdict, reason, key) {
     ctx.summary.halted.push({ ticketId: ticket.id, number: ticket.number, verdict: verdict.verdict, reason });
     recordAction(ctx.summary, { type: "halted", ticketId: ticket.id, number: ticket.number, reason, effectId: result.effectId });
   }
+}
+
+async function liveReviewerFor(ticket) {
+  const [links, verdicts] = await Promise.all([
+    query("SELECT thread_id FROM ticket_thread WHERE ticket_id = ? AND role = 'reviewer' ORDER BY rowid DESC", [ticket.id]),
+    query("SELECT DISTINCT thread_id FROM review_verdict WHERE ticket_id = ? AND thread_id IS NOT NULL", [ticket.id]),
+  ]);
+  // A reviewer that already delivered its verdict belongs to an earlier review cycle.
+  const decided = new Set(verdicts.map(row => String(row.thread_id)));
+  for (const link of links) {
+    const threadId = String(link.thread_id);
+    if (decided.has(threadId)) continue;
+    const thread = await store.readThread(threadId).catch(() => null);
+    if (thread && (thread.archivedAt === null || thread.archivedAt === undefined)) return thread;
+  }
+  return null;
+}
+
+async function dispatchReviewer(ctx, fresh, reviewCycle) {
+  if (await liveReviewerFor(fresh)) return false;
+  try {
+    const dispatched = await runStep(ctx, fresh, `dispatch-reviewer:${reviewCycle}`, "reconcile-dispatch", async () => {
+      const current = await store.ticketRow(fresh.id);
+      if (current.stage !== "review") return { skipped: true, stage: current.stage };
+      const existing = await liveReviewerFor(current);
+      if (existing) return { threadId: String(existing.id), role: "reviewer", reviewCycle, attached: true };
+      const thread = await handoff.startThread(current.id, { role: "reviewer", autoSend: true, prompt: reviewerPrompt(current) });
+      return { threadId: String(thread.id), role: "reviewer", reviewCycle };
+    });
+    if (dispatched.value?.threadId && !dispatched.skipped && !dispatched.value.attached) {
+      ctx.summary.dispatched.push({ ticketId: fresh.id, number: fresh.number, role: "reviewer", threadId: dispatched.value.threadId, effectId: dispatched.effectId });
+      recordAction(ctx.summary, { type: "dispatch", ticketId: fresh.id, number: fresh.number, role: "reviewer", threadId: dispatched.value.threadId, effectId: dispatched.effectId });
+      return true;
+    }
+  } catch (error) {
+    if (error?.code === "mode_epoch_stale") throw error;
+    hostLog("warn", `Reconciler reviewer dispatch failed for #${fresh.number}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return false;
+}
+
+async function retireQuietWriters(ctx, ticket, step) {
+  const result = await runStep(ctx, ticket, step, "reconcile-retire", async () => {
+    const fresh = await store.ticketRow(ticket.id);
+    const links = await query("SELECT thread_id, role FROM ticket_thread WHERE ticket_id = ?", [fresh.id]);
+    const retired = [];
+    for (const link of links) {
+      const role = link.role == null ? "writer" : String(link.role);
+      if (role === "reviewer") continue;
+      const threadId = String(link.thread_id);
+      const thread = await store.readThread(threadId).catch(() => null);
+      if (!thread || thread.archivedAt !== null && thread.archivedAt !== undefined) {
+        await store.detach(threadId).catch(() => {});
+        continue;
+      }
+      if (!(await threadTurnQuiet(thread))) continue;
+      await threads.archive(threadId);
+      await store.detach(threadId);
+      retired.push(threadId);
+    }
+    return { retired };
+  });
+  if (!result.skipped && result.value?.retired?.length) {
+    for (const threadId of result.value.retired) {
+      ctx.summary.retired.push({ ticketId: ticket.id, number: ticket.number, threadId, effectId: result.effectId });
+      recordAction(ctx.summary, { type: "retired", ticketId: ticket.id, number: ticket.number, threadId, effectId: result.effectId });
+    }
+  }
+  return result;
 }
 
 async function fixPass(ctx) {
@@ -344,8 +444,14 @@ async function fixPass(ctx) {
     recordAction(ctx.summary, { type: "fix-round", ticketId: ticket.id, number: ticket.number, round, effectId: move.effectId });
     const fresh = await store.ticketRow(ticket.id);
     if (fresh.stage !== "in-progress") continue;
-    const conflict = await store.activeWriterConflict(fresh.id).catch(() => null);
-    if (conflict) continue;
+    try {
+      await retireQuietWriters(ctx, fresh, `retire-writer:${targetWriterCycle}`);
+    } catch (error) {
+      if (error?.code === "mode_epoch_stale") throw error;
+      hostLog("warn", `Reconciler writer retirement failed for #${ticket.number}: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    if (await store.activeWriterConflict(fresh.id).catch(() => null)) continue;
     try {
       const dispatched = await runStep(ctx, fresh, `dispatch-writer:${targetWriterCycle}`, "reconcile-dispatch", async () => {
         const current = await store.ticketRow(fresh.id);
@@ -373,7 +479,16 @@ async function recoverDispatch(ctx, ticket, writerCycle) {
   const fixed = ticket.fixRounds > 0 ? await readRecordedFlight(ticket, `fix-round:${ticket.fixRounds}`, "reconcile-fix") : null;
   const owned = admitted?.status === "done" || fixed?.status === "done";
   if (!owned) return false;
-  if (await store.activeWriterConflict(ticket.id).catch(() => null)) return false;
+  if (await store.activeWriterConflict(ticket.id).catch(() => null)) {
+    try {
+      await retireQuietWriters(ctx, ticket, `retire-writer:${writerCycle}`);
+    } catch (error) {
+      if (error?.code === "mode_epoch_stale") throw error;
+      hostLog("warn", `Reconciler writer retirement failed for #${ticket.number}: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+    if (await store.activeWriterConflict(ticket.id).catch(() => null)) return false;
+  }
   const prompt = (fixed?.status === "done" && fixed.result?.prompt) || (admitted?.status === "done" && admitted.result?.prompt) || admissionPrompt(ticket);
   try {
     const result = await runStep(ctx, ticket, `dispatch-writer:${writerCycle}`, "reconcile-dispatch", async () => {
@@ -410,7 +525,7 @@ async function inProgressPass(ctx) {
     }
     const { thread: writer } = await currentWriter(ticket);
     if (!writer) continue;
-    if (!(await quietTerminal(writer))) continue;
+    if (!(await quietTerminal(writer, ticket))) continue;
     const evaluated = await gates.evaluateTransition(ticket, "in-progress", "review", { actorThreadId: String(writer.id) });
     if (evaluated.blocked) {
       const record = await telemetry.getTelemetry(String(writer.id)).catch(() => null);
@@ -452,22 +567,28 @@ async function inProgressPass(ctx) {
     }
     const fresh = await store.ticketRow(ticket.id);
     if (fresh.stage !== "review") continue;
-    try {
-      const dispatched = await runStep(ctx, fresh, `dispatch-reviewer:${reviewCycle}`, "reconcile-dispatch", async () => {
-        const current = await store.ticketRow(fresh.id);
-        if (current.stage !== "review") return { skipped: true, stage: current.stage };
-        const thread = await handoff.startThread(current.id, { role: "reviewer", autoSend: true, prompt: reviewerPrompt(current) });
-        return { threadId: String(thread.id), role: "reviewer", reviewCycle };
-      });
-      if (dispatched.value?.threadId && !dispatched.skipped) {
-        changed = true;
-        ctx.summary.dispatched.push({ ticketId: fresh.id, number: fresh.number, role: "reviewer", threadId: dispatched.value.threadId, effectId: dispatched.effectId });
-        recordAction(ctx.summary, { type: "dispatch", ticketId: fresh.id, number: fresh.number, role: "reviewer", threadId: dispatched.value.threadId, effectId: dispatched.effectId });
-      }
-    } catch (error) {
-      if (error?.code === "mode_epoch_stale") throw error;
-      hostLog("warn", `Reconciler reviewer dispatch failed for #${ticket.number}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    if (await dispatchReviewer(ctx, fresh, reviewCycle)) changed = true;
+  }
+  return changed;
+}
+
+async function reviewerPass(ctx) {
+  let changed = false;
+  const rows = await query("SELECT * FROM ticket WHERE project_id = ? AND stage = 'review' AND proposed = 0", [ctx.projectId]);
+  for (const row of rows) {
+    const ticket = store.ticket(row);
+    if (ticket.pendingStage || ticket.blockedReason || ticket.budgetLimited) continue;
+    if (await activeHandoffInFlight(ticket.id)) continue;
+    if (await liveReviewerFor(ticket)) continue;
+    const verdicts = await verdictsFor(ticket);
+    const latest = verdicts[0] ?? null;
+    if (latest?.verdict === "REJECT") continue;
+    if (latest?.verdict === "APPROVE" && await verdictMatchesHead(ticket, latest)) continue;
+    const reviewCycle = await stageCycle(ticket.id, "review");
+    if (reviewCycle <= 0) continue;
+    const existing = await readRecordedFlight(ticket, `dispatch-reviewer:${reviewCycle}`, "reconcile-dispatch");
+    if (existing?.status === "done") continue;
+    if (await dispatchReviewer(ctx, ticket, reviewCycle)) changed = true;
   }
   return changed;
 }
@@ -627,7 +748,7 @@ async function exceptionPass(ctx) {
 
 async function runLoop(projectId, epoch, rules, projectMode) {
   const summary = {
-    actions: [], admitted: [], movedToReview: [], fixes: [], closed: [], dispatched: [], halted: [], exceptions: [], skipped: [],
+    actions: [], admitted: [], movedToReview: [], fixes: [], closed: [], dispatched: [], halted: [], retired: [], exceptions: [], skipped: [],
   };
   const ctx = {
     projectId,
@@ -636,7 +757,7 @@ async function runLoop(projectId, epoch, rules, projectMode) {
     summary,
     async guard() {
       const [currentMode, currentRules] = await Promise.all([mode.getMode(projectId), store.boardRules(projectId)]);
-      if (!reconcilerActive(currentMode, currentRules)) {
+      if (Number(currentMode.modeEpoch) !== Number(epoch) || !reconcilerActive(currentMode, currentRules)) {
         const error = new Error(`Mode changed since this action was queued (epoch ${epoch} -> ${currentMode.modeEpoch})`);
         error.code = "mode_epoch_stale";
         throw error;
@@ -647,8 +768,9 @@ async function runLoop(projectId, epoch, rules, projectMode) {
   try {
     for (let pass = 0; pass < MAX_PASSES; pass++) {
       let changed = false;
-      if (await closePass(ctx)) changed = true;
       if (await fixPass(ctx)) changed = true;
+      if (await closePass(ctx)) changed = true;
+      if (await reviewerPass(ctx)) changed = true;
       if (await inProgressPass(ctx)) changed = true;
       if (await admissionPass(ctx)) changed = true;
       await exceptionPass(ctx);

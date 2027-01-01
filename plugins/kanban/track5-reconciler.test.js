@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 register(new URL("./test/support/kagan-loader.mjs", import.meta.url).href);
-const { query } = await import("kagan/database");
+const { query, run } = await import("kagan/database");
+const { onTicketChange } = await import("./ticket-changes.js");
 const store = await import("./store.js");
 const rules = await import("./rules.js");
 const mode = await import("./mode.js");
@@ -482,4 +483,180 @@ test("brief --ticket returns a bounded O(1) neighborhood without unrelated ticke
   assert.ok(serialized.length < 20000, `scoped brief stays bounded (${serialized.length} bytes)`);
   const byId = await brief.ticketBrief(projectId, target.id);
   assert.equal(byId.ticket.id, target.id);
+});
+
+test("active ACP writer transitions to review at a real turn boundary, not by thread status", async () => {
+  const projectId = await setupProject();
+  const ticket = await store.createTicket({ projectId, title: "Active ACP writer", kind: "task", stage: "in-progress" });
+  const writerId = "thr_acp_active_writer";
+  threads.addThread(writerId, { projectId, status: "active" });
+  await store.attach(ticket.id, writerId, null, "writer");
+  await telemetry.recordTurnEvent(writerId, "thread.turn.started", {});
+  await activate(projectId);
+  threads.state.spawned.length = 0;
+  await reconciler.reconcileProject(projectId);
+  assert.equal((await store.ticketRow(ticket.id)).stage, "in-progress", "mid-turn active writer is not quiet");
+
+  await telemetry.recordTurnEvent(writerId, "thread.turn.ended", { outcome: "completed" });
+  await reconciler.reconcileProject(projectId);
+  assert.equal((await store.ticketRow(ticket.id)).stage, "review", "active status at a turn boundary is quiet");
+  assert.equal(threads.state.spawned.length, 1);
+  assert.equal(threads.state.spawned[0].options.metadata.role, "reviewer");
+});
+
+test("active ACP writer with a turn ended before the current stage is not quiet", async () => {
+  const projectId = await setupProject();
+  const ticket = await store.createTicket({ projectId, title: "Stale active writer", kind: "task" });
+  const writerId = "thr_acp_stale_writer";
+  threads.addThread(writerId, { projectId, status: "active" });
+  await store.attach(ticket.id, writerId, null, "writer");
+  await telemetry.recordTurnEvent(writerId, "thread.turn.ended", { outcome: "completed" });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await store.moveTicket(ticket.id, "in-progress");
+  await activate(projectId);
+  threads.state.spawned.length = 0;
+  await reconciler.reconcileProject(projectId);
+  assert.equal((await store.ticketRow(ticket.id)).stage, "in-progress", "turn ended before stageAt does not count");
+  assert.equal(threads.state.spawned.length, 0);
+});
+
+test("fix round retires an active ACP writer before spawning the fresh fix writer", async () => {
+  const projectId = await setupProject();
+  const ticket = await store.createTicket({ projectId, title: "Fix active writer", kind: "task", stage: "review", maxFixRounds: 2 });
+  const writerId = "thr_acp_prior_writer";
+  const reviewerId = "thr_acp_reviewer";
+  threads.addThread(writerId, { projectId, status: "active" });
+  threads.addThread(reviewerId, { projectId, status: "idle" });
+  await store.attach(ticket.id, writerId, null, "writer");
+  await store.attach(ticket.id, reviewerId, null, "reviewer");
+  await telemetry.recordTurnEvent(writerId, "thread.turn.ended", { outcome: "completed" });
+  await telemetry.recordTurnEvent(reviewerId, "thread.turn.ended", { outcome: "completed" });
+  await store.recordVerdict(ticket.id, { verdict: "REQUEST_CHANGES", threadId: reviewerId, headSha: null, note: "Fix the active writer path" });
+  await activate(projectId);
+  threads.state.spawned.length = 0;
+  threads.state.sent.length = 0;
+
+  await reconciler.reconcileProject(projectId);
+  const current = await store.ticketRow(ticket.id);
+  assert.equal(current.stage, "in-progress");
+  assert.equal(current.fixRounds, 1);
+  assert.notEqual(threads.state.threads.get(writerId).archivedAt, null, "prior quiet writer is archived");
+  assert.equal(await store.threadRole(writerId), null, "prior writer is detached from the ticket");
+  assert.equal(threads.state.spawned.length, 1);
+  const fixWriter = threads.state.spawned[0];
+  assert.equal(fixWriter.options.metadata.role, "writer");
+  assert.match(threads.state.sent.find(item => item.id === fixWriter.id).text, /Fix the active writer path/);
+
+  const replay = await reconciler.reconcileProject(projectId);
+  assert.equal(replay.changed, false);
+  assert.equal(threads.state.spawned.length, 1, "replay does not double-spawn the fix writer");
+});
+
+test("stale mode_epoch is rejected before effect_ledger claims the next step", async () => {
+  const projectId = await setupProject();
+  const ticket = await store.createTicket({ projectId, title: "Epoch guard", kind: "task" });
+  await activate(projectId);
+  const captured = await mode.captureEpoch(projectId);
+  let bumped = false;
+  const unsubscribe = onTicketChange((change) => {
+    if (bumped || change?.ticketId !== ticket.id || change?.kind !== "moved") return;
+    bumped = true;
+    void run("UPDATE project_mode SET mode_epoch = mode_epoch + 1, updated_at = ? WHERE project_id = ?", [Date.now(), projectId]);
+  });
+  try {
+    const result = await reconciler.reconcileProject(projectId, { modeEpoch: captured });
+    assert.equal(result.refused, true);
+    assert.equal(result.staleEpoch, true);
+    assert.equal(bumped, true, "epoch changed while the queued reconcile was mid-flight");
+    await reconciler.reconcileProject(projectId);
+    const dispatch = await effects.listEffects(ticket.id, "reconcile-dispatch");
+    assert.equal(dispatch.filter(effect => effect.modeEpoch === captured).length, 0);
+    const all = await effects.listEffects(ticket.id);
+    assert.equal(all.some(effect => effect.status === "failed"), false, "stale epoch never pollutes the ledger");
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("newer REQUEST_CHANGES overrides an older APPROVE before close runs", async () => {
+  const projectId = await setupProject();
+  const ticket = await store.createTicket({ projectId, title: "Latest verdict", kind: "task", stage: "review", maxFixRounds: 2 });
+  const reviewerId = "thr_latest_verdict_reviewer";
+  threads.addThread(reviewerId, { projectId, status: "idle" });
+  await store.attach(ticket.id, reviewerId, null, "reviewer");
+  await telemetry.recordTurnEvent(reviewerId, "thread.turn.ended", { outcome: "completed" });
+  await store.recordVerdict(ticket.id, { verdict: "APPROVE", threadId: reviewerId, headSha: null, note: "looks fine" });
+  await store.recordVerdict(ticket.id, { verdict: "REQUEST_CHANGES", threadId: reviewerId, headSha: null, note: "actually broken" });
+  await activate(projectId);
+  threads.state.spawned.length = 0;
+
+  await reconciler.reconcileProject(projectId);
+  const current = await store.ticketRow(ticket.id);
+  assert.equal(current.stage, "in-progress");
+  assert.equal(current.fixRounds, 1);
+  assert.equal((await effects.listEffects(ticket.id, "reconcile-close")).length, 0);
+  assert.equal(threads.state.spawned.length, 1);
+  assert.equal(threads.state.spawned[0].options.metadata.role, "writer");
+});
+
+test("pending review without an APPROVE records no close-gate diagnostics", async () => {
+  const projectId = await setupProject();
+  const ticket = await store.createTicket({
+    projectId, title: "Pending review gates", kind: "task", stage: "review",
+    description: "## Acceptance criteria\n\n- [ ] Not finished yet\n",
+  });
+  const reviewerId = "thr_pending_gate_reviewer";
+  threads.addThread(reviewerId, { projectId, status: "idle" });
+  await store.attach(ticket.id, reviewerId, null, "reviewer");
+  await activate(projectId);
+
+  const result = await reconciler.reconcileProject(projectId);
+  assert.equal((await store.ticketRow(ticket.id)).stage, "review");
+  assert.equal((await effects.listEffects(ticket.id, "reconcile-gate")).length, 0);
+  assert.equal((await effects.listEffects(ticket.id, "reconcile-close")).length, 0);
+  assert.equal(result.exceptions.length, 0);
+});
+
+test("review ticket with no active reviewer recovers dispatch idempotently via the effect ledger", async () => {
+  const projectId = await setupProject();
+  const ticket = await store.createTicket({ projectId, title: "Recover reviewer", kind: "task", stage: "review" });
+  await activate(projectId);
+  threads.state.spawned.length = 0;
+  threads.state.sent.length = 0;
+
+  const first = await reconciler.reconcileProject(projectId);
+  assert.equal(first.dispatched.length, 1);
+  assert.equal(first.dispatched[0].role, "reviewer");
+  assert.equal(threads.state.spawned.length, 1);
+  const reviewer = threads.state.spawned[0];
+  assert.equal(reviewer.options.metadata.role, "reviewer");
+  assert.ok(threads.state.sent.some(item => item.id === reviewer.id && /Independently review/.test(item.text)));
+  const dispatch = await effects.listEffects(ticket.id, "reconcile-dispatch");
+  assert.equal(dispatch.length, 1);
+  assert.match(dispatch[0].effectId, /dispatch-reviewer:1$/);
+  assert.equal(dispatch[0].status, "done");
+
+  const replay = await reconciler.reconcileProject(projectId);
+  assert.equal(replay.changed, false);
+  assert.equal(threads.state.spawned.length, 1, "replayed recovery never double-spawns");
+});
+
+test("human stage moves bump mode_epoch while auto+reconcile is active", async () => {
+  const projectId = await setupProject();
+  const humanTicket = await store.createTicket({ projectId, title: "Human move", kind: "task" });
+  await store.createTicket({ projectId, title: "Actor move", kind: "task" });
+  await activate(projectId);
+  const before = (await mode.getMode(projectId)).modeEpoch;
+  await store.moveTicket(humanTicket.id, "in-progress");
+  const afterHuman = await mode.getMode(projectId);
+  assert.equal(afterHuman.modeEpoch, before + 1);
+  const transitions = await mode.modeTransitions(projectId, 5);
+  assert.match(transitions[0].reason, /Human stage move/);
+
+  await reconciler.reconcileProject(projectId);
+  const epochBeforeActor = (await mode.getMode(projectId)).modeEpoch;
+  if ((await store.ticketRow(humanTicket.id)).stage === "in-progress") {
+    await store.moveTicket(humanTicket.id, "review", "done", { actorThreadId: "thr_actor_writer" });
+    assert.equal((await mode.getMode(projectId)).modeEpoch, epochBeforeActor, "an actor move does not bump the epoch");
+  }
 });
