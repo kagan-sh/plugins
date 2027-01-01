@@ -1,11 +1,12 @@
 // @ts-check
 // Thread telemetry, a shared per-ticket token budget and 3-tier context rollover config.
 import { query, run } from "kagan/database";
-import { settings } from "kagan/host";
+import { log, settings } from "kagan/host";
 import * as threads from "kagan/threads";
 import * as store from "./store.js";
 import { normalizeEventType } from "./events.js";
 
+export const COMPACTION_DROP_TOKENS = 20_000;
 export const ROLLOVER_DEFAULTS = {
   handoffWarnRatio: 0.35,
   handoffTurnEndRatio: 0.50,
@@ -94,8 +95,18 @@ export function telemetryRecord(row) {
     lastTurnEndedAt: row.last_turn_ended_at == null ? null : Number(row.last_turn_ended_at),
     injectedAt: row.injected_at == null ? null : Number(row.injected_at),
     promptPendingTurn: Boolean(row.prompt_pending_turn),
+    compactionAt: row.compaction_at == null ? null : Number(row.compaction_at),
+    compactionFromTokens: row.compaction_from_tokens == null ? null : Number(row.compaction_from_tokens),
+    compactionToTokens: row.compaction_to_tokens == null ? null : Number(row.compaction_to_tokens),
+    compactionFromPct: row.compaction_from_pct == null ? null : Number(row.compaction_from_pct),
     updatedAt: Number(row.updated_at ?? 0),
   };
+}
+
+/** A concise warning for a provider-side compaction drop, or null. */
+export function compactionWarning(record) {
+  if (!record || record.compactionAt == null || record.compactionFromPct == null) return null;
+  return `Provider compacted at ${Math.round(Number(record.compactionFromPct))}% before rollover`;
 }
 
 async function contextForThread(threadId, explicit = {}) {
@@ -127,10 +138,20 @@ async function ensureRow(threadId, explicit = {}) {
   if (rows.length) return rows[0];
   const ctx = await contextForThread(threadId, explicit);
   const now = Date.now();
-  await run(
-    "INSERT INTO thread_telemetry (thread_id, ticket_id, project_id, role, used_tokens, context_size, context_pct, updated_at) VALUES (?, ?, ?, ?, 0, 0, NULL, ?)",
+  const inserted = await run(
+    "INSERT OR IGNORE INTO thread_telemetry (thread_id, ticket_id, project_id, role, used_tokens, context_size, context_pct, updated_at) VALUES (?, ?, ?, ?, 0, 0, NULL, ?)",
     [threadId, ctx.ticketId, ctx.projectId, ctx.role, now],
   );
+  if (!inserted.changes) {
+    await run(
+      `UPDATE thread_telemetry SET
+         ticket_id = COALESCE(ticket_id, ?),
+         project_id = CASE WHEN project_id IS NULL OR project_id = '' THEN ? ELSE project_id END,
+         role = COALESCE(role, ?)
+       WHERE thread_id = ?`,
+      [ctx.ticketId, ctx.projectId, ctx.role, threadId],
+    );
+  }
   const fresh = await query("SELECT * FROM thread_telemetry WHERE thread_id = ?", [threadId]);
   return fresh[0];
 }
@@ -174,7 +195,16 @@ export async function recordUsage(threadId, data = {}) {
   const delta = existing.last_usage_at == null ? used : (used >= previous ? used - previous : used);
   const now = Date.now();
   const pct = contextPercent(used, size);
+  const compacted = size > 0 && previous - used > COMPACTION_DROP_TOKENS;
+  const compactionFromPct = compacted ? contextPercent(previous, size) : null;
   await run("UPDATE thread_telemetry SET used_tokens = ?, context_size = ?, context_pct = ?, last_usage_at = ?, updated_at = ? WHERE thread_id = ?", [used, size, pct, now, now, threadId]);
+  if (compacted) {
+    await run(
+      "UPDATE thread_telemetry SET compaction_at = ?, compaction_from_tokens = ?, compaction_to_tokens = ?, compaction_from_pct = ? WHERE thread_id = ?",
+      [now, previous, used, compactionFromPct, threadId],
+    );
+    log("warn", `Provider compacted at ${Math.round(compactionFromPct ?? 0)}% before rollover for thread ${threadId}: used ${previous} -> ${used} of ${size} tokens`);
+  }
   let budgetExhausted = false;
   const ticketId = existing.ticket_id ? String(existing.ticket_id) : null;
   if (ticketId && delta > 0) {
@@ -186,7 +216,7 @@ export async function recordUsage(threadId, data = {}) {
     }
   }
   const record = await getTelemetry(threadId);
-  return { ...record, delta, budgetExhausted, ticketId };
+  return { ...record, delta, budgetExhausted, ticketId, compacted };
 }
 
 /** Records a turn lifecycle event on the thread's telemetry row. */

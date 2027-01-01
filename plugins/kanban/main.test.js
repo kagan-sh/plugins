@@ -69,6 +69,27 @@ test("opening the board opens the shown project's board, not a ticket that needs
   });
 });
 
+test("concurrent events for one unseen thread run in arrival order without UNIQUE errors", async () => {
+  const { handleJob } = await import("./main.js");
+  const telemetry = await import("./telemetry.js");
+  const workerId = `thr_burst_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(workerId, { status: "active" });
+  host.state.logs.length = 0;
+  await Promise.all([
+    handleJob({ kind: "event", id: "job_1", type: "thread.usage", threadId: workerId, data: { used: 5000, size: 10000 } }),
+    handleJob({ kind: "event", id: "job_2", type: "thread.turn.started", threadId: workerId }),
+    handleJob({ kind: "event", id: "job_3", type: "thread.turn.ended", threadId: workerId, data: { outcome: "completed", lastAssistantMessage: { text: "done", seq: 3 } } }),
+  ]);
+  const row = await telemetry.getTelemetry(workerId);
+  assert.equal(row.usedTokens, 5000);
+  assert.equal(row.contextSize, 10000);
+  assert.equal(row.busy, false);
+  assert.equal(row.lastEvent, "thread.turn.ended");
+  assert.equal(row.lastOutcome, "completed");
+  assert.equal(row.lastAssistantText, "done");
+  assert.equal(host.state.logs.some(entry => entry.level === "error" && /UNIQUE/i.test(entry.message)), false);
+});
+
 test("a repeated busy mark does not wake watchers", async () => {
   const { handleEvent } = await import("./main.js");
   const threadId = `thr_busy_${Math.random().toString(36).slice(2, 8)}`;
@@ -257,4 +278,30 @@ test("thread.started tolerates a provider that rejects mode=auto and never throw
   assert.equal(threads.state.optionCalls.length, 0);
   assert.ok(host.state.logs.some(entry => entry.level === "debug" && entry.message.includes("Couldn't apply mode=auto")));
   assert.equal(host.state.logs.some(entry => entry.level === "error"), false);
+});
+
+test("a child joining a parent ticket preserves an idle parent writer", async () => {
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Parent idle", kind: "task" });
+  threads.addThread("thr_parent_idle", { projectId, status: "idle" });
+  await store.attach(ticket.id, "thr_parent_idle");
+  threads.addThread("thr_child_idle", { projectId, parentThreadId: "thr_parent_idle" });
+  await joinParentTicket("thr_child_idle");
+  assert.equal(threads.state.threads.get("thr_parent_idle").archivedAt, null);
+  assert.equal((await store.ticketOfThread("thr_parent_idle"))?.id, ticket.id);
+  assert.equal((await store.ticketOfThread("thr_child_idle"))?.id, ticket.id);
+});
+
+test("a child joining a parent ticket attaches while the parent writer is active", async () => {
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Parent active", kind: "task" });
+  threads.addThread("thr_parent_active", { projectId, status: "active" });
+  await store.attach(ticket.id, "thr_parent_active");
+  threads.addThread("thr_child_active", { projectId, parentThreadId: "thr_parent_active" });
+  await joinParentTicket("thr_child_active");
+  assert.equal(threads.state.threads.get("thr_parent_active").archivedAt, null);
+  assert.equal(await store.threadRole("thr_parent_active"), "writer");
+  assert.equal(await store.threadRole("thr_child_active"), "writer");
+  assert.equal((await store.ticketOfThread("thr_parent_active"))?.id, ticket.id);
+  assert.equal((await store.ticketOfThread("thr_child_active"))?.id, ticket.id);
 });

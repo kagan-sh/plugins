@@ -7,7 +7,7 @@ import {
   moveWarning, needsYou, pendingMoveControls, planHandoff, planMove,
   resolveHandoffOptions, threadStartupInput,
   moveScope, pendingScopeProblem, backlogRank, linkProblem, canBlock, sidebarRows,
-  linkChoices, boardIndex, dropOnCard as dropCardIndexed,
+  linkChoices, boardIndex, dropOnCard as dropCardIndexed, sortColumn,
 } from "./model.js";
 
 const story = "A change.\n\n## Acceptance criteria\n\n- [ ] It lands\n";
@@ -315,6 +315,25 @@ test("the sidebar lists a Backlog ticket only once a live thread works on it", (
   assert.deepEqual(ids.sort(), ["tkt_1", "tkt_3"]);
 });
 
+
+test("non-Backlog columns keep a stable order while live thread timestamps tick", () => {
+  for (const stage of ["in-progress", "review", "done"]) {
+    const tickets = [
+      ticket("tkt_1", 1, stage, { stageAt: 10, updatedAt: 100, threads: [{ id: "thr_a", updatedAt: 100 }] }),
+      ticket("tkt_2", 2, stage, { stageAt: 20, updatedAt: 200, threads: [{ id: "thr_b", updatedAt: 200 }] }),
+      ticket("tkt_3", 3, stage, { stageAt: 30, updatedAt: 300, threads: [{ id: "thr_c", updatedAt: 300 }] }),
+    ];
+    const order = sortColumn(tickets, stage, "prj_1", []).map(item => item.id);
+    assert.deepEqual(order, ["tkt_1", "tkt_2", "tkt_3"]);
+    const streaming = tickets.map((item, index) => ({
+      ...item,
+      updatedAt: index === 0 ? 900 : 50,
+      threads: item.threads.map(thread => ({ ...thread, updatedAt: index === 0 ? 900 : 50 })),
+      needsYou: false,
+    }));
+    assert.deepEqual(sortColumn(streaming, stage, "prj_1", []).map(item => item.id), order);
+  }
+});
 
 test("a move uses the pushed start fact instead of a missing description", () => {
   const compactStory = { ...ready, description: undefined, startProblem: null };
