@@ -4,7 +4,7 @@
 import { AGE_WARN_DAYS, GATE_DEFAULTS } from "../rules.js";
 import { STAGES, TITLES, boardIndex, linkChoices, parseDrag, planMove, rankOrder, dropOnCard, dropOnColumn, dropOnLoose, ticketMatches } from "../model.js";
 import { boardView, ticketsIn, waitingTickets } from "../view-model.js";
-import { applyPendingFocus, button, captureFocus, el, menuControl, restoreFocus, statusMark, textButton, tiny } from "./dom.js";
+import { applyPendingFocus, button, captureFocus, el, menuControl, restoreFocus, statusMark, svgIcon, textButton, tiny } from "./dom.js";
 import { cardSignature, renderCard } from "./cards-view.js";
 import { renderForm, requestIssues } from "./forms-view.js";
 import { renderTicketView } from "./ticket-view.js";
@@ -80,7 +80,7 @@ const ui = {
   gatePopover: null,
 };
 
-const nodes = { search: null, composer: null };
+const nodes = { search: null, searchWrap: null, searchClear: null, composer: null };
 
 /** @param {string} name @param {Record<string, any>} [payload] @returns {Promise<any>} */
 async function sendAction(name, payload = {}) {
@@ -123,19 +123,39 @@ function cachedCard(ticket) {
 }
 
 function ensureSearch() {
+  if (nodes.searchWrap) return nodes.searchWrap;
+  const wrap = el("div", "board-search-wrap");
+  const icon = svgIcon("search", "board-search-icon");
   const search = el("input", "kagan-field board-search");
   search.id = "board-search";
   search.type = "search";
   search.setAttribute("aria-label", "Search tickets and threads");
   search.placeholder = "Search tickets and threads";
   search.value = ui.search;
+  const clear = el("button", "board-search-clear");
+  clear.type = "button";
+  clear.id = "board-search-clear";
+  clear.title = "Clear search";
+  clear.setAttribute("aria-label", "Clear search");
+  clear.append(svgIcon("x"));
+  clear.hidden = !ui.search;
+  clear.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setSearch("");
+    ui.pendingFocusId = "board-search";
+    renderBoardContentOnly();
+  });
   search.addEventListener("input", () => {
     ui.search = search.value;
+    clear.hidden = !ui.search;
     root.classList.toggle("searching", Boolean(ui.search.trim()));
     renderBoardContentOnly();
   });
+  wrap.append(icon, search, clear);
   nodes.search = search;
-  return search;
+  nodes.searchWrap = wrap;
+  nodes.searchClear = clear;
+  return wrap;
 }
 
 /** @param {string} value */
@@ -143,6 +163,7 @@ function setSearch(value) {
   ui.search = value;
   root.classList.toggle("searching", Boolean(ui.search.trim()));
   if (nodes.search) nodes.search.value = value;
+  if (nodes.searchClear) nodes.searchClear.hidden = !value;
 }
 
 function ensureComposer() {
@@ -196,16 +217,18 @@ function createColumnState(stage) {
   column.id = `column:${stage}`;
   column.dataset.column = stage;
   const heading = el("div", "column-heading");
-  heading.append(el("h2", "column-title", TITLES[stage]));
-  const meta = el("div", "column-heading-meta");
-  const count = tiny("", "");
+  const main = el("div", "column-heading-main");
+  const count = el("span", "tiny column-count");
   count.hidden = true;
+  main.append(el("h2", "column-title", TITLES[stage]), count);
   const checksButton = el("button", "column-checks");
   checksButton.type = "button";
   checksButton.id = `column-checks:${stage}`;
   checksButton.hidden = true;
   checksButton.setAttribute("aria-haspopup", "dialog");
   checksButton.setAttribute("aria-expanded", "false");
+  const checksLabel = el("span", "column-checks-label");
+  checksButton.append(svgIcon("shield-check", "column-checks-icon"), checksLabel);
   checksButton.addEventListener("click", (event) => {
     event.stopPropagation();
     const open = ui.gatePopover === stage ? null : stage;
@@ -213,8 +236,7 @@ function createColumnState(stage) {
     if (!open) ui.pendingFocusId = `column-checks:${stage}`;
     renderBoardContentOnly();
   });
-  meta.append(count, checksButton);
-  heading.append(meta);
+  heading.append(main, checksButton);
   const body = el("div", "column-body");
   body.dataset.scrollKey = `column-${stage}`;
   const emptyNote = el("div", "column-empty-note", EMPTY_COLUMN[stage]);
@@ -223,7 +245,7 @@ function createColumnState(stage) {
   hint.append(el("span", "drop-hint-card", "Drop here"), el("span", "drop-hint-thread", "Drop to make a ticket"));
   body.append(emptyNote, label, hint);
   column.append(heading, body);
-  return { column, heading, meta, count, checksButton, gatesPopover: null, body, label, hint, emptyNote, cards: [], footer: null };
+  return { column, heading, main, count, checksButton, checksLabel, gatesPopover: null, body, label, hint, emptyNote, cards: [], footer: null };
 }
 
 /** @param {string} stage */
@@ -262,8 +284,14 @@ function syncColumnGates(state, stage) {
   const transitions = columnGateTransitions(stage);
   const total = transitions.reduce((sum, transition) => sum + transition.specs.length, 0);
   const label = `${total} check${total === 1 ? "" : "s"}`;
+  const lines = transitions.map((transition) => {
+    const specs = transition.specs.map(gateSpecLabel).join(", ");
+    return `${TITLES[/** @type {keyof typeof TITLES} */ (transition.from)] ?? transition.from} → ${TITLES[/** @type {keyof typeof TITLES} */ (stage)]}: ${specs}`;
+  });
   state.checksButton.hidden = total === 0;
-  if (state.checksButton.textContent !== label) state.checksButton.textContent = label;
+  if (state.checksLabel.textContent !== label) state.checksLabel.textContent = label;
+  const tooltip = lines.join("\n");
+  if (state.checksButton.title !== tooltip) state.checksButton.title = tooltip;
   state.checksButton.setAttribute("aria-expanded", String(ui.gatePopover === stage));
   state.checksButton.setAttribute("aria-label", `${label} before entering ${TITLES[stage]}`);
   const open = ui.gatePopover === stage && total > 0;
@@ -280,11 +308,7 @@ function syncColumnGates(state, stage) {
     state.gatesPopover.setAttribute("aria-label", `Gates entering ${TITLES[stage]}`);
     state.column.append(state.gatesPopover);
   }
-  const lines = transitions.map((transition) => {
-    const specs = transition.specs.map(gateSpecLabel).join(", ");
-    return `${TITLES[/** @type {keyof typeof TITLES} */ (transition.from)] ?? transition.from} → ${TITLES[/** @type {keyof typeof TITLES} */ (stage)]}: ${specs}`;
-  });
-  const signature = lines.join("\n");
+  const signature = tooltip;
   if (state.gatesPopover.dataset.signature === signature) return;
   state.gatesPopover.dataset.signature = signature;
   state.gatesPopover.replaceChildren(...lines.map((line) => el("div", "column-gates-line", line)));
@@ -363,7 +387,7 @@ function syncColumnState(state, stage, view) {
   const countText = over || tickets.length ? (over ? `${view.wipCount} / ${rules.wipLimit}` : String(tickets.length)) : "";
   if (state.count.textContent !== countText) state.count.textContent = countText;
   state.count.hidden = !countText;
-  const countClass = over ? "tiny warn" : "tiny";
+  const countClass = over ? "tiny column-count warn" : "tiny column-count";
   if (state.count.className !== countClass) state.count.className = countClass;
   const desired = visible.map((ticket) => cachedCard(ticket));
   const previous = state.cards;
@@ -399,7 +423,7 @@ function syncColumnState(state, stage, view) {
     const moreText = `Show ${tickets.length - visible.length} more`;
     if (!state.footer) {
       state.footer = el("div", "column-footer");
-      state.footer.append(button({ id: "more-done", label: moreText, className: "small", onClick: () => { ui.doneLimit += 20; render(); } }));
+      state.footer.append(button({ id: "more-done", label: moreText, className: "column-more-button", onClick: () => { ui.doneLimit += 20; render(); } }));
       state.column.append(state.footer);
     } else {
       const btn = state.footer.querySelector("button");
@@ -413,9 +437,14 @@ function syncColumnState(state, stage, view) {
 
 /** @param {any} shell */
 function syncToolbar(shell) {
-  for (const child of [...shell.toolbar.children]) if (child !== nodes.search) child.remove();
+  for (const child of [...shell.toolbar.children]) if (child !== nodes.searchWrap) child.remove();
   nodes.search.placeholder = isNarrow() ? "Search" : "Search tickets and threads";
-  shell.toolbar.append(buildToolbarControls(), nodes.search, button({ id: "new-ticket", label: "+ New ticket", className: "primary small", title: "New ticket (C)", onClick: () => openComposer() }));
+  const right = el("div", "toolbar-group toolbar-right");
+  const filters = el("div", "toolbar-filters");
+  filters.append(attentionButtons(true));
+  if (filters.childNodes.length) right.append(filters);
+  right.append(nodes.searchWrap, button({ id: "new-ticket", label: "+ New ticket", className: "primary small toolbar-primary", title: "New ticket (C)", onClick: () => openComposer() }));
+  shell.toolbar.append(buildToolbarControls(), el("span", "spacer"), right);
 }
 
 /** @param {any} shell @param {string} needle */
@@ -787,7 +816,7 @@ function openReposForm(opener = "repos") {
 
 function buildToolbarControls() {
   const s = snapshot;
-  const fragment = document.createDocumentFragment();
+  const group = el("div", "toolbar-group toolbar-left");
   const select = el("select", "kagan-select board-project");
   select.id = "board-project";
   select.setAttribute("aria-label", "Project");
@@ -806,13 +835,14 @@ function buildToolbarControls() {
     ui.orchestratorError = "";
     void sendAction("selectProject", { projectId: select.value });
   });
-  fragment.append(select);
-  fragment.append(textButton({
+  group.append(select);
+  const secondary = el("div", "toolbar-secondary");
+  secondary.append(textButton({
     id: "repos",
     label: s.repos.length ? `Repos ${s.repos.length}` : "Repos",
     onClick: () => openReposForm("repos"),
   }));
-  fragment.append(textButton({ id: "rules", label: "Rules", onClick: () => openRulesForm("rules") }));
+  secondary.append(textButton({ id: "rules", label: "Rules", onClick: () => openRulesForm("rules") }));
   const narrow = isNarrow();
   ui.narrow = narrow;
   const shown = new Set(s.shown);
@@ -830,7 +860,7 @@ function buildToolbarControls() {
     more.push({ id: `more-project:${project.id}`, label: `${shown.has(project.id) ? "Hide" : "Also show"} ${project.name}`, onSelect: () => void sendAction("toggleShown", { projectId: project.id }) });
   }
   if (more.length) {
-    fragment.append(menuControl({
+    secondary.append(menuControl({
       key: "board-more",
       id: "board-more",
       label: "More",
@@ -840,9 +870,8 @@ function buildToolbarControls() {
       render,
     }));
   }
-  fragment.append(el("span", "spacer"));
-  fragment.append(attentionButtons(true));
-  return fragment;
+  group.append(el("span", "toolbar-divider"), secondary);
+  return group;
 }
 
 /** @param {boolean} loose */
@@ -872,6 +901,7 @@ function attentionButtons(loose) {
         id: "loose-toggle",
         label: looseCount ? `${looseCount} loose` : "Loose threads",
         title: "Threads that are not on a ticket",
+        className: `loose-button${s.looseOpen ? " active" : ""}`,
         onClick: () => {
           ui.form = null;
           ui.menu = null;

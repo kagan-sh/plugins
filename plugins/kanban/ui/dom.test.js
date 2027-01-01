@@ -909,7 +909,10 @@ test("a card at rest stays quiet but keeps Start thread and Show threads in its 
   const { root, document } = await mountBoard(t, initial);
   assert.equal(root.textContent?.includes("Start a thread"), false);
   assert.equal(document.getElementById(`threads:${quiet.id}`), null);
-  assert.equal(document.getElementById(`threads:${working.id}`)?.textContent, "▸ 1 working");
+  const threadToggle = document.getElementById(`threads:${working.id}`);
+  assert.equal(threadToggle?.textContent, "1 working");
+  assert.equal(threadToggle?.querySelector(".card-thread-dot")?.getAttribute("data-active"), "true");
+  assert.ok(threadToggle?.querySelector(".card-thread-chevron"));
   document.getElementById(`card-menu:${bare.id}`)?.click();
   const start = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Start thread…");
   assert.ok(start);
@@ -1688,7 +1691,11 @@ test("column header check counts open a clean gate popover on wide and narrow bo
     assert.ok(review);
     assert.equal(review.hidden, false);
     assert.equal(review.textContent, "3 checks");
+    assert.match(review.title, /clean-worktree/);
     assert.equal(review.classList.contains("kagan-chip"), false);
+    assert.ok(review.querySelector(".column-checks-icon"));
+    const reviewHeading = query(root, '[data-column="review"] .column-heading');
+    assert.ok(reviewHeading?.querySelector(".column-heading-main .column-count"), "count sits beside the column title, not colliding with checks");
     assert.equal(document.getElementById("column-checks:in-progress")?.textContent, "2 checks");
     assert.equal(document.getElementById("column-checks:done")?.textContent, "3 checks");
     assert.equal(/** @type {HTMLElement} */ (document.getElementById("column-checks:backlog")).hidden, true);
@@ -1743,4 +1750,42 @@ test("transition CSS uses native light/dark tokens, quiet motion timings and red
     assert.doesNotMatch(css, /text-transform:\s*uppercase/, "no uppercase eyebrow labels in the gate UI");
     assert.doesNotMatch(css, /glow/i, "no neon glow");
   }
+});
+
+test("card metadata hides 0d age, formats acceptance progress cleanly, and keeps menu-open visible", async (t) => {
+  const now = Date.now();
+  const fresh = ticket("tkt_fresh", 22, {
+    stage: "in-progress",
+    kind: "bug",
+    stageAt: now - 1000,
+    acceptanceCriteria: { done: 0, total: 4 },
+    projectId: "prj_1",
+  });
+  const aged = ticket("tkt_aged", 23, {
+    stage: "review",
+    kind: "story",
+    stageAt: now - 3 * 24 * 60 * 60 * 1000,
+    acceptanceCriteria: { done: 4, total: 4 },
+    projectId: "prj_2",
+  });
+  const state = boardState({
+    projects: [{ id: "prj_1", name: "kagan" }, { id: "prj_2", name: "plugins" }],
+    shown: ["prj_2"],
+    data: { tickets: [fresh, aged], loose: [] },
+  });
+  const { root, document } = await mountBoard(t, state);
+  const freshCard = query(root, '[data-ticket-id="tkt_fresh"]');
+  const agedCard = query(root, '[data-ticket-id="tkt_aged"]');
+  assert.ok(freshCard && agedCard);
+  assert.equal(freshCard.querySelector(".card-ac")?.textContent, "0/4");
+  assert.equal(freshCard.querySelector(".card-ac")?.getAttribute("data-complete"), "false");
+  assert.equal(freshCard.querySelector(".card-age"), null, "0d age noise is hidden");
+  assert.equal(freshCard.querySelector(".card-kind")?.getAttribute("data-kind"), "bug");
+  assert.equal(agedCard.querySelector(".card-ac")?.textContent, "4/4");
+  assert.equal(agedCard.querySelector(".card-ac")?.getAttribute("data-complete"), "true");
+  assert.equal(agedCard.querySelector(".card-age")?.textContent, "3d");
+  assert.equal(agedCard.querySelector(".card-repo")?.textContent, "plugins");
+
+  document.getElementById("card-menu:tkt_fresh")?.click();
+  assert.equal(query(root, '[data-ticket-id="tkt_fresh"]')?.classList.contains("menu-open"), true);
 });

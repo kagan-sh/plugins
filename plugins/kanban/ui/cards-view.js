@@ -3,7 +3,7 @@
 import { AGE_WARN_DAYS, daysInStage } from "../rules.js";
 import { criteriaLine, needsYou, openBlockers, pendingMoveControls, subTicketLine, threadStatusLine } from "../model.js";
 import { HANDING_OFF, cardPreview, statusWord } from "../view-model.js";
-import { button, chip, el, menuControl, statusMark, textButton, tiny } from "./dom.js";
+import { button, el, menuControl, statusMark, svgIcon, textButton, tiny } from "./dom.js";
 import { renderGateTransition, renderHandoffTransition } from "./gate-transition.js";
 
 const STAGE_TITLES = { backlog: "Backlog", "in-progress": "In progress", review: "Review", done: "Done" };
@@ -117,33 +117,54 @@ export function ticketMenuItems(ctx, t, card = false) {
 /** @param {any} ctx @param {any} t @param {boolean} isProposed */
 function metaRow(ctx, t, isProposed) {
   const row = el("div", "card-meta");
-  row.append(tiny(`#${t.number}`));
+  row.append(tiny(`#${t.number}`, "card-number"));
   if (needsYou(t) && !t.proposed) {
     const need = el("span", "needs");
     need.append(el("span", "needs-dot"), tiny("Needs you", "strong"));
     row.append(need);
   }
-  if (t.kind) row.append(chip(t.kind));
+  if (t.kind) {
+    const kind = el("span", "card-kind");
+    kind.dataset.kind = String(t.kind).toLowerCase();
+    const dot = el("span", "card-kind-dot");
+    dot.setAttribute("aria-hidden", "true");
+    kind.append(dot, el("span", "card-kind-label", String(t.kind)));
+    row.append(kind);
+  }
   const blockers = openBlockers(t);
   if (blockers.length && t.stage !== "done") {
-    const mark = chip(blockers.length === 1 ? `Blocked #${blockers[0].number}` : `Blocked ${blockers.length}`);
+    const mark = el("span", "card-blocker", blockers.length === 1 ? `Blocked #${blockers[0].number}` : `Blocked ${blockers.length}`);
     mark.title = `Blocked by ${blockers.map((blocker) => `#${blocker.number}`).join(", ")}`;
     row.append(mark);
   }
-  if (t.stage === "done" && t.resolution === "wont-do") row.append(chip("won't do"));
+  if (t.stage === "done" && t.resolution === "wont-do") {
+    row.append(el("span", "card-resolution", "won't do"));
+  }
   const children = ctx.index()?.children.get(t.id) ?? [];
   const subs = subTicketLine(children);
-  if (subs) row.append(tiny(subs));
+  if (subs) row.append(tiny(subs, "card-subs"));
   const count = criteriaLine(t.description, t.kind, t.acceptanceCriteria);
-  if (count) row.append(tiny(count));
+  if (count) {
+    const match = count.match(/(\d+)\s*\/\s*(\d+)/);
+    const doneCount = match ? Number(match[1]) : 0;
+    const totalCount = match ? Number(match[2]) : 0;
+    const shortText = match ? `${doneCount}/${totalCount}` : count.replace(/^AC\s+/i, "");
+    const ac = el("span", "tiny card-ac");
+    ac.dataset.complete = String(totalCount > 0 && doneCount >= totalCount);
+    ac.title = match ? `Acceptance criteria: ${doneCount} of ${totalCount} done` : count;
+    ac.append(svgIcon("check-circle", "card-ac-icon"), el("span", "card-ac-text", shortText));
+    row.append(ac);
+  }
   const age = t.stage === "in-progress" || t.stage === "review" ? daysInStage(t.stageAt) : null;
   if (age !== null) {
     const warn = ctx.snapshot.rules[t.projectId]?.ageWarnDays ?? AGE_WARN_DAYS;
-    row.append(tiny(`${age}d`, age > warn ? "warn" : ""));
+    if (age >= 1 || age > warn) {
+      row.append(tiny(`${age}d`, age > warn ? "card-age warn" : "card-age"));
+    }
   }
   if (t.projectId !== ctx.snapshot.projectId) {
     const project = ctx.snapshot.projects.find((p) => p.id === t.projectId);
-    if (project) row.append(tiny(project.name));
+    if (project) row.append(tiny(project.name, "card-repo truncate"));
   }
   return row;
 }
@@ -157,22 +178,32 @@ function cardThreads(ctx, t) {
     : "";
   const open = ctx.ui.openThreads.has(t.id);
   if (!runLine && !open) return null;
-  const toggle = textButton({
-    id: `threads:${t.id}`,
-    label: open
-      ? `▾ ${t.threads.length} thread${t.threads.length === 1 ? "" : "s"}`
-      : `▸ ${runLine}`,
-    title: open ? "Hide threads" : "Show threads",
-    className: "card-thread-toggle",
-    onClick: () => {
-      if (open) ctx.ui.openThreads.delete(t.id);
-      else ctx.ui.openThreads.add(t.id);
-      ctx.render();
-    },
+  const hasWorking = /\bworking\b/i.test(runLine) || t.threads.some((thread) => thread.status === "active" || thread.status === "working" || thread.status === "running");
+  const container = el("div", "card-threads");
+  container.dataset.open = String(open);
+  const toggle = el("button", "kagan-button text-action card-thread-toggle");
+  toggle.type = "button";
+  toggle.id = `threads:${t.id}`;
+  toggle.title = open ? "Hide threads" : "Show threads";
+  toggle.setAttribute("aria-expanded", String(open));
+  const dot = el("span", "card-thread-dot");
+  dot.dataset.active = String(hasWorking);
+  dot.setAttribute("aria-hidden", "true");
+  const label = el(
+    "span",
+    "card-thread-label",
+    open ? `${t.threads.length} thread${t.threads.length === 1 ? "" : "s"}` : runLine,
+  );
+  toggle.append(dot, label, svgIcon("chevron-right", "card-thread-chevron"));
+  toggle.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (open) ctx.ui.openThreads.delete(t.id);
+    else ctx.ui.openThreads.add(t.id);
+    ctx.render();
   });
-  if (!open) return toggle;
+  container.append(toggle);
+  if (!open) return container;
   const list = el("div", "card-thread-list");
-  list.append(toggle);
   for (const thread of t.threads) {
     const row = el("div", "card-thread-row");
     row.dataset.drag = `thread:${thread.id}`;
@@ -188,7 +219,8 @@ function cardThreads(ctx, t) {
     }));
     list.append(row);
   }
-  return list;
+  container.append(list);
+  return container;
 }
 
 /** @param {any} ctx @param {any} t */
@@ -202,7 +234,7 @@ function hoverMenu(ctx, t) {
     items: () => ticketMenuItems(ctx, t, true),
     ui: ctx.ui,
     render: ctx.render,
-    className: "icon-button always-visible",
+    className: "icon-button card-menu-trigger",
   });
 }
 
@@ -266,6 +298,7 @@ export function renderCard(ctx, t) {
     }
   }
   if (ctx.ui.jumpId === t.id) card.classList.add("jump-target");
+  if (ctx.ui.menu === `ticket-menu:${t.id}`) card.classList.add("menu-open");
   if (ctx.ui.drag && ctx.ui.drag.kind === "ticket" && ctx.ui.drag.id === t.id) card.classList.add("dimmed");
   if (over) {
     card.classList.add("drop-active");
