@@ -244,3 +244,23 @@ test("a board yields with a timer before a slice grows past its budget", async (
     globalThis.setTimeout = realSetTimeout;
   }
 });
+
+test("a compact board does not read transition-archived threads on refresh, even after Done", async () => {
+  const projectId = await project();
+  const t = await store.createTicket({ projectId, title: "Transition archive", kind: "task", stage: "in-progress" });
+  threads.addThread("thr_transition_archived", { projectId, title: "Retired writer" });
+  await store.attach(t.id, "thr_transition_archived", null, "writer");
+  await store.moveTicket(t.id, "review");
+  assert.equal(threads.state.threads.get("thr_transition_archived").archivedAt, 1);
+  threads.state.calls.get = 0;
+  threads.state.calls.list = 0;
+  const first = await boardData.board([projectId], { compact: true });
+  assert.equal(first.tickets.find((ticket) => ticket.id === t.id).archivedByDone.length, 0);
+  assert.equal(threads.state.calls.get, 0, "transition archives are not read on a compact refresh");
+  await boardData.board([projectId], { compact: true });
+  assert.equal(threads.state.calls.get, 0, "later refreshes do not read them either");
+  await store.moveTicket(t.id, "done", "wont-do");
+  threads.state.calls.get = 0;
+  await boardData.board([projectId], { compact: true });
+  assert.equal(threads.state.calls.get, 0, "an archived thread is not read again after Done");
+});
