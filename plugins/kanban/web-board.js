@@ -553,6 +553,7 @@ async function handleBoardAction(message) {
         const program = String(host.settings().defaultProgram || "").trim();
         if (!program) throw new Error("Set a default program for new threads before starting an orchestrator");
         const project = await threads.project(projectId);
+        /** @type {import("kagan/threads").EnvironmentSpec} */
         const environment = project.kind === "personal" ? { kind: "personal" } : { kind: "project-default" };
         const title = String(payload.title ?? "").trim() || "Project orchestrator";
         const thread = await threads.spawn({

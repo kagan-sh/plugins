@@ -98,6 +98,7 @@ async function settleSpawnedThread(ticket, thread, options = {}) {
   const persona = options.persona ?? null;
   const role = options.role ?? null;
   const autoSend = options.autoSend === true;
+  /** @type {Record<string, boolean>} */
   let progress = { ...(options.progress ?? {}) };
   const save = async (step) => {
     progress = withSettleStep(progress, step);
@@ -154,6 +155,7 @@ export async function spawnSupervisorThread(projectId, options = {}) {
   const project = await threads.project(projectId);
   const spawnOptions = profile?.options ?? null;
   const program = String(profile?.program || settings().defaultProgram || "claude");
+  /** @type {import("kagan/threads").EnvironmentSpec} */
   const environment = project.kind === "personal" ? { kind: "personal" } : { kind: "project-default" };
   const title = options.title ?? `Supervisor: ${project.name ?? projectId}`;
   return threads.spawn({

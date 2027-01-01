@@ -165,7 +165,7 @@ test("ticket start --send refuses manual mode and forwards autoSend in supervise
     const calls = [];
     const result = await commands.startTicketThread(ctx, ticket.id, async (id, options) => {
       calls.push({ id, options });
-      return { id: "thr_stub" };
+      return /** @type {any} */ ({ id: "thr_stub" });
     });
     assert.equal(result.id, "thr_stub");
     assert.equal(calls.length, 1);

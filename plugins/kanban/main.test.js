@@ -76,9 +76,9 @@ test("concurrent events for one unseen thread run in arrival order without UNIQU
   threads.addThread(workerId, { status: "active" });
   host.state.logs.length = 0;
   await Promise.all([
-    handleJob({ kind: "event", id: "job_1", type: "thread.usage", threadId: workerId, data: { used: 5000, size: 10000 } }),
-    handleJob({ kind: "event", id: "job_2", type: "thread.turn.started", threadId: workerId }),
-    handleJob({ kind: "event", id: "job_3", type: "thread.turn.ended", threadId: workerId, data: { outcome: "completed", lastAssistantMessage: { text: "done", seq: 3 } } }),
+    handleJob({ kind: "event", id: "job_1", type: "usage", threadId: workerId, projectId: "prj_test", data: { used: 5000, size: 10000 } }),
+    handleJob({ kind: "event", id: "job_2", type: "turn.started", threadId: workerId, projectId: "prj_test", data: null }),
+    handleJob({ kind: "event", id: "job_3", type: "turn.ended", threadId: workerId, projectId: "prj_test", data: { outcome: "completed", error: null, lastAssistantMessage: { text: "done", seq: 3 } } }),
   ]);
   const row = await telemetry.getTelemetry(workerId);
   assert.equal(row.usedTokens, 5000);

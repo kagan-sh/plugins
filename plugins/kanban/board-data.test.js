@@ -96,12 +96,13 @@ test("a compact board omits descriptions and carries the card's criteria and pre
   const story = await store.createTicket({ projectId, title: "Story", kind: "story", description: "Intro\n\n## Acceptance criteria\n\n- [x] One\n- [ ] Two\n" });
   const proposed = await store.createTicket({ projectId, title: "Proposal", kind: "task", description: "A short preview", proposed: true });
   const board = await boardData.board([projectId], { compact: true });
+  /** @type {Map<string, any>} */
   const byId = new Map(board.tickets.map(ticket => [ticket.id, ticket]));
   assert.equal(byId.get(story.id).description, undefined);
   assert.deepEqual(byId.get(story.id).acceptanceCriteria, { done: 1, total: 2 });
   assert.equal(byId.get(proposed.id).preview, "A short preview");
   const full = await boardData.board([projectId]);
-  assert.match(full.tickets.find(ticket => ticket.id === story.id).description, /Acceptance criteria/);
+  assert.match(/** @type {any} */ (full.tickets.find(ticket => ticket.id === story.id)).description, /Acceptance criteria/);
 });
 
 test("compact board pushes start facts and archived Done marks without loading archived threads", async () => {
@@ -117,6 +118,7 @@ test("compact board pushes start facts and archived Done marks without loading a
   threads.state.calls.list = 0;
   threads.state.listOptions.length = 0;
   const board = await boardData.board([projectId], { compact: true });
+  /** @type {Map<string, any>} */
   const byId = new Map(board.tickets.map(ticket => [ticket.id, ticket]));
   assert.equal(byId.get(story.id).description, undefined);
   assert.equal(byId.get(story.id).startProblem, null);
@@ -205,7 +207,7 @@ test("description facts are parsed once, re-read only when the text or revision 
   await run("UPDATE ticket SET description = ? WHERE id = ?", ["## Acceptance criteria\n\n- [x] One\n- [ ] Two\n", t.id]);
   const changed = await boardData.board([projectId], { compact: true });
   assert.notEqual(factCache.get(t.id), first, "a text change with the same revision parses again");
-  assert.deepEqual(changed.tickets.find((ticket) => ticket.id === t.id).acceptanceCriteria, { done: 1, total: 2 });
+  assert.deepEqual(/** @type {any} */ (changed.tickets.find((ticket) => ticket.id === t.id)).acceptanceCriteria, { done: 1, total: 2 });
   await run("DELETE FROM ticket WHERE id = ?", [t.id]);
   await boardData.board([projectId], { compact: true });
   assert.equal(factCache.has(t.id), false, "facts of a ticket that is gone are dropped");
@@ -234,7 +236,7 @@ test("a board yields with a timer before a slice grows past its budget", async (
   let clock = 0;
   let yields = 0;
   Date.now = () => { clock += 20; return clock; };
-  globalThis.setTimeout = (fn) => { yields += 1; fn(); return 0; };
+  /** @type {any} */ (globalThis).setTimeout = (fn) => { yields += 1; fn(); return 0; };
   try {
     const board = await boardData.board([projectId], { compact: true });
     assert.equal(board.tickets.length, 3);

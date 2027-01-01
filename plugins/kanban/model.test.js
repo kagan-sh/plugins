@@ -311,7 +311,7 @@ test("the sidebar lists a Backlog ticket only once a live thread works on it", (
   const ticking = { ...elsewhere, links: [{ threadId: "thr_a" }] };
   const live = [{ id: "thr_a", projectId: "prj_1", title: "Work", status: "idle", updatedAt: 1, latestAttentionAt: 0, archivedAt: null }];
   const rows = sidebarRows(projects, [backlogWithThread, quietBacklog, ticking], live, "prj_1", new Set(), new Set(), []);
-  const ids = rows.filter(r => r.ticket).map(r => r.id);
+  const ids = rows.filter((r) => "ticket" in r && r.ticket).map((r) => r.id);
   assert.deepEqual(ids.sort(), ["tkt_1", "tkt_3"]);
 });
 

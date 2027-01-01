@@ -212,6 +212,7 @@ test("record verdict computes patch-id through git and refuses author self-appro
 test("real merge confirmation requires state MERGED and mergedAt, never queue acceptance alone", async () => {
   proc.reset();
   try {
+    /** @type {any} */
     let payload = { state: "OPEN", mergedAt: null, baseRefName: "main", mergeQueueEntry: { state: "QUEUED" } };
     proc.state.handler = () => ({ exitCode: 0, stdout: JSON.stringify(payload), stderr: "" });
     let pull = await stack.fetchPullRequest(7);

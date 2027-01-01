@@ -454,8 +454,8 @@ test("store.moveTicket streams live transition events over the separate transiti
   await store.setBoardRules(projectId, { gates: { "in-progress->review": [] } });
   const transitions = [];
   const changesSeen = [];
-  const offTransitions = changes.onTransition((event) => transitions.push(event));
-  const offChanges = changes.onTicketChange((change) => changesSeen.push(change));
+  const offTransitions = changes.onTransition((event) => { transitions.push(event); });
+  const offChanges = changes.onTicketChange((change) => { changesSeen.push(change); });
   try {
     const moved = await store.moveTicket(ticket.id, "review");
     assert.equal(moved.stage, "review");
@@ -517,7 +517,7 @@ test("transition and ticket change listeners are isolated and a throwing listene
   const changes = await import("./ticket-changes.js");
   const heard = [];
   const offTransition = changes.onTransition(() => { throw new Error("observer failed"); });
-  const offHeard = changes.onTransition((event) => heard.push(event));
+  const offHeard = changes.onTransition((event) => { heard.push(event); });
   assert.doesNotThrow(() => changes.emitTransition({ ticketId: "tkt_isolation", stage: "running" }));
   assert.equal(heard.length, 1);
   offTransition();

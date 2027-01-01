@@ -134,7 +134,7 @@ export async function setMetadata(id, value) {
 export function addEvent(threadId, event = {}) {
   const list = state.eventsByThread.get(threadId) ?? [];
   const seq = event.seq ?? (list.reduce((max, item) => Math.max(max, Number(item.seq ?? 0)), 0) + 1);
-  const entry = { threadId, seq, at: 1, type: "message", ...event, seq };
+  const entry = { threadId, at: 1, type: "message", ...event, seq };
   list.push(entry);
   state.eventsByThread.set(threadId, list);
   return entry;

@@ -14,6 +14,11 @@ await store.ready();
 let sequence = 0;
 const moduleUrl = (name) => `${new URL(name, import.meta.url).href}?test=${++sequence}`;
 
+/** @param {ParentNode} base @param {string} selector @returns {HTMLElement | null} */
+const query = (base, selector) => /** @type {HTMLElement | null} */ (base.querySelector(selector));
+/** @param {ParentNode} base @param {string} selector @returns {HTMLElement[]} */
+const queryAll = (base, selector) => [...base.querySelectorAll(selector)].map((node) => /** @type {HTMLElement} */ (node));
+
 function setupDom(width = 1024) {
   const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: "https://example.test/" });
   const { window } = dom;
@@ -23,7 +28,8 @@ function setupDom(width = 1024) {
     "HTMLButtonElement", "HTMLSelectElement", "KeyboardEvent", "Event", "CustomEvent", "Node",
     "DocumentFragment", "MouseEvent",
   ];
-  for (const key of globals) globalThis[/** @type {keyof typeof globalThis} */ (key)] = key === "window" ? window : window[key];
+  /** @type {Record<string, any>} */ (globalThis);
+  for (const key of globals) /** @type {Record<string, any>} */ (globalThis)[key] = key === "window" ? window : /** @type {any} */ (window)[key];
   return { dom, window, document: window.document };
 }
 
@@ -62,7 +68,7 @@ async function mountBoard(t, initial, respond, width = 1024) {
   const env = setupDom(width);
   const actions = [];
   env.window.kagan = {
-    request(message) {
+    request(/** @type {any} */ message) {
       if (message.type === "boot" || message.type === "state") return Promise.resolve({ state: initial });
       actions.push(message);
       return Promise.resolve(respond ? respond(message) : { ok: true });
@@ -103,11 +109,11 @@ function rect(el, height = 100) {
 
 test("drag and drop a card onto a column moves it", async (t) => {
   const { root, actions } = await mountBoard(t, boardState());
-  const card = root.querySelector('[data-ticket-id="tkt_2"]');
+  const card = query(root, '[data-ticket-id="tkt_2"]');
   assert.ok(card);
   dragStart(card);
   assert.equal(root.classList.contains("dragging-ticket"), true);
-  const column = root.querySelector('[data-column="in-progress"]');
+  const column = query(root, '[data-column="in-progress"]');
   const over = dragOver(column, 50);
   assert.equal(over.defaultPrevented, true);
   assert.equal(column.classList.contains("drop-active"), true);
@@ -120,9 +126,9 @@ test("drag and drop a card onto a column moves it", async (t) => {
 
 test("drag and drop on a card edge ranks it", async (t) => {
   const { root, actions } = await mountBoard(t, boardState());
-  const target = root.querySelector('[data-ticket-id="tkt_1"]');
+  const target = query(root, '[data-ticket-id="tkt_1"]');
   rect(target);
-  dragStart(root.querySelector('[data-ticket-id="tkt_2"]'));
+  dragStart(query(root, '[data-ticket-id="tkt_2"]'));
   dragOver(target, 5);
   assert.equal(target.classList.contains("drop-top"), true);
   drop(target, 5);
@@ -133,9 +139,9 @@ test("drag and drop on a card edge ranks it", async (t) => {
 
 test("drag and drop on a card middle nests it", async (t) => {
   const { root, actions } = await mountBoard(t, boardState());
-  const target = root.querySelector('[data-ticket-id="tkt_1"]');
+  const target = query(root, '[data-ticket-id="tkt_1"]');
   rect(target);
-  dragStart(root.querySelector('[data-ticket-id="tkt_2"]'));
+  dragStart(query(root, '[data-ticket-id="tkt_2"]'));
   dragOver(target, 50);
   assert.equal(target.classList.contains("drop-active"), true);
   drop(target, 50);
@@ -146,9 +152,9 @@ test("drag and drop on a card middle nests it", async (t) => {
 
 test("drag and drop a loose thread on a card attaches it", async (t) => {
   const { root, actions } = await mountBoard(t, boardState());
-  const target = root.querySelector('[data-ticket-id="tkt_1"]');
+  const target = query(root, '[data-ticket-id="tkt_1"]');
   rect(target);
-  const row = root.querySelector('.loose-row[data-drag="thread:thr_1"]');
+  const row = query(root, '.loose-row[data-drag="thread:thr_1"]');
   assert.ok(row);
   dragStart(row);
   assert.equal(root.classList.contains("dragging-thread"), true);
@@ -161,8 +167,8 @@ test("drag and drop a loose thread on a card attaches it", async (t) => {
 
 test("drag and drop a loose thread on a column creates a ticket", async (t) => {
   const { root, actions } = await mountBoard(t, boardState());
-  dragStart(root.querySelector('.loose-row[data-drag="thread:thr_1"]'));
-  const column = root.querySelector('[data-column="review"]');
+  dragStart(query(root, '.loose-row[data-drag="thread:thr_1"]'));
+  const column = query(root, '[data-column="review"]');
   dragOver(column, 50);
   assert.match(column.querySelector(".drop-label").textContent ?? "", /make a ticket in Review/i);
   drop(column, 50);
@@ -184,7 +190,7 @@ test("ticket menu keyboard navigation moves a ticket", async (t) => {
   assert.equal(actions.at(-1).name, "finishMove");
   assert.equal(actions.at(-1).payload.id, "tkt_1");
   assert.equal(actions.at(-1).payload.stage, "in-progress");
-  assert.equal(root.querySelector('[data-menu-key="ticket-menu:tkt_1"]'), null);
+  assert.equal(query(root, '[data-menu-key="ticket-menu:tkt_1"]'), null);
   assert.equal(document.activeElement?.id, "ticket:tkt_1");
 });
 
@@ -210,7 +216,7 @@ async function mountList(t, initial) {
   const env = setupDom();
   const actions = [];
   env.window.kagan = {
-    request(message) {
+    request(/** @type {any} */ message) {
       if (message.type === "state") return Promise.resolve({ state: initial });
       actions.push(message);
       return Promise.resolve({ ok: true });
@@ -257,7 +263,7 @@ test("list fold and Focus actions persist through state pushes", async (t) => {
 });
 
 function currentListRow(document) {
-  const current = document.querySelector(".sidebar-row.current");
+  const current = query(document, ".sidebar-row.current");
   return current?.closest(".sidebar-row-item")?.id ?? null;
 }
 
@@ -298,7 +304,7 @@ test("list row menu opens with ArrowDown and closes with Escape", async (t) => {
   trigger?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
   assert.equal(document.activeElement?.textContent, "Pin");
   document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  assert.equal(document.querySelector(".kagan-menu-item"), null);
+  assert.equal(query(document, ".kagan-menu-item"), null);
   assert.equal(document.activeElement?.id, "row-menu:tkt_2");
 });
 
@@ -309,7 +315,7 @@ test("list row menu runs Pin, Archive and Open ticket on board", async (t) => {
     assert.equal(trigger?.getAttribute("aria-expanded"), "false");
     trigger?.click();
     assert.equal(document.getElementById("row-menu:tkt_2")?.getAttribute("aria-expanded"), "true");
-    const item = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === label);
+    const item = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === label);
     assert.ok(item, `row menu has ${label}`);
     item?.click();
     await flush();
@@ -332,7 +338,7 @@ test("list row menu runs Pin, Archive and Open ticket on board", async (t) => {
 test("list row menu offers Unpin for a pinned row", async (t) => {
   const { document, actions } = await mountList(t, listState({ replyPinned: true }));
   document.getElementById("row-menu:tkt_2")?.click();
-  const item = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Unpin");
+  const item = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Unpin");
   assert.ok(item);
   item?.click();
   await flush();
@@ -372,7 +378,7 @@ test("list rows expose accessible names, listitems and distinct agent marks", as
   const list = document.getElementById("kanban-sidebar");
   assert.equal(list?.getAttribute("role"), "list");
   assert.deepEqual([...list.children].map((node) => node.getAttribute("role")), [...list.children].map(() => "listitem"));
-  assert.equal(root.querySelectorAll('[role="button"]').length, 0);
+  assert.equal(queryAll(root, '[role="button"]').length, 0);
   const project = document.getElementById("project:prj_1");
   assert.equal(project.querySelector('[aria-label="Focus One rows"]')?.textContent, "Focus");
   assert.equal(project.querySelector('[aria-label="Open One board"]')?.textContent, "Board");
@@ -380,12 +386,12 @@ test("list rows expose accessible names, listitems and distinct agent marks", as
   assert.equal(document.getElementById("row-open:tkt_1")?.getAttribute("aria-label"), "#1 Quiet");
   const status = document.getElementById("row:tkt_2")?.querySelector('[role="img"]');
   assert.equal(status?.getAttribute("aria-label"), "New reply");
-  const marks = [...root.querySelectorAll(".agent-mark svg")].map((svg) => svg.innerHTML);
+  const marks = [...queryAll(root, ".agent-mark svg")].map((svg) => svg.innerHTML);
   assert.equal(new Set(marks).size, agents.length);
   const badge = document.getElementById("project:prj_1")?.querySelector(".badge");
   assert.equal(badge?.getAttribute("role"), "img");
   assert.equal(badge?.getAttribute("aria-label"), "1 ticket needs you");
-  const count = document.querySelector(".other-row .trailing");
+  const count = query(document, ".other-row .trailing");
   assert.equal(count?.getAttribute("role"), "img");
   assert.equal(count?.getAttribute("aria-label"), "7 threads");
   assert.equal(root.tabIndex, -1);
@@ -453,35 +459,35 @@ test("opening the already-current ticket from its menu resets the form and secti
   document.getElementById("tab-activity")?.click();
   assert.ok(document.getElementById("comment-input"));
   document.getElementById("ticket-menu:tkt_1")?.click();
-  const open = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Open");
+  const open = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Open");
   open?.click();
   assert.equal(document.getElementById("tab-overview")?.getAttribute("aria-pressed"), "true");
   assert.equal(document.getElementById("comment-input"), null);
   document.getElementById("edit-title")?.click();
   assert.ok(document.getElementById("ticket-title-input"));
   document.getElementById("ticket-menu:tkt_1")?.click();
-  const openAgain = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Open");
+  const openAgain = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Open");
   openAgain?.click();
   assert.equal(document.getElementById("ticket-title-input"), null);
 });
 
 test("the board's first state clears the loading placeholder", async (t) => {
   const { root } = await mountBoard(t, boardState());
-  assert.equal(root.querySelector(".kagan-empty"), null);
+  assert.equal(query(root, ".kagan-empty"), null);
   assert.doesNotMatch(root.textContent ?? "", /^Loading/);
 });
 
 test("a state push keeps unchanged card nodes and rebuilds only the changed card", async (t) => {
   const { root, window } = await mountBoard(t, boardState());
-  const first = root.querySelector('[data-ticket-id="tkt_1"]');
-  const second = root.querySelector('[data-ticket-id="tkt_2"]');
+  const first = query(root, '[data-ticket-id="tkt_1"]');
+  const second = query(root, '[data-ticket-id="tkt_2"]');
   assert.ok(first && second);
   const next = boardState({ rev: 2 });
   next.data.tickets[1].title = "Two changed";
   window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state: next } }));
-  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]'), first);
-  assert.notEqual(root.querySelector('[data-ticket-id="tkt_2"]'), second);
-  assert.match(root.querySelector('[data-ticket-id="tkt_2"]')?.textContent ?? "", /Two changed/);
+  assert.equal(query(root, '[data-ticket-id="tkt_1"]'), first);
+  assert.notEqual(query(root, '[data-ticket-id="tkt_2"]'), second);
+  assert.match(query(root, '[data-ticket-id="tkt_2"]')?.textContent ?? "", /Two changed/);
 });
 
 test("a card moved to another column by a push stays in exactly that column", async (t) => {
@@ -489,10 +495,10 @@ test("a card moved to another column by a push stays in exactly that column", as
   const next = boardState({ rev: 2 });
   next.data.tickets[1].stage = "in-progress";
   window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state: next } }));
-  const cards = root.querySelectorAll('[data-ticket-id="tkt_2"]');
+  const cards = queryAll(root, '[data-ticket-id="tkt_2"]');
   assert.equal(cards.length, 1);
   assert.equal(cards[0]?.parentElement?.closest(".column")?.getAttribute("data-column"), "in-progress");
-  assert.equal(root.querySelector('[data-column="backlog"]')?.contains(cards[0]), false);
+  assert.equal(query(root, '[data-column="backlog"]')?.contains(cards[0]), false);
 });
 
 test("a live thread timestamp push does not reorder cards in a non-Backlog column", async (t) => {
@@ -501,7 +507,7 @@ test("a live thread timestamp push does not reorder cards in a non-Backlog colum
   const second = ticket("tkt_r2", 2, { title: "Second", stage: "review", stageAt: 20, updatedAt: 20, threads: [thread("thr_r2", "prj_1", { updatedAt: 20 })] });
   initial.data.tickets = [first, second];
   const { root, window } = await mountBoard(t, initial);
-  const order = () => [...root.querySelectorAll('[data-column="review"] [data-ticket-id]')].map((node) => node.getAttribute("data-ticket-id"));
+  const order = () => [...queryAll(root, '[data-column="review"] [data-ticket-id]')].map((node) => node.getAttribute("data-ticket-id"));
   assert.deepEqual(order(), ["tkt_r1", "tkt_r2"]);
   const next = boardState({ rev: 2 });
   next.data.tickets = [
@@ -518,7 +524,7 @@ test("an error banner goes away when the next state is clean", async (t) => {
   assert.match(root.textContent ?? "", /database is locked/);
   window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state: boardState({ rev: 2 }) } }));
   assert.doesNotMatch(root.textContent ?? "", /database is locked/);
-  assert.equal(root.querySelector(".error-banner"), null);
+  assert.equal(query(root, ".error-banner"), null);
 });
 
 test("new ticket is visible in the toolbar and C opens the composer above the cards", async (t) => {
@@ -540,7 +546,7 @@ test("opening a ticket shows a loading state until its detail arrives", async (t
   const env = setupDom();
   const initial = boardState();
   env.window.kagan = {
-    request(message) {
+    request(/** @type {any} */ message) {
       if (message.type === "boot" || message.type === "state") return Promise.resolve({ state: initial });
       if (message.type === "action" && message.name === "openTicket") return new Promise(() => {});
       return Promise.resolve({ ok: true });
@@ -550,7 +556,7 @@ test("opening a ticket shows a loading state until its detail arrives", async (t
   await import(moduleUrl("./board.js"));
   await flush();
   const root = env.document.getElementById("app");
-  root.querySelector('[data-ticket-id="tkt_1"]')?.dispatchEvent(new env.window.MouseEvent("click", { bubbles: true }));
+  query(root, '[data-ticket-id="tkt_1"]')?.dispatchEvent(new env.window.MouseEvent("click", { bubbles: true }));
   assert.match(root.textContent ?? "", /Loading ticket/);
   assert.ok(env.document.getElementById("back-board"));
   t.after(() => env.dom.window.close());
@@ -568,7 +574,7 @@ test("a delete comment dialog starts on Cancel and keeps Tab inside", async (t) 
   document.getElementById("tab-activity")?.click();
   document.getElementById("comment-delete:cmt_1")?.click();
   assert.equal(document.activeElement?.id, "cancel-delete-comment:cmt_1");
-  const controls = [...document.querySelectorAll(".dialog button, .dialog select")];
+  const controls = [...queryAll(document, ".dialog button, .dialog select")];
   const last = controls.at(-1);
   last?.focus();
   last?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
@@ -627,12 +633,12 @@ test("a long menu gets a filter that narrows its rows and keeps arrows working",
   const anchor = menuControl({ key: "long", id: "long-trigger", label: "Open", items, ui, render() {} });
   document.body.append(anchor);
   applyPendingFocus(ui);
-  const filter = document.querySelector(".menu-filter");
+  const filter = query(document, ".menu-filter");
   assert.ok(filter instanceof window.HTMLInputElement);
   assert.equal(document.activeElement, filter);
   filter.value = "Item 19";
   filter.dispatchEvent(new window.Event("input", { bubbles: true }));
-  const shown = [...document.querySelectorAll(".kagan-menu-item")].filter((node) => !node.hidden).map((node) => node.textContent);
+  const shown = [...queryAll(document, ".kagan-menu-item")].filter((node) => !node.hidden).map((node) => node.textContent);
   assert.deepEqual(shown, ["Item 19"]);
   filter.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
   assert.equal(document.activeElement?.textContent, "Item 19");
@@ -687,10 +693,10 @@ async function realBoardState(seed, overrides = {}) {
 }
 
 test("a compact board moves a ready story, a bug, an agent's pending move and a Done ticket", async (t) => {
-  let story;
-  let bug;
-  let pending;
-  let done;
+  /** @type {any} */ let story;
+  /** @type {any} */ let bug;
+  /** @type {any} */ let pending;
+  /** @type {any} */ let done;
   const initial = await realBoardState(async (projectId) => {
     story = await store.createTicket({ projectId, title: "Ready story", kind: "story", description: "## Acceptance criteria\n\n- [ ] One\n" });
     bug = await store.createTicket({ projectId, title: "Filled bug", kind: "bug", stage: "in-progress", description: "## Steps to reproduce\nDo it\n\n## Expected\nWorks\n\n## Actual\nFails\n" });
@@ -701,6 +707,7 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
     await store.attach(done.id, "thr_page_done");
     await store.moveTicket(done.id, "done", "wont-do");
   });
+  /** @type {Map<string, any>} */
   const compact = new Map(initial.data.tickets.map((ticket) => [ticket.id, ticket]));
   assert.equal(compact.get(story.id).description, undefined);
   assert.equal(compact.get(story.id).startProblem, null);
@@ -708,7 +715,7 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
   const { document, window, actions } = await mountBoard(t, initial);
 
   document.getElementById(`card-menu:${story.id}`)?.click();
-  const move = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Move to In progress");
+  const move = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Move to In progress");
   assert.ok(move);
   move.click();
   await flush();
@@ -717,8 +724,8 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
   assert.equal(actions.at(-1)?.payload.stage, "in-progress");
 
   const beforeDrag = actions.length;
-  dragStart(document.querySelector(`[data-ticket-id="${bug.id}"]`));
-  const column = document.querySelector('[data-column="review"]');
+  dragStart(query(document, `[data-ticket-id="${bug.id}"]`));
+  const column = query(document, '[data-column="review"]');
   dragOver(column, 50);
   drop(column, 50);
   await flush();
@@ -734,7 +741,7 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
   assert.equal(actions.at(-1)?.payload.stage, "in-progress");
 
   document.getElementById(`card-menu:${done.id}`)?.click();
-  const reopen = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Move to In progress");
+  const reopen = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Move to In progress");
   reopen?.click();
   await flush();
   assert.equal(actions.some((action) => action.name === "finishMove" && action.payload.id === done.id), false, "Done is locked");
@@ -742,8 +749,8 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
 });
 
 test("the search field keeps its text and keyboard while filtering", async (t) => {
-  let match;
-  let other;
+  /** @type {any} */ let match;
+  /** @type {any} */ let other;
   const initial = await realBoardState(async (projectId) => {
     match = await store.createTicket({ projectId, title: "number 12", kind: "task" });
     other = await store.createTicket({ projectId, title: "Something else", kind: "task" });
@@ -760,8 +767,8 @@ test("the search field keeps its text and keyboard while filtering", async (t) =
     assert.equal(document.activeElement, search, `focus stays after ${typed}`);
     assert.equal(search.value, typed);
   }
-  assert.ok(root.querySelector(`[data-ticket-id="${match.id}"]`));
-  assert.equal(root.querySelector(`[data-ticket-id="${other.id}"]`), null);
+  assert.ok(query(root, `[data-ticket-id="${match.id}"]`));
+  assert.equal(query(root, `[data-ticket-id="${other.id}"]`), null);
 });
 
 test("quick add clears after a save, sends only the new title and keeps a draft across a push", async (t) => {
@@ -808,9 +815,9 @@ test("the loose thread menu opens with its five actions and runs New ticket", as
   const trigger = document.getElementById(`loose-menu:${looseId}`);
   assert.ok(trigger);
   trigger.click();
-  const labels = [...document.querySelectorAll(".kagan-menu-item")].map((node) => node.textContent);
+  const labels = [...queryAll(document, ".kagan-menu-item")].map((node) => node.textContent);
   assert.deepEqual(labels, ["Open thread", "New ticket", "Start in progress", "Add to ticket…", "Archive thread"]);
-  const item = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "New ticket");
+  const item = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "New ticket");
   item?.click();
   await flush();
   assert.equal(actions.at(-1)?.name, "createThreadTicket");
@@ -823,7 +830,7 @@ test("a form over Nothing matches opens, and clearing the search brings the colu
     ticketId = (await store.createTicket({ projectId, title: "Back on the board", kind: "task" })).id;
   });
   const { root, document, window } = await mountBoard(t, initial);
-  const search = document.getElementById("board-search");
+  const search = /** @type {HTMLInputElement} */ (document.getElementById("board-search"));
   search.value = "zzzz";
   search.dispatchEvent(new window.Event("input", { bubbles: true }));
   assert.match(root.textContent ?? "", /Nothing matches/);
@@ -832,11 +839,11 @@ test("a form over Nothing matches opens, and clearing the search brings the colu
   assert.match(document.getElementById("app")?.textContent ?? "", /Board rules/);
   search.value = "";
   search.dispatchEvent(new window.Event("input", { bubbles: true }));
-  assert.ok(root.querySelector(`[data-ticket-id="${ticketId}"]`));
+  assert.ok(query(root, `[data-ticket-id="${ticketId}"]`));
   assert.ok(document.getElementById("save-rules"), "the open form stays above the columns");
   document.getElementById("cancel-form")?.click();
   assert.equal(document.getElementById("save-rules"), null);
-  assert.ok(root.querySelector(`[data-ticket-id="${ticketId}"]`));
+  assert.ok(query(root, `[data-ticket-id="${ticketId}"]`));
 });
 
 test("the loose count in the toolbar follows a pushed state", async (t) => {
@@ -860,10 +867,10 @@ test("Escape in a card dialog returns focus to the card, and All tickets returns
   });
   const { document, window } = await mountBoard(t, initial);
   document.getElementById(`card-menu:${ticketId}`)?.click();
-  const remove = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Delete ticket…");
+  const remove = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Delete ticket…");
   remove?.click();
   assert.ok(document.getElementById(`cancel-delete:${ticketId}`));
-  document.querySelector(".dialog-backdrop")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  query(document, ".dialog-backdrop")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   assert.equal(document.activeElement?.id, `ticket:${ticketId}`);
 
   const detail = await boardData.detail(ticketId);
@@ -879,7 +886,7 @@ test("Escape in a card dialog returns focus to the card, and All tickets returns
     }
     return { ok: true };
   });
-  mounted.document.querySelector(`[data-ticket-id="${ticketId}"]`)?.click();
+  query(mounted.document, `[data-ticket-id="${ticketId}"]`)?.click();
   await flush();
   assert.equal(mounted.document.activeElement?.id, "back-board");
   mounted.document.getElementById("back-board")?.click();
@@ -888,9 +895,9 @@ test("Escape in a card dialog returns focus to the card, and All tickets returns
 });
 
 test("a card at rest stays quiet but keeps Start thread and Show threads in its menu", async (t) => {
-  let quiet;
-  let working;
-  let bare;
+  /** @type {any} */ let quiet;
+  /** @type {any} */ let working;
+  /** @type {any} */ let bare;
   const initial = await realBoardState(async (projectId) => {
     bare = await store.createTicket({ projectId, title: "Bare ticket", kind: "task" });
     quiet = await store.createTicket({ projectId, title: "Quiet threads", kind: "task" });
@@ -905,10 +912,10 @@ test("a card at rest stays quiet but keeps Start thread and Show threads in its 
   assert.equal(document.getElementById(`threads:${quiet.id}`), null);
   assert.equal(document.getElementById(`threads:${working.id}`)?.textContent, "▸ 1 working");
   document.getElementById(`card-menu:${bare.id}`)?.click();
-  const start = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Start thread…");
+  const start = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Start thread…");
   assert.ok(start);
   document.getElementById(`card-menu:${quiet.id}`)?.click();
-  const show = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Show 1 thread");
+  const show = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Show 1 thread");
   assert.ok(show);
   show.click();
   assert.ok(document.getElementById(`card-thread:thr_quiet`));
@@ -937,7 +944,8 @@ test("quick add clears on Enter, keeps letters, and creates fast titles in order
 
 test("a failed quick add brings its title back without losing what was typed since", async (t) => {
   const initial = await realBoardState();
-  let fail;
+  /** @type {(result: any) => void} */
+  let fail = () => {};
   const { document, window } = await mountBoard(t, initial, (message) => {
     if (message.name === "createTicket") return new Promise((resolve) => { fail = resolve; });
     return { ok: true };
@@ -958,8 +966,8 @@ test("a failed quick add brings its title back without losing what was typed sin
 });
 
 test("Move to Done asks for a thread moved to another project, running or idle", async (t) => {
-  let running;
-  let idle;
+  /** @type {any} */ let running;
+  /** @type {any} */ let idle;
   const initial = await realBoardState(async (projectId) => {
     running = await store.createTicket({ projectId, title: "Running moved", kind: "task", stage: "review" });
     idle = await store.createTicket({ projectId, title: "Idle moved", kind: "task", stage: "review" });
@@ -973,13 +981,13 @@ test("Move to Done asks for a thread moved to another project, running or idle",
   const { document, window, actions } = await mountBoard(t, initial);
   for (const ticket of [running, idle]) {
     document.getElementById(`card-menu:${ticket.id}`)?.click();
-    const item = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Move to Done");
+    const item = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Move to Done");
     assert.ok(item, `Move to Done for ${ticket.title}`);
     item.click();
     await flush();
     assert.ok(document.getElementById(`cancel-done:${ticket.id}`), `Done asks for ${ticket.title}`);
     assert.equal(actions.some((action) => action.name === "finishMove" && action.payload.id === ticket.id), false);
-    document.querySelector(".dialog-backdrop")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    query(document, ".dialog-backdrop")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   }
 });
 
@@ -1029,27 +1037,27 @@ test("More holds Repos and Rules only on a narrow screen, and focus returns to M
   assert.ok(more);
   more.focus();
   more.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-  const labels = [...document.querySelectorAll(".kagan-menu-item")].map((node) => node.textContent);
+  const labels = [...queryAll(document, ".kagan-menu-item")].map((node) => node.textContent);
   assert.deepEqual(labels.slice(0, 2), ["Repos", "Rules"]);
   document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   assert.equal(document.activeElement?.id, "board-more");
   document.getElementById("board-more")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-  const rules = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Rules");
+  const rules = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Rules");
   rules?.click();
   await flush();
   assert.ok(document.getElementById("save-rules"));
   assert.equal(document.activeElement?.id, "board-more");
-  document.querySelector(".form-card")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  query(document, ".form-card")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   assert.equal(document.getElementById("save-rules"), null);
   assert.equal(document.activeElement?.id, "board-more");
   void actions;
 });
 
 test("a parent card shows sub-ticket progress, blocked marks and opens parent, blocker and issue from its menu", async (t) => {
-  let parent;
-  let child;
-  let blocker;
-  let issue;
+  /** @type {any} */ let parent;
+  /** @type {any} */ let child;
+  /** @type {any} */ let blocker;
+  /** @type {any} */ let issue;
   const initial = await realBoardState(async (projectId) => {
     parent = await store.createTicket({ projectId, title: "Parent", kind: "task" });
     blocker = await store.createTicket({ projectId, title: "Blocker", kind: "task" });
@@ -1065,7 +1073,7 @@ test("a parent card shows sub-ticket progress, blocked marks and opens parent, b
   assert.match(document.getElementById(`ticket:${child.id}`)?.textContent ?? "", /Blocked #/);
   const choose = (id, label) => {
     document.getElementById(`card-menu:${id}`)?.click();
-    const item = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === label);
+    const item = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === label);
     assert.ok(item, label);
     item.click();
   };
@@ -1091,11 +1099,11 @@ test("a card saved copy notices a changed startProblem", async (t) => {
     await store.proposeMove(ticket.id, "in-progress");
   });
   const { root, document, window, actions } = await mountBoard(t, initial);
-  const before = root.querySelector(`[data-ticket-id="${ticketId}"]`);
+  const before = query(root, `[data-ticket-id="${ticketId}"]`);
   await store.editTicket(ticketId, { description: "## Steps to reproduce\nDo it\n\n## Expected\nWorks\n" });
   const data = await boardData.board([projectId], { compact: true });
   window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state: { ...initial, rev: initial.rev + 1, data } } }));
-  const after = root.querySelector(`[data-ticket-id="${ticketId}"]`);
+  const after = query(root, `[data-ticket-id="${ticketId}"]`);
   assert.notEqual(after, before);
   document.getElementById(`card:${ticketId}:accept-move`)?.click();
   await flush();
@@ -1106,18 +1114,18 @@ test("a card saved copy notices a changed startProblem", async (t) => {
 
 test("a cancelled drag during a push leaves no card dimmed", async (t) => {
   const { root, window } = await mountBoard(t, boardState());
-  const original = root.querySelector('[data-ticket-id="tkt_1"]');
+  const original = query(root, '[data-ticket-id="tkt_1"]');
   dragStart(original);
   assert.equal(original.classList.contains("dimmed"), true);
   const next = boardState({ rev: 2 });
   next.data.tickets[0].title = "One changed";
   window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state: next } }));
-  const replacement = root.querySelector('[data-ticket-id="tkt_1"]');
+  const replacement = query(root, '[data-ticket-id="tkt_1"]');
   assert.notEqual(replacement, original);
   assert.equal(replacement.classList.contains("dimmed"), true);
   original.dispatchEvent(new window.Event("dragend", { bubbles: true }));
   await flush();
-  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.classList.contains("dimmed"), false);
+  assert.equal(query(root, '[data-ticket-id="tkt_1"]')?.classList.contains("dimmed"), false);
   assert.equal(root.classList.contains("dragging"), false);
 });
 
@@ -1128,7 +1136,7 @@ test("a card menu action keeps focus on the card where it now is", async (t) => 
   });
   const { document } = await mountBoard(t, initial);
   document.getElementById(`card-menu:${id}`)?.click();
-  const top = [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === "Top of Backlog");
+  const top = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Top of Backlog");
   top?.click();
   await flush();
   assert.equal(document.activeElement?.id, `ticket:${id}`);
@@ -1139,7 +1147,7 @@ function pushState(window, state) {
   window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state } }));
 }
 const press = (window, target, key) => target.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-const menuItem = (document, label) => [...document.querySelectorAll(".kagan-menu-item")].find((node) => node.textContent === label);
+const menuItem = (document, label) => [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === label);
 function typeTitle(window, composer, title) {
   composer.value = title;
   composer.dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -1158,11 +1166,11 @@ test("a dialog opened from a menu holds the keyboard, and Escape closes it", asy
   for (const label of ["Move to Done", "Set parent…", "Delete ticket…"]) {
     document.getElementById(`card-menu:${id}`)?.click();
     const item = menuItem(document, label);
-    assert.ok(item, `${label} is in ${[...document.querySelectorAll(".kagan-menu-item")].map((node) => node.textContent).join(", ")}`);
+    assert.ok(item, `${label} is in ${[...queryAll(document, ".kagan-menu-item")].map((node) => node.textContent).join(", ")}`);
     item.click();
     assert.ok(document.activeElement?.closest(".dialog"), `${label} moves the focus into its dialog`);
     press(window, document.activeElement, "Escape");
-    assert.equal(document.querySelector(".dialog"), null, `Escape closes ${label}`);
+    assert.equal(query(document, ".dialog"), null, `Escape closes ${label}`);
     assert.equal(document.activeElement?.id, `ticket:${id}`);
   }
 });
@@ -1189,7 +1197,7 @@ test("a refresh keeps the focus in an open menu", async (t) => {
   pushState(window, { ...state, rev: 4, projects: state.projects.slice(0, 2) });
   assert.equal(document.activeElement?.textContent, "Also show Three", "an item that is gone gives the focus to the menu's first item");
   press(window, document.activeElement, "Escape");
-  assert.equal(document.querySelector(".kagan-menu"), null);
+  assert.equal(query(document, ".kagan-menu"), null);
   assert.equal(document.activeElement?.id, "board-more");
 });
 
@@ -1204,10 +1212,10 @@ test("a refresh keeps the words in a menu's filter, and opening it again starts 
   pushState(window, { ...state, rev: 2 });
   const after = /** @type {HTMLInputElement} */ (document.activeElement);
   assert.equal(after.value, "Extra 20");
-  assert.equal([...document.querySelectorAll(".kagan-menu-item")].filter((node) => !node.hidden).length, 1);
+  assert.equal([...queryAll(document, ".kagan-menu-item")].filter((node) => !node.hidden).length, 1);
   document.getElementById("board-more")?.click();
   document.getElementById("board-more")?.click();
-  assert.equal(document.activeElement?.value, "");
+  assert.equal(/** @type {HTMLInputElement} */ (document.activeElement).value, "");
 });
 
 test("a refresh keeps what is typed in Rules, and Save returns to its button", async (t) => {
@@ -1220,7 +1228,7 @@ test("a refresh keeps what is typed in Rules, and Save returns to its button", a
   limit.dispatchEvent(new window.Event("input", { bubbles: true }));
   pushState(window, { ...state, rev: 2 });
   assert.equal(document.activeElement?.id, "rule-wip-limit");
-  assert.equal(document.activeElement.value, "1");
+  assert.equal(/** @type {HTMLInputElement} */ (document.activeElement).value, "1");
   document.getElementById("save-rules")?.focus();
   document.getElementById("save-rules")?.click();
   await flush();
@@ -1261,7 +1269,7 @@ test("quick add waits for a running action and then adds each title", async (t) 
     return running ? { ok: false, busy: true, state: { ...state, rev, busy: true } } : { ok: true, state: { ...state, rev } };
   });
   document.getElementById("new-ticket")?.click();
-  const composer = document.getElementById("new-ticket-composer");
+  const composer = /** @type {HTMLInputElement} */ (document.getElementById("new-ticket-composer"));
   typeTitle(window, composer, "Alpha");
   await flush();
   typeTitle(window, composer, "Beta");
@@ -1306,7 +1314,7 @@ test("a thread that starts leaves the keyboard where the person now types", asyn
   });
   for (const moved of [true, false]) {
     pushState(window, { ...state, rev: moved ? 2 : 6 });
-    const opener = [...document.querySelectorAll("button")].find((node) => /^Start (a )?thread/.test(node.textContent ?? ""));
+    const opener = [...queryAll(document, "button")].find((node) => /^Start (a )?thread/.test(node.textContent ?? ""));
     assert.ok(opener?.id);
     opener.focus();
     opener.click();
@@ -1333,7 +1341,7 @@ test("when the focused control goes away the letter keys still work", async (t) 
   assert.equal(document.activeElement?.id, "new-ticket");
   press(window, document.activeElement, "c");
   assert.equal(document.activeElement?.id, "new-ticket-composer");
-  assert.equal(document.getElementById("board-search").value, "");
+  assert.equal(/** @type {HTMLInputElement} */ (document.getElementById("board-search")).value, "");
 });
 
 test("accepting a suggested ticket keeps the focus on its card", async (t) => {
@@ -1369,7 +1377,7 @@ test("only a start that worked closes its form, and never another one", async (t
   assert.equal(document.activeElement?.closest(".form-card") !== null, true, "the focus stays in the form while it starts");
   finish(false);
   await flush();
-  assert.equal(document.getElementById("thread-prompt")?.value, "A long prompt");
+  assert.equal(/** @type {HTMLTextAreaElement} */ (document.getElementById("thread-prompt")).value, "A long prompt");
   pushState(window, { ...state, rev: 4 });
   document.getElementById("submit-thread")?.click();
   document.getElementById("cancel-form")?.click();
@@ -1377,7 +1385,7 @@ test("only a start that worked closes its form, and never another one", async (t
   type(document.getElementById("ticket-title-input"), "Half typed");
   finish(true);
   await flush();
-  assert.equal(document.getElementById("ticket-title-input")?.value, "Half typed");
+  assert.equal(/** @type {HTMLInputElement} */ (document.getElementById("ticket-title-input")).value, "Half typed");
 });
 
 const GATE_FIXTURE = {
@@ -1428,25 +1436,25 @@ test("a server transition renders a quiet inline inset, progress rule, destinati
     },
   });
   pushState(window, running);
-  let card = root.querySelector('[data-ticket-id="tkt_1"]');
+  let card = query(root, '[data-ticket-id="tkt_1"]');
   assert.ok(card);
   assert.equal(card.dataset.transitionState, "running");
   assert.equal(card.classList.contains("transition-running"), true);
-  const inset = card.querySelector(".gate-transition");
+  const inset = query(card, ".gate-transition");
   assert.ok(inset);
   assert.equal(inset.getAttribute("aria-live"), "polite");
   assert.equal(inset.querySelector(".gate-actor")?.textContent, "Supervisor");
   assert.equal(inset.querySelector(".gate-destination")?.textContent, "Moving to In progress");
-  const checks = [...inset.querySelectorAll(".gate-check")];
+  const checks = queryAll(inset, ".gate-check");
   assert.deepEqual(checks.map((check) => check.dataset.status), ["pass", "running", "pending"]);
   assert.deepEqual(checks.map((check) => check.querySelector(".gate-name")?.textContent), ["ticket-shape", "clean-worktree", "receipt"]);
   assert.equal(checks[0].querySelector(".gate-elapsed")?.textContent, "12 ms");
   assert.equal(checks[0].querySelector(".gate-detail")?.textContent, "Title and ticket shape are valid");
-  const progress = inset.querySelector(".gate-progress");
+  const progress = query(inset, ".gate-progress");
   assert.equal(progress?.getAttribute("data-state"), "running");
-  assert.equal(progress?.querySelector(".gate-progress-bar")?.style.width, "33%");
-  assert.equal(root.querySelector('[data-column="in-progress"]')?.classList.contains("transition-target"), true);
-  assert.equal(root.querySelector('[data-column="backlog"]')?.classList.contains("transition-target"), false);
+  assert.equal(query(inset, ".gate-progress-bar")?.style.width, "33%");
+  assert.equal(query(root, '[data-column="in-progress"]')?.classList.contains("transition-target"), true);
+  assert.equal(query(root, '[data-column="backlog"]')?.classList.contains("transition-target"), false);
 
   const blockedState = boardState({
     rev: 3,
@@ -1463,17 +1471,18 @@ test("a server transition renders a quiet inline inset, progress rule, destinati
     },
   });
   pushState(window, blockedState);
-  card = root.querySelector('[data-ticket-id="tkt_1"]');
+  card = query(root, '[data-ticket-id="tkt_1"]');
   assert.equal(card.dataset.transitionState, "blocked");
   assert.equal(card.classList.contains("card-rebound"), true);
-  const blockedInset = card.querySelector(".gate-transition");
+  const blockedInset = query(card, ".gate-transition");
+  assert.ok(blockedInset);
   assert.equal(blockedInset.dataset.state, "blocked");
-  assert.equal(blockedInset.querySelectorAll(".gate-check").length, 1, "only the failing check stays pinned");
-  assert.equal(blockedInset.querySelector(".gate-check")?.dataset.status, "fail");
+  assert.equal(queryAll(blockedInset, ".gate-check").length, 1, "only the failing check stays pinned");
+  assert.equal(query(blockedInset, ".gate-check")?.dataset.status, "fail");
   assert.equal(blockedInset.querySelector(".gate-status-word")?.textContent, "Failed");
   assert.match(blockedInset.textContent ?? "", /Acceptance criteria missing/);
   assert.equal(blockedInset.querySelector(".gate-progress")?.getAttribute("data-state"), "failed");
-  assert.equal(root.querySelector('[data-column="in-progress"]')?.classList.contains("transition-target"), false, "a blocked move does not highlight the destination");
+  assert.equal(query(root, '[data-column="in-progress"]')?.classList.contains("transition-target"), false, "a blocked move does not highlight the destination");
   const dismiss = document.getElementById("gate-dismiss:tkt_1");
   assert.ok(dismiss);
   dismiss.click();
@@ -1481,8 +1490,8 @@ test("a server transition renders a quiet inline inset, progress rule, destinati
   assert.equal(cleared, true);
   assert.equal(actions.at(-1)?.name, "dismissTransition");
   assert.deepEqual(actions.at(-1)?.payload, { ticketId: "tkt_1" });
-  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.dataset.transitionState, undefined);
-  assert.equal(root.querySelector('[data-ticket-id="tkt_1"] .gate-transition'), null);
+  assert.equal(query(root, '[data-ticket-id="tkt_1"]')?.dataset.transitionState, undefined);
+  assert.equal(query(root, '[data-ticket-id="tkt_1"] .gate-transition'), null);
 });
 
 test("a passed transition glides the one card across columns with FLIP and shows the quiet completion note", async (t) => {
@@ -1504,11 +1513,11 @@ test("a passed transition glides the one card across columns with FLIP and shows
   });
   passed.data.tickets[0].stage = "in-progress";
   pushState(window, passed);
-  const cards = root.querySelectorAll('[data-ticket-id="tkt_1"]');
+  const cards = queryAll(root, '[data-ticket-id="tkt_1"]');
   assert.equal(cards.length, 1, "the card is never duplicated across columns");
   const card = cards[0];
   assert.equal(card.closest(".column")?.getAttribute("data-column"), "in-progress");
-  assert.equal(root.querySelector('[data-column="backlog"]')?.contains(card), false);
+  assert.equal(query(root, '[data-column="backlog"]')?.contains(card), false);
   assert.equal(card.dataset.transitionState, "passed");
   assert.equal(card.classList.contains("card-gliding"), true);
   assert.equal(card.style.getPropertyValue("--card-glide-x"), "-320px");
@@ -1517,7 +1526,7 @@ test("a passed transition glides the one card across columns with FLIP and shows
   const note = card.querySelector(".gate-transition .gate-complete-note");
   assert.equal(note?.textContent, "Moved to In progress · 1 check passed");
   assert.equal(card.querySelector(".gate-check"), null);
-  assert.equal(root.querySelector('[data-column="in-progress"]')?.classList.contains("transition-target"), true);
+  assert.equal(query(root, '[data-column="in-progress"]')?.classList.contains("transition-target"), true);
   await new Promise((resolve) => setTimeout(resolve, 280));
   assert.equal(card.classList.contains("card-gliding"), false);
   assert.equal(card.style.getPropertyValue("--card-glide-x"), "");
@@ -1540,14 +1549,14 @@ test("a mid-glide re-render does not re-capture the transformed card rect", asyn
   const passed = boardState({ rev: 2, transitions: { tkt_1: transition } });
   passed.data.tickets[0].stage = "in-progress";
   pushState(window, passed);
-  const first = root.querySelector('[data-ticket-id="tkt_1"]');
+  const first = query(root, '[data-ticket-id="tkt_1"]');
   assert.equal(first.classList.contains("card-gliding"), true);
   assert.equal(first.style.getPropertyValue("--card-glide-x"), "-320px");
   const rerender = boardState({ rev: 3, transitions: { tkt_1: transition } });
   rerender.data.tickets[0].stage = "in-progress";
   rerender.data.tickets[0].title = "One renamed";
   pushState(window, rerender);
-  const second = root.querySelector('[data-ticket-id="tkt_1"]');
+  const second = query(root, '[data-ticket-id="tkt_1"]');
   assert.notEqual(second, first);
   assert.equal(second.classList.contains("card-gliding"), false, "the transformed mid-flight rect is not reused as a new origin");
   assert.equal(second.style.getPropertyValue("--card-glide-x"), "");
@@ -1572,11 +1581,11 @@ test("a blocked transition rebounds once per updatedAt and not on later re-rende
     return state;
   };
   pushState(window, blocked(2, 2000, "One"));
-  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), true);
+  assert.equal(query(root, '[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), true);
   pushState(window, blocked(3, 2000, "One renamed"));
-  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), false, "a re-render of the same blocked transition does not replay the rebound");
+  assert.equal(query(root, '[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), false, "a re-render of the same blocked transition does not replay the rebound");
   pushState(window, blocked(4, 3000, "One blocked again"));
-  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), true, "a new blocked transition rebounds once");
+  assert.equal(query(root, '[data-ticket-id="tkt_1"]')?.classList.contains("card-rebound"), true, "a new blocked transition rebounds once");
 });
 
 test("prefers-reduced-motion skips the card glide and keeps the final state immediately", async (t) => {
@@ -1607,7 +1616,7 @@ test("prefers-reduced-motion skips the card glide and keeps the final state imme
   });
   passed.data.tickets[0].stage = "in-progress";
   pushState(window, passed);
-  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  const card = query(root, '[data-ticket-id="tkt_1"]');
   assert.ok(card);
   assert.equal(card.closest(".column")?.getAttribute("data-column"), "in-progress");
   assert.equal(card.classList.contains("card-gliding"), false);
@@ -1621,7 +1630,7 @@ test("awaiting-archive handoff shows its error once and the ticket inset stays i
     data: { tickets: [ticket("tkt_1", 1, { title: "Handoff", rank: 1, handoff: job })], loose: [] },
   });
   const { root } = await mountBoard(t, cardState);
-  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  const card = query(root, '[data-ticket-id="tkt_1"]');
   assert.equal((card?.textContent ?? "").match(/Archive thr_1 first/g)?.length, 1, "the error renders once");
   assert.ok(card?.querySelector(".handoff-transition .gate-transition-error"));
 
@@ -1632,7 +1641,7 @@ test("awaiting-archive handoff shows its error once and the ticket inset stays i
     archivedByDone: [], links: [],
   };
   const env = await mountBoard(t, boardState({ ticketId: "tkt_1", ticket: detail }));
-  const handoff = env.root.querySelector(".ticket-section .handoff-state");
+  const handoff = query(env.root, ".ticket-section .handoff-state");
   assert.ok(handoff);
   assert.ok(handoff.querySelector(".handoff-transition .gate-progress"));
   assert.equal((handoff.textContent ?? "").match(/Archive thr_1 first/g)?.length, 1);
@@ -1650,11 +1659,11 @@ test("active handoff phases render with the same quiet step inset", async (t) =>
       data: { tickets: [ticket("tkt_1", 1, { title: "Handoff", rank: 1, handoff: job })], loose: [] },
     });
     pushState(window, state);
-    const card = root.querySelector('[data-ticket-id="tkt_1"]');
-    const inset = card?.querySelector(".handoff-transition");
-    assert.ok(inset, status);
+    const card = query(root, '[data-ticket-id="tkt_1"]');
+    const inset = card ? query(card, ".handoff-transition") : null;
+    if (!inset) assert.fail(status);
     assert.equal(inset.dataset.phase, status);
-    const checks = [...inset.querySelectorAll(".gate-check")];
+    const checks = queryAll(inset, ".gate-check");
     assert.deepEqual(checks.map((check) => check.dataset.gate), phases);
     const at = phases.indexOf(status);
     assert.deepEqual(
@@ -1685,7 +1694,7 @@ test("column header check counts open a clean gate popover on wide and narrow bo
     assert.equal(document.getElementById("column-checks:done")?.textContent, "3 checks");
     assert.equal(/** @type {HTMLElement} */ (document.getElementById("column-checks:backlog")).hidden, true);
     review.click();
-    let popover = root.querySelector(".column-gates-popover");
+    let popover = query(root, ".column-gates-popover");
     assert.ok(popover, `popover opens at ${width}px`);
     assert.equal(popover.getAttribute("role"), "dialog");
     assert.deepEqual(
@@ -1694,19 +1703,19 @@ test("column header check counts open a clean gate popover on wide and narrow bo
     );
     assert.equal(review.getAttribute("aria-expanded"), "true");
     document.getElementById("column-checks:in-progress")?.click();
-    popover = root.querySelector(".column-gates-popover");
-    assert.equal(root.querySelectorAll(".column-gates-popover").length, 1);
+    popover = query(root, ".column-gates-popover");
+    assert.equal(queryAll(root, ".column-gates-popover").length, 1);
     assert.deepEqual(
       [...popover.querySelectorAll(".column-gates-line")].map((line) => line.textContent),
       ["Backlog → In progress: ticket-shape", "Review → In progress: max-fix-rounds"],
     );
     document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    assert.equal(root.querySelector(".column-gates-popover"), null);
+    assert.equal(query(root, ".column-gates-popover"), null);
     assert.equal(document.activeElement?.id, "column-checks:in-progress");
     document.getElementById("column-checks:done")?.click();
-    assert.ok(root.querySelector(".column-gates-popover"));
+    assert.ok(query(root, ".column-gates-popover"));
     root.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
-    assert.equal(root.querySelector(".column-gates-popover"), null);
+    assert.equal(query(root, ".column-gates-popover"), null);
   }
 });
 

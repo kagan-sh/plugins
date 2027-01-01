@@ -15,7 +15,9 @@ function personasDir() {
 export async function listPersonas() {
   const dir = personasDir();
   if (!dir) return [];
-  return (await readdir(dir))
+  const entries = await readdir(dir);
+  return entries
+    .filter((entry) => typeof entry === "string")
     .filter((n) => n.endsWith(".md") && n.toLowerCase() !== "readme.md" && NAME.test(n.slice(0, -3)))
     .map((n) => n.slice(0, -3))
     .sort();

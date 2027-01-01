@@ -56,7 +56,7 @@ export function resolveRolloverConfig(projectRules = {}, role = null) {
   return config;
 }
 
-/** Ratio used for thresholds; after-prefix measures against the usable window after the reserve. */
+/** Ratio used for thresholds; after-prefix measures against the usable window after the reserve. @param {unknown} used @param {unknown} size @param {{handoffScope?: string, handoffReserveTokens?: number}} [config] */
 export function contextRatio(used, size, config = ROLLOVER_DEFAULTS) {
   const tokens = Math.max(0, Number(used) || 0);
   const total = Math.max(0, Number(size) || 0);

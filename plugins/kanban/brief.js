@@ -86,7 +86,7 @@ export async function brief(projectId, options = {}) {
   const handoffRows = await query("SELECT h.* FROM handoff h JOIN ticket t ON t.id = h.ticket_id WHERE t.project_id = ?", [projectId]);
   const handoffByTicket = new Map(handoffRows.map(row => [String(row.ticket_id), store.handoffRecord(row)]));
   const liveThreads = await threads.list({ projectId, archived: false }).catch(() => []);
-  const threadById = new Map(liveThreads.map(thread => [String(thread.id), thread]));
+  const threadById = new Map(liveThreads.map(thread => /** @type {[string, import("kagan/threads").Thread]} */ ([String(thread.id), thread])));
   const links = await query("SELECT tt.ticket_id, tt.thread_id, tt.role FROM ticket_thread tt JOIN ticket t ON t.id = tt.ticket_id WHERE t.project_id = ?", [projectId]);
   const linksByTicket = new Map();
   for (const link of links) {

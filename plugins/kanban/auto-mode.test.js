@@ -260,8 +260,8 @@ test("createAutoMode bounds attempted memory with FIFO eviction", async () => {
 test("createAutoMode re-checks attempted after awaiting getMode so concurrent calls never double-call setOption", async () => {
   const calls = [];
   let getModeCalls = 0;
-  let releaseFirst;
-  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  let releaseFirst = () => {};
+  const firstGate = new Promise((resolve) => { releaseFirst = () => resolve(); });
   const instance = autoMode.createAutoMode({
     getMode: async () => {
       getModeCalls += 1;

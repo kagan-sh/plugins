@@ -171,6 +171,7 @@ export async function handleCommand(job) {
   }
 }
 
+/** @param {import("kagan/jobs").Job} job */
 export async function handleJob(job) {
   if (job.kind === "event") {
     settleReply(job.id, null);

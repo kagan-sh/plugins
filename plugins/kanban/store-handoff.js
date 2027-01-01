@@ -20,7 +20,7 @@ export async function readHandoff(id) {
   return { ...handoffRecord(rows[0]), ticketId: String(rows[0].ticket_id), sources, done, total: sources.length };
 }
 
-/** @param {any} id @param {{persona?: string | null, prompt?: string, consolidate?: boolean, sourceThreadIds?: string[], nextThreadId?: string | null, baselines?: Record<string, number>, windowId?: string | null, sourceSeq?: number, modeEpoch?: number}} options @param {string} status @param {string | null} error */
+/** @param {any} id @param {{persona?: string | null, prompt?: string, consolidate?: boolean, sourceThreadIds?: string[], nextThreadId?: string | null, baselines?: Record<string, number>, windowId?: string | null, sourceSeq?: number, modeEpoch?: number, role?: string | null}} options @param {string} status @param {string | null} error */
 async function upsertHandoff(id, options, status, error) {
   await ready();
   const statusValue = storedStatus(status);
@@ -142,11 +142,13 @@ async function settleWindow(id, windowId) {
   return "w0";
 }
 
+/** @param {string} id @param {string | null} [windowId] @returns {Promise<Record<string, boolean>>} */
 export async function readSettleProgress(id, windowId = null) {
   await ready();
   const window = await settleWindow(id, windowId);
   const rows = await query("SELECT effect_id, result_json FROM effect_ledger WHERE ticket_id = ? AND kind = 'settle' AND status = 'done'", [id]);
   const prefix = `${id}:${window}:`;
+  /** @type {Record<string, boolean>} */
   const progress = {};
   for (const row of rows) {
     const key = String(row.effect_id);
