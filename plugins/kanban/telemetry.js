@@ -128,7 +128,12 @@ async function ensureRow(threadId, explicit = {}) {
   const ctx = await contextForThread(threadId, explicit);
   const now = Date.now();
   await run(
-    "INSERT INTO thread_telemetry (thread_id, ticket_id, project_id, role, used_tokens, context_size, context_pct, updated_at) VALUES (?, ?, ?, ?, 0, 0, NULL, ?)",
+    `INSERT INTO thread_telemetry (thread_id, ticket_id, project_id, role, used_tokens, context_size, context_pct, updated_at)
+     VALUES (?, ?, ?, ?, 0, 0, NULL, ?)
+     ON CONFLICT(thread_id) DO UPDATE SET
+       ticket_id = COALESCE(thread_telemetry.ticket_id, excluded.ticket_id),
+       project_id = CASE WHEN thread_telemetry.project_id IS NULL OR thread_telemetry.project_id = '' THEN excluded.project_id ELSE thread_telemetry.project_id END,
+       role = COALESCE(thread_telemetry.role, excluded.role)`,
     [threadId, ctx.ticketId, ctx.projectId, ctx.role, now],
   );
   const fresh = await query("SELECT * FROM thread_telemetry WHERE thread_id = ?", [threadId]);

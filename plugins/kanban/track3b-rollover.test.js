@@ -55,6 +55,24 @@ test("thread_telemetry records usage, turn, idle and waiting events", async () =
   assert.equal((await store.ticketRow(ticket.id)).tokensUsed, 1200);
 });
 
+test("concurrent usage and turn events on a new thread never collide on ensureRow", async () => {
+  const { ticket, threadId } = await setup();
+  await Promise.all([
+    telemetry.recordUsage(threadId, { used: 1500, size: 10000 }),
+    telemetry.recordTurnEvent(threadId, "thread.turn.started"),
+  ]);
+  const row = await telemetry.getTelemetry(threadId);
+  assert.equal(row.threadId, threadId);
+  assert.equal(row.ticketId, ticket.id);
+  assert.equal(row.role, "writer");
+  assert.equal(row.usedTokens, 1500);
+  assert.equal(row.contextSize, 10000);
+  assert.equal(row.contextPct, 15);
+  assert.equal(row.busy, true);
+  assert.equal(row.lastEvent, "thread.turn.started");
+  assert.equal((await store.ticketRow(ticket.id)).tokensUsed, 1500);
+});
+
 test("rollover config merges defaults, host settings, project rules and role overrides", async () => {
   const defaults = telemetry.resolveRolloverConfig({}, "implementer");
   assert.deepEqual({ ...defaults }, {
