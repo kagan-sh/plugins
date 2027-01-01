@@ -26,7 +26,7 @@ export async function joinParentTicket(threadId) {
     if (own) return null;
     const parent = await store.ticketOfThread(thread.parentThreadId);
     if (!parent || parent.stage === "done" || parent.proposed) return null;
-    await store.attachInner(parent.id, threadId);
+    await store.attachInner(parent.id, threadId, null, null, { joinParentThreadId: thread.parentThreadId });
     return { projectId: parent.projectId };
   });
   if (!attached) return undefined;

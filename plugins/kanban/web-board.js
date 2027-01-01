@@ -721,7 +721,8 @@ async function handleBoardAction(message) {
     case "startHandoff":
       return act(async () => {
         if (payload.pendingMove && payload.pendingMove.id && payload.pendingMove.stage) {
-          const moved = await store.moveTicket(String(payload.pendingMove.id), String(payload.pendingMove.stage));
+          // The handoff owns source archiving, so keep the transition archiving out of the move.
+          const moved = await store.moveTicket(String(payload.pendingMove.id), String(payload.pendingMove.stage), "done", { deferArchive: true });
           const warning = moveWarning(moved);
           if (warning) board.note = warning;
         }

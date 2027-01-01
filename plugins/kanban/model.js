@@ -240,7 +240,11 @@ export function sortColumn(tickets, stage, boardProjectId, shownIds) {
   };
   return [...tickets].sort(stage === "backlog"
     ? (a, b) => backlogOrder(a, b, tie)
-    : (a, b) => Number(needsYou(b)) - Number(needsYou(a)) || b.updatedAt - a.updatedAt || a.number - b.number);
+    // Non-Backlog columns never sort by live activity: streaming thread.updatedAt ticks
+    // must not move cards. Order by attention, then the stable stage entry time and number.
+    : (a, b) => Number(needsYou(b)) - Number(needsYou(a))
+      || (a.stageAt ?? a.createdAt ?? 0) - (b.stageAt ?? b.createdAt ?? 0)
+      || a.number - b.number);
 }
 
 /** @param {any} ticket */

@@ -279,3 +279,29 @@ test("thread.started tolerates a provider that rejects mode=auto and never throw
   assert.ok(host.state.logs.some(entry => entry.level === "debug" && entry.message.includes("Couldn't apply mode=auto")));
   assert.equal(host.state.logs.some(entry => entry.level === "error"), false);
 });
+
+test("a child joining a parent ticket preserves an idle parent writer", async () => {
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Parent idle", kind: "task" });
+  threads.addThread("thr_parent_idle", { projectId, status: "idle" });
+  await store.attach(ticket.id, "thr_parent_idle");
+  threads.addThread("thr_child_idle", { projectId, parentThreadId: "thr_parent_idle" });
+  await joinParentTicket("thr_child_idle");
+  assert.equal(threads.state.threads.get("thr_parent_idle").archivedAt, null);
+  assert.equal((await store.ticketOfThread("thr_parent_idle"))?.id, ticket.id);
+  assert.equal((await store.ticketOfThread("thr_child_idle"))?.id, ticket.id);
+});
+
+test("a child joining a parent ticket attaches while the parent writer is active", async () => {
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Parent active", kind: "task" });
+  threads.addThread("thr_parent_active", { projectId, status: "active" });
+  await store.attach(ticket.id, "thr_parent_active");
+  threads.addThread("thr_child_active", { projectId, parentThreadId: "thr_parent_active" });
+  await joinParentTicket("thr_child_active");
+  assert.equal(threads.state.threads.get("thr_parent_active").archivedAt, null);
+  assert.equal(await store.threadRole("thr_parent_active"), "writer");
+  assert.equal(await store.threadRole("thr_child_active"), "writer");
+  assert.equal((await store.ticketOfThread("thr_parent_active"))?.id, ticket.id);
+  assert.equal((await store.ticketOfThread("thr_child_active"))?.id, ticket.id);
+});
