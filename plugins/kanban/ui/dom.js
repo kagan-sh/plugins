@@ -245,7 +245,10 @@ export function applyPendingFocus(ui) {
     const target = document.getElementById(id);
     if (target && typeof target.focus === "function") target.focus();
     else if (id.startsWith("ticket:") || id.startsWith("card-menu:") || id.startsWith("loose-menu:")) document.getElementById("new-ticket")?.focus();
-    else if (id.startsWith("row-menu:")) document.querySelector(".row-open")?.focus();
+    else if (id.startsWith("row-menu:")) {
+      const row = document.querySelector(".row-open");
+      if (row instanceof HTMLElement) row.focus();
+    }
   }
 }
 

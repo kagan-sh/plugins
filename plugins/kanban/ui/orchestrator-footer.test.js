@@ -6,6 +6,11 @@ import { JSDOM } from "jsdom";
 let sequence = 0;
 const moduleUrl = (name) => `${new URL(name, import.meta.url).href}?test=${++sequence}`;
 
+/** @param {ParentNode} base @param {string} selector @returns {HTMLElement | null} */
+const query = (base, selector) => /** @type {HTMLElement | null} */ (base.querySelector(selector));
+/** @param {ParentNode} base @param {string} selector @returns {HTMLElement[]} */
+const queryAll = (base, selector) => [...base.querySelectorAll(selector)].map((node) => /** @type {HTMLElement} */ (node));
+
 function setupDom(width = 1024) {
   const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>', { url: "https://example.test/" });
   const { window } = dom;
@@ -15,7 +20,7 @@ function setupDom(width = 1024) {
     "HTMLButtonElement", "HTMLSelectElement", "KeyboardEvent", "Event", "CustomEvent", "Node",
     "DocumentFragment", "MouseEvent",
   ];
-  for (const key of globals) globalThis[/** @type {keyof typeof globalThis} */ (key)] = key === "window" ? window : window[key];
+  for (const key of globals) /** @type {Record<string, any>} */ (globalThis)[key] = key === "window" ? window : /** @type {any} */ (window)[key];
   return { dom, window, document: window.document };
 }
 
@@ -62,7 +67,7 @@ async function mountBoard(t, initial, respond, width = 1024) {
   const env = setupDom(width);
   const actions = [];
   env.window.kagan = {
-    request(message) {
+    request(/** @type {any} */ message) {
       if (message.type === "boot" || message.type === "state") return Promise.resolve({ state: initial });
       actions.push(message);
       return Promise.resolve(respond ? respond(message) : { ok: true });
@@ -101,9 +106,9 @@ function drop(el, y) {
 
 test("orchestrator footer collapses, expands, sends chat and supports shortcuts", async (t) => {
   const { root, document, window, actions, last } = await mountBoard(t, boardState());
-  const footer = root.querySelector(".orchestrator-footer");
+  const footer = query(root, ".orchestrator-footer");
   assert.ok(footer);
-  assert.equal(footer.querySelector(".orchestrator-dot")?.dataset.state, "active");
+  assert.equal(query(footer, ".orchestrator-dot")?.dataset.state, "active");
   assert.equal(footer.querySelector(".orchestrator-state")?.textContent, "Idle");
   assert.equal(footer.querySelector(".orchestrator-mode-badge")?.textContent, "supervised");
   assert.match(footer.querySelector(".orchestrator-title")?.textContent ?? "", /Orchestrator/);
@@ -154,8 +159,8 @@ test("orchestrator setup switches mode, attaches a thread and starts a new threa
   const setupPanel = document.getElementById("orchestrator-setup-panel");
   assert.ok(setupPanel);
   assert.equal(setupPanel.querySelector(".tiny"), null);
-  assert.equal(document.querySelector(".orchestrator-chat"), null);
-  assert.equal(document.querySelector(".orchestrator-composer"), null);
+  assert.equal(query(document, ".orchestrator-chat"), null);
+  assert.equal(query(document, ".orchestrator-composer"), null);
   assert.equal(document.getElementById("orchestrator-setup")?.getAttribute("aria-expanded"), "true");
   assert.equal(document.getElementById("orchestrator-mode:supervised")?.getAttribute("aria-pressed"), "true");
   const auto = /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-mode:auto"));
@@ -175,7 +180,7 @@ test("orchestrator setup switches mode, attaches a thread and starts a new threa
   start.click();
   await flush();
   assert.equal(last()?.name, "startOrchestrator");
-  assert.ok(root.querySelector(".orchestrator-footer"));
+  assert.ok(query(root, ".orchestrator-footer"));
   assert.ok(actions.some((action) => action.name === "setMode"));
 });
 
@@ -191,13 +196,13 @@ test("orchestrator setup and chat are mutually exclusive and chat renders safe m
   byId("orchestrator-setup").click();
   await flush();
   assert.ok(document.getElementById("orchestrator-setup-panel"));
-  assert.equal(document.querySelector(".orchestrator-chat"), null);
+  assert.equal(query(document, ".orchestrator-chat"), null);
   assert.equal(byId("orchestrator-toggle").textContent, "Show chat");
 
   byId("orchestrator-toggle").click();
   await flush();
   assert.equal(document.getElementById("orchestrator-setup-panel"), null);
-  const chat = document.querySelector(".orchestrator-chat");
+  const chat = query(document, ".orchestrator-chat");
   assert.ok(chat);
   const messages = chat.querySelectorAll(".orchestrator-message");
   assert.equal(messages.length, 2);
@@ -230,10 +235,10 @@ test("orchestrator chat reconciles in place and keeps message identity, scroll a
   const { root, document, window } = await mountBoard(t, initial);
   /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-toggle")).click();
   await flush();
-  const footer = root.querySelector(".orchestrator-footer");
-  const chat = /** @type {HTMLElement} */ (document.querySelector(".orchestrator-chat"));
-  const firstMessage = document.querySelector('[data-msg-key="message:m1"]');
-  const firstThought = document.querySelector('[data-msg-key="thought:th1"]');
+  const footer = query(root, ".orchestrator-footer");
+  const chat = /** @type {HTMLElement} */ (query(document, ".orchestrator-chat"));
+  const firstMessage = query(document, '[data-msg-key="message:m1"]');
+  const firstThought = /** @type {HTMLDetailsElement | null} */ (query(document, '[data-msg-key="thought:th1"]'));
   const input = /** @type {HTMLTextAreaElement} */ (document.getElementById("orchestrator-input"));
   assert.ok(firstMessage);
   assert.ok(firstThought);
@@ -254,9 +259,9 @@ test("orchestrator chat reconciles in place and keeps message identity, scroll a
     { kind: "thought", id: "th1", text: "Checking deeper", at: 1200 },
   ];
   pushState(window, next);
-  assert.equal(root.querySelector(".orchestrator-footer"), footer);
-  assert.equal(document.querySelector('[data-msg-key="message:m1"]'), firstMessage);
-  assert.equal(document.querySelector('[data-msg-key="thought:th1"]'), firstThought);
+  assert.equal(query(root, ".orchestrator-footer"), footer);
+  assert.equal(query(document, '[data-msg-key="message:m1"]'), firstMessage);
+  assert.equal(query(document, '[data-msg-key="thought:th1"]'), firstThought);
   assert.equal(firstThought?.querySelector(".orchestrator-thought-text")?.textContent, "Checking deeper");
   assert.equal(document.getElementById("orchestrator-input"), input);
   assert.equal(document.activeElement, input);
@@ -272,7 +277,7 @@ test("orchestrator chat reconciles in place and keeps message identity, scroll a
     { kind: "message", id: "m2", role: "assistant", text: "New output", at: 1300 },
   ];
   pushState(window, third);
-  assert.equal(document.querySelector('[data-msg-key="message:m1"]'), firstMessage);
+  assert.equal(query(document, '[data-msg-key="message:m1"]'), firstMessage);
   assert.equal(document.getElementById("orchestrator-input"), input);
   assert.equal(document.activeElement, input);
   assert.equal(chat.scrollTop, 10, "scrolled-up chats keep their position");
@@ -288,11 +293,11 @@ test("orchestrator chat renders thinking and tool activity cleanly", async (t) =
   const { document, window } = await mountBoard(t, initial);
   /** @type {HTMLButtonElement} */ (document.getElementById("orchestrator-toggle")).click();
   await flush();
-  const thought = /** @type {HTMLDetailsElement} */ (document.querySelector(".orchestrator-thought"));
+  const thought = /** @type {HTMLDetailsElement} */ (query(document, ".orchestrator-thought"));
   assert.ok(thought);
   assert.equal(thought.open, true);
   assert.match(thought.textContent ?? "", /Inspecting the board/);
-  const tool = document.querySelector(".orchestrator-tool");
+  const tool = query(document, ".orchestrator-tool");
   assert.equal(tool?.textContent, "Running: read board");
   assert.equal(tool?.getAttribute("data-status"), "running");
 
@@ -304,10 +309,10 @@ test("orchestrator chat renders thinking and tool activity cleanly", async (t) =
     { kind: "message", id: "m1", role: "assistant", text: "All done", at: 1300 },
   ];
   pushState(window, done);
-  const collapsed = /** @type {HTMLDetailsElement} */ (document.querySelector(".orchestrator-thought"));
+  const collapsed = /** @type {HTMLDetailsElement} */ (query(document, ".orchestrator-thought"));
   assert.equal(collapsed.open, false, "older thinking collapses once the turn is over");
   assert.equal(collapsed.querySelector("summary")?.textContent, "Thought");
-  assert.equal(document.querySelector(".orchestrator-tool")?.textContent, "Tool: read board (completed)");
+  assert.equal(query(document, ".orchestrator-tool")?.textContent, "Tool: read board (completed)");
 });
 
 test("moving a card shows running gates, then the blocked result and its detail", async (t) => {
@@ -323,31 +328,31 @@ test("moving a card shows running gates, then the blocked result and its detail"
       ],
     };
   });
-  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  const card = query(root, '[data-ticket-id="tkt_1"]');
   assert.ok(card);
   dragStart(card);
-  const column = root.querySelector('[data-column="in-progress"]');
+  const column = query(root, '[data-column="in-progress"]');
   dragOver(column, 50);
   drop(column, 50);
-  const running = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
+  const running = query(root, '[data-ticket-id="tkt_1"] .gate-transition');
   assert.ok(running);
   assert.equal(running.dataset.state, "running");
   assert.equal(running.getAttribute("aria-live"), "polite");
   assert.equal(running.querySelector(".gate-actor")?.textContent, "You");
   assert.equal(running.querySelector(".gate-destination")?.textContent, "Moving to In progress");
-  assert.deepEqual([...running.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["pending", "pending"]);
+  assert.deepEqual(queryAll(running, ".gate-check").map((item) => item.dataset.status), ["pending", "pending"]);
   const progress = running.querySelector(".gate-progress");
   assert.equal(progress?.getAttribute("data-state"), "running");
   await flush();
   assert.equal(actions.at(-1)?.name, "finishMove");
-  const blocked = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
+  const blocked = query(root, '[data-ticket-id="tkt_1"] .gate-transition');
   assert.equal(blocked?.dataset.state, "blocked");
   assert.match(blocked?.textContent ?? "", /Moving to In progress/);
   assert.match(blocked?.textContent ?? "", /Acceptance criteria missing/);
-  assert.deepEqual([...blocked.querySelectorAll(".gate-check")].map((item) => item.dataset.status), ["fail"]);
+  assert.deepEqual(queryAll(blocked, ".gate-check").map((item) => item.dataset.status), ["fail"]);
   assert.equal(blocked.querySelector(".gate-check[data-status=fail] .gate-status-word")?.textContent, "Failed");
   assert.equal(blocked.querySelector(".gate-progress")?.getAttribute("data-state"), "failed");
-  const cardAfter = root.querySelector('[data-ticket-id="tkt_1"]');
+  const cardAfter = query(root, '[data-ticket-id="tkt_1"]');
   assert.equal(cardAfter?.dataset.transitionState, "blocked");
   assert.equal(cardAfter?.classList.contains("card-rebound"), true);
   assert.ok(document.getElementById("gate-dismiss:tkt_1"));
@@ -364,17 +369,17 @@ test("a passed gate run marks the transition passed", async (t) => {
       ],
     };
   });
-  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  const card = query(root, '[data-ticket-id="tkt_1"]');
   dragStart(card);
-  const column = root.querySelector('[data-column="in-progress"]');
+  const column = query(root, '[data-column="in-progress"]');
   dragOver(column, 50);
   drop(column, 50);
   await flush();
-  const passed = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
+  const passed = query(root, '[data-ticket-id="tkt_1"] .gate-transition');
   assert.equal(passed?.dataset.state, "passed");
   assert.match(passed?.textContent ?? "", /Moved to In progress · 2 checks passed/);
   assert.equal(passed?.querySelector(".gate-progress"), null);
-  assert.equal(root.querySelector('[data-ticket-id="tkt_1"]')?.dataset.transitionState, "passed");
+  assert.equal(query(root, '[data-ticket-id="tkt_1"]')?.dataset.transitionState, "passed");
 });
 
 test("acceptance-criteria-complete renders as a named gate in a Review to Done transition", async (t) => {
@@ -395,13 +400,13 @@ test("acceptance-criteria-complete renders as a named gate in a Review to Done t
       };
     },
   );
-  const card = root.querySelector('[data-ticket-id="tkt_1"]');
+  const card = query(root, '[data-ticket-id="tkt_1"]');
   dragStart(card);
-  const column = root.querySelector('[data-column="done"]');
+  const column = query(root, '[data-column="done"]');
   dragOver(column, 50);
   drop(column, 50);
   await flush();
-  const blocked = root.querySelector('[data-ticket-id="tkt_1"] .gate-transition');
+  const blocked = query(root, '[data-ticket-id="tkt_1"] .gate-transition');
   assert.equal(blocked?.dataset.state, "blocked");
   assert.equal(blocked?.querySelector(".gate-name")?.textContent, "acceptance-criteria-complete");
   assert.match(blocked?.textContent ?? "", /Unchecked acceptance criteria/);

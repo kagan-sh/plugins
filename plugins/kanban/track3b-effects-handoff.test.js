@@ -82,6 +82,7 @@ test("askForHandoff uses sendIfIdle queueIfBusy and never threads.wait", async (
   const { ticket } = await setup(["thr_busy"]);
   threads.state.threads.get("thr_busy").status = "active";
   const result = await handoff.startHandoff(ticket.id, { sourceThreadIds: ["thr_busy"], persona: null, prompt: "Go" });
+  if (!("asked" in result)) assert.fail("expected a pending handoff result");
   assert.deepEqual(result.asked, ["thr_busy"]);
   assert.equal(threads.state.sendIfIdleCalls.length, 1);
   assert.equal(threads.state.sendIfIdleCalls[0].options.queueIfBusy, true);

@@ -503,7 +503,7 @@ function focusAfterRender() {
 function keepFocus(saved) {
   if (!saved || document.activeElement !== document.body) return;
   const near = (saved.inForm && root.querySelector(".form-card :is(input, textarea, select, button):not(:disabled)")) || (saved.ticketId && document.getElementById(`ticket:${saved.ticketId}`)) || document.getElementById("back-board") || document.getElementById("new-ticket");
-  near?.focus({ preventScroll: true });
+  if (near instanceof HTMLElement) near.focus({ preventScroll: true });
 }
 
 /** @returns {Map<string, { left: number, top: number, column: string }>} */

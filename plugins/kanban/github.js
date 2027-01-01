@@ -54,7 +54,7 @@ export async function listIssues(projectId, options = {}) {
   cache.set(key, { at: Date.now(), issues });
   return issues;
 }
-/** @param {{proposed?: boolean}} [options] */
+/** @param {{proposed?: boolean, actorThreadId?: string | null}} [options] */
 export function importIssue(projectId, repo, number, options = {}) {
   return store.serial(async () => {
     await store.ready();

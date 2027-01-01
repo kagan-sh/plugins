@@ -10,6 +10,15 @@ import * as threads from "kagan/threads";
 import { log as hostLog } from "kagan/host";
 import { onTicketChange } from "./ticket-changes.js";
 
+/**
+ * @typedef {{
+ *   handled?: boolean, woke?: boolean, queued?: boolean, pending?: boolean, busy?: boolean,
+ *   skipped?: boolean, failed?: boolean, sent?: boolean, coalesced?: boolean,
+ *   reason?: string, kind?: string, projectId?: string, threadId?: string, event?: string,
+ *   error?: string, text?: string, items?: string[], flushed?: unknown[]
+ * }} WakeResult
+ */
+
 export const THREAD_EVENTS = new Set(["thread.turn.ended", "thread.waiting", "thread.idle", "thread.failed", "thread.exited"]);
 export const FLUSH_EVENTS = new Set(["thread.turn.ended", "thread.waiting", "thread.idle"]);
 export const TICKET_KINDS = new Set(["created", "edited", "moved", "verdict"]);
@@ -212,6 +221,7 @@ export function createSupervisorWake(deps) {
     }
   }
 
+  /** @returns {WakeResult} */
   function enqueue(projectId, item, currentMode) {
     const key = String(projectId);
     const state = stateOf(key);
@@ -275,6 +285,7 @@ export function createSupervisorWake(deps) {
     return enqueue(projectId, item, currentMode);
   }
 
+  /** @returns {Promise<WakeResult>} */
   async function flushProject(projectId) {
     const key = String(projectId);
     const state = stateOf(key);
@@ -343,6 +354,7 @@ export function createSupervisorWake(deps) {
     }
   }
 
+  /** @returns {Promise<WakeResult>} */
   async function handleTicketChange(change) {
     const kind = normalizeKind(change?.kind ?? change?.type);
     if (!TICKET_KINDS.has(kind)) return { handled: false, reason: "ignored-kind", kind };
@@ -413,6 +425,7 @@ export function createSupervisorWake(deps) {
     return { handled: true, ...result };
   }
 
+  /** @returns {Promise<WakeResult>} */
   async function handleThreadEvent(event) {
     const threadId = event?.threadId ? String(event.threadId) : null;
     if (!threadId) return { handled: false, reason: "no-thread" };
@@ -512,6 +525,7 @@ export function createSupervisorWake(deps) {
     return { handled: true, ...result, flushed };
   }
 
+  /** @returns {Promise<WakeResult>} */
   async function handleException(projectId, exception = {}) {
     const key = projectId == null ? "" : String(projectId);
     if (!key) return { handled: false, skipped: true, reason: "no-project" };
@@ -564,6 +578,7 @@ onTicketChange((change) => {
   void defaultWake.handleTicketChange(change).catch((error) => hostLog("warn", `Supervisor wake failed for ${change?.projectId ?? "project"}: ${error}`));
 });
 
+/** @returns {Promise<WakeResult>} */
 export async function handleThreadEvent(event) {
   try {
     return await defaultWake.handleThreadEvent(event);
@@ -573,6 +588,7 @@ export async function handleThreadEvent(event) {
   }
 }
 
+/** @returns {Promise<WakeResult>} */
 export async function handleTicketChange(change) {
   try {
     return await defaultWake.handleTicketChange(change);
@@ -582,6 +598,7 @@ export async function handleTicketChange(change) {
   }
 }
 
+/** @returns {Promise<WakeResult>} */
 export async function wakeException(projectId, exception) {
   try {
     return await defaultWake.handleException(projectId, exception);
@@ -593,6 +610,7 @@ export async function wakeException(projectId, exception) {
 
 export const notifyException = wakeException;
 
+/** @returns {Promise<WakeResult>} */
 export async function flushPending(projectId) {
   try {
     return await defaultWake.flushProject(projectId);

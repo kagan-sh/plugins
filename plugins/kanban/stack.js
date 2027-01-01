@@ -144,8 +144,9 @@ async function linkStackInner(ticketId, input = {}) {
   return store.ticketRow(ticket.id);
 }
 
-/** Compute a stable patch-id with two kagan/process calls and no shell. */
-export async function computePatchId({ cwd, base, head } = {}) {
+/** Compute a stable patch-id with two kagan/process calls and no shell. @param {{cwd?: string, base?: string, head?: string}} [options] */
+export async function computePatchId(options = {}) {
+  const { cwd, base, head } = options;
   const baseRef = String(base ?? "").trim();
   const headRef = String(head ?? "").trim();
   if (!baseRef) throw new Error("A base revision is required to compute patch-id");

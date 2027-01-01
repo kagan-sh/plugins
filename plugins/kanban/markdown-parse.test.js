@@ -12,6 +12,7 @@ test("markdown blocks cover headings, lists, tasks, code and quotes", () => {
   assert.equal(blocks[2].type, "list");
   assert.equal(blocks[2].items[1].checked, true);
   assert.equal(blocks[2].items[0].checked, null);
+  assert.equal(blocks[3].type, "list");
   assert.equal(blocks[3].ordered, true);
   assert.equal(blocks[4].type, "code");
   assert.equal(blocks[4].text, "let x = 1;");

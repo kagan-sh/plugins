@@ -758,9 +758,7 @@ async function runLoop(projectId, epoch, rules, projectMode) {
     async guard() {
       const [currentMode, currentRules] = await Promise.all([mode.getMode(projectId), store.boardRules(projectId)]);
       if (Number(currentMode.modeEpoch) !== Number(epoch) || !reconcilerActive(currentMode, currentRules)) {
-        const error = new Error(`Mode changed since this action was queued (epoch ${epoch} -> ${currentMode.modeEpoch})`);
-        error.code = "mode_epoch_stale";
-        throw error;
+        throw Object.assign(new Error(`Mode changed since this action was queued (epoch ${epoch} -> ${currentMode.modeEpoch})`), { code: "mode_epoch_stale" });
       }
       return currentMode;
     },

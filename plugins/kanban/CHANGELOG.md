@@ -19,6 +19,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Exception-only supervisor wakes under deterministic reconciliation, formatted to point at
   `kg kanban brief --ticket #<n> --json`.
 
+### Changed
+- Kanban CI runs `tsc --noEmit` over the plugin, page code and tests against the strict
+  discriminated `kagan/jobs` `Job` union, so impossible host wire event checks fail typecheck.
+
 ## 0.4.1 — 2026-12-24
 
 ### Added

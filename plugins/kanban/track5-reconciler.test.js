@@ -18,6 +18,7 @@ const { execute } = await import("./cli.js");
 const { handleEvent } = await import("./main.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
+const { eventJob } = await import("./test/support/event-job.js");
 await store.ready();
 
 const uid = (prefix) => `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
@@ -157,7 +158,7 @@ test("happy-path lifecycle advances with zero supervisor wakes and admits newly 
   assert.equal(threads.state.spawned.length, 1, "replaying the ledger never double-spawns");
   assert.equal(threads.state.sent.filter(item => item.id === writer.id).length, 1);
 
-  await handleEvent({ type: "thread.turn.ended", threadId: writer.id, data: { outcome: "completed" } });
+  await handleEvent(eventJob("turn.ended", writer.id, { outcome: "completed" }));
   assert.equal((await store.ticketRow(first.id)).stage, "review");
   assert.equal(threads.state.spawned.length, 2);
   const reviewer = threads.state.spawned[1];

@@ -4,17 +4,24 @@ import { parseMarkdown } from "../markdown-parse.js";
 
 /** @param {any[]} tokens @param {(url: string) => void} [onLink] */
 function inlineNodes(tokens, onLink) {
-  return tokens.flatMap((token) => {
-    if (token.type === "text") return [document.createTextNode(token.text)];
+  /** @type {(HTMLElement | Text)[]} */
+  const nodes = [];
+  for (const token of tokens) {
+    if (token.type === "text") {
+      nodes.push(document.createTextNode(token.text));
+      continue;
+    }
     if (token.type === "code") {
       const code = document.createElement("code");
       code.textContent = token.text;
-      return [code];
+      nodes.push(code);
+      continue;
     }
     if (token.type === "strong" || token.type === "em") {
       const node = document.createElement(token.type === "strong" ? "strong" : "em");
       node.append(...inlineNodes(token.children, onLink));
-      return [node];
+      nodes.push(node);
+      continue;
     }
     const link = document.createElement("a");
     link.href = "#";
@@ -29,8 +36,9 @@ function inlineNodes(tokens, onLink) {
       });
     }
     link.append(...inlineNodes(token.children, onLink));
-    return [link];
-  });
+    nodes.push(link);
+  }
+  return nodes;
 }
 
 /** @param {any[]} blocks @param {(url: string) => void} [onLink] */

@@ -73,7 +73,10 @@ async function reconcileThread(threadId) {
 
 const eventChains = new Map();
 
-/** Serializes events for one thread; different threads still run concurrently. */
+/**
+ * Serializes events for one thread; different threads still run concurrently.
+ * @param {import("kagan/jobs").EventJob} job
+ */
 export function handleEvent(job) {
   const threadId = job.threadId ? String(job.threadId) : null;
   if (!threadId) return handleEventInner(job);
@@ -85,17 +88,18 @@ export function handleEvent(job) {
   });
 }
 
+/** @param {import("kagan/jobs").EventJob} job */
 async function handleEventInner(job) {
   try {
-    const type = normalizeEventType(job.type);
-    if (type === "panel.closed") {
-      const panelId = job.data?.panelId ?? job.panelId ?? null;
+    if (job.type === "panel.closed") {
+      const panelId = job.data.panelId;
       if (panelId) {
         boardWeb.onPanelClosed(String(panelId));
         listWeb.onPanelClosed(String(panelId));
       }
       return;
     }
+    const type = normalizeEventType(job.type);
     const changed = busy.record(type, job.threadId);
     if (job.threadId && (type === "thread.stopped" || type === "thread.exited" || type === "thread.archived" || type === "thread.deleted")) {
       autoMode.forgetThread(job.threadId);
@@ -157,6 +161,7 @@ async function handleEventInner(job) {
   }
 }
 
+/** @param {import("kagan/jobs").CommandJob} job */
 export async function handleCommand(job) {
   try {
     const threadId = typeof job.threadId === "string" ? job.threadId : null;
@@ -171,6 +176,7 @@ export async function handleCommand(job) {
   }
 }
 
+/** @param {import("kagan/jobs").Job} job */
 export async function handleJob(job) {
   if (job.kind === "event") {
     settleReply(job.id, null);

@@ -252,7 +252,7 @@ test("startHandoff fast path keeps sourceThreadIds for reparentLiveChildren and 
   threads.state.interactions.set("thr_fast_src", [{ id: "ask_1", title: "Allow?", options: [] }]);
   try {
     const next = await handoff.startHandoff(t.id, { sourceThreadIds: ["thr_fast_src"], persona: null, prompt: "" });
-    assert.ok(next && next.id);
+    if (!next || !("id" in next)) assert.fail("expected a successor thread");
     assert.equal(threads.state.reparented.length, 1);
     assert.deepEqual(threads.state.reparented[0], { childId: "thr_fast_child", parentId: next.id });
     const job = await handoffStore.readHandoff(t.id);
