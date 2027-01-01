@@ -286,9 +286,27 @@ async function fetchBranchPulls(repos, branch) {
   return { pulls, error: errors.length ? errors.join("\n") : null };
 }
 
+/** Best-effort `gh pr view` read for one explicit PR number across linked repos. */
+async function fetchPullByNumber(repos, number) {
+  const errors = [];
+  for (const repo of repos) {
+    try {
+      const raw = await gh(["pr", "view", String(number), "--repo", repo, "--json", BOARD_PULL_FIELDS]);
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return { pull: normalizeProjectPull(repo, { ...parsed, number: Number(parsed.number ?? number) }), error: null };
+      }
+    } catch (error) {
+      errors.push(`${repo}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { pull: null, error: errors.length ? errors.join("\n") : null };
+}
+
 /**
  * Resolve the pull request associated with a ticket: explicit prNumber or local branch match
- * against cached project pulls, then a best-effort `gh pr list --head` fallback.
+ * against cached project pulls, then direct `gh pr view` for an explicit number or a
+ * best-effort `gh pr list --head` branch fallback.
  * @param {{ id?: string, number: number, projectId: string, prNumber?: number | null }} ticket
  * @param {{ repos?: string[], branch?: string | null, allowNetwork?: boolean }} [options]
  * @returns {Promise<{ pull: ProjectPull | null, branch: string | null, repos: string[], error: string | null }>}
@@ -306,10 +324,17 @@ export async function resolveTicketPull(ticket, options = {}) {
   }
   if (pull) return { pull, branch, repos, error: null };
   if (options.allowNetwork === false) return { pull: null, branch, repos, error: null };
+  let directError = null;
+  if (ticket.prNumber != null) {
+    const direct = await fetchPullByNumber(repos, Number(ticket.prNumber));
+    if (direct.pull) return { pull: direct.pull, branch, repos, error: null };
+    directError = direct.error;
+  }
   const fetched = await fetchBranchPulls(repos, lookup);
   if (ticket.prNumber != null) pull = fetched.pulls.find((item) => item.number === Number(ticket.prNumber)) ?? null;
   if (!pull && fetched.pulls.length) pull = matchTicketPull(ticket, fetched.pulls, lookup);
-  return { pull, branch, repos, error: fetched.error };
+  const error = [directError, fetched.error].filter(Boolean).join("\n") || null;
+  return { pull, branch, repos, error };
 }
 
 /**

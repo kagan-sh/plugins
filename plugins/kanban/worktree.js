@@ -26,10 +26,10 @@ async function environmentBranch(environmentId) {
 }
 
 function branchThreadRank(thread) {
-  const live = thread?.archivedAt == null ? 0 : 1;
   const role = thread?._role ?? thread?.role;
-  const writer = role === "writer" || role == null ? 0 : 1;
-  return live * 10 + writer;
+  const roleRank = role === "writer" || role == null ? 0 : role === "reviewer" ? 1 : 2;
+  const live = thread?.archivedAt == null ? 0 : 1;
+  return roleRank * 10 + live;
 }
 
 /**

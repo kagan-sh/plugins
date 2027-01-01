@@ -9,6 +9,7 @@ const store = await import("./store.js");
 const boardData = await import("./board-data.js");
 const github = await import("./github.js");
 const gates = await import("./gates.js");
+const worktree = await import("./worktree.js");
 const reconciler = await import("./reconciler.js");
 const mode = await import("./mode.js");
 const telemetry = await import("./telemetry.js");
@@ -328,6 +329,49 @@ test("ci-green falls back to gh pr list --head and fails clearly with no reposit
   };
   const noPr = await store.createTicket({ projectId: noPrProject, title: "No PR", kind: "task", stage: "review" });
   await assert.rejects(() => store.moveTicket(noPr.id, "done"), /No pull request is linked to ticket #/);
+});
+
+test("cold-cache ci-green fetches persisted pr_number directly despite a live reviewer branch", async (t) => {
+  const projectId = project();
+  await store.linkRepo(projectId, "owner/repo");
+  await store.setBoardRules(projectId, { gates: { "review->done": ["ci-green"] } });
+  t.after(() => {
+    github.clearProjectPullCache(projectId);
+    processHost.reset();
+  });
+  processHost.reset();
+
+  const writerEnv = worktreeEnvironment(projectId, "feat/writer-ci");
+  const reviewerEnv = worktreeEnvironment(projectId, "feat/reviewer-ci");
+  const ticket = await store.createTicket({ projectId, title: "Cold cache CI", kind: "task", stage: "review" });
+  await store.setTicketPrNumber(ticket.id, 803);
+  threads.addThread("thr_cold_writer", { projectId, environmentId: writerEnv, status: "idle" });
+  await store.attach(ticket.id, "thr_cold_writer", null, "writer");
+  threads.addThread("thr_cold_reviewer", { projectId, environmentId: reviewerEnv, status: "active" });
+  await store.attach(ticket.id, "thr_cold_reviewer", null, "reviewer");
+  threads.state.threads.get("thr_cold_writer").archivedAt = 1;
+
+  assert.equal(await worktree.ticketBranch(await store.ticketRow(ticket.id)), "feat/writer-ci", "writer branch outranks a live reviewer branch");
+  assert.deepEqual(github.peekProjectPulls(projectId), [], "project PR cache starts cold");
+
+  let rollup = [{ name: "ci", conclusion: "FAILURE" }];
+  processHost.state.handler = (program, args) => {
+    if (program === "gh" && args[0] === "pr" && args[1] === "view") {
+      return { exitCode: 0, stdout: JSON.stringify(pullPayload(803, "feat/writer-ci", rollup)), stderr: "" };
+    }
+    if (program === "git" && args[0] === "status") return { exitCode: 0, stdout: "", stderr: "" };
+    return { exitCode: 1, stdout: "", stderr: "unexpected" };
+  };
+
+  await assert.rejects(() => store.moveTicket(ticket.id, "done"), /Pull request #803 has 1 failing check/);
+  const viewCall = processHost.state.calls.find((call) => call.program === "gh" && call.args[0] === "pr" && call.args[1] === "view");
+  assert.ok(viewCall, "gh pr view fetched the explicit PR number");
+  assert.equal(viewCall.args[2], "803");
+  assert.equal(viewCall.args[viewCall.args.indexOf("--repo") + 1], "owner/repo");
+  assert.equal(processHost.state.calls.some((call) => call.program === "gh" && call.args[1] === "list"), false, "does not fall through to branch-only lookup");
+
+  rollup = [{ name: "ci", conclusion: "SUCCESS" }];
+  assert.equal((await store.moveTicket(ticket.id, "done")).stage, "done");
 });
 
 test("reconciler autolinks pr_number before evaluating the pr-linked gate", async (t) => {

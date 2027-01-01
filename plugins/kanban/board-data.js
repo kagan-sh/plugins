@@ -144,7 +144,7 @@ export async function board(projectIds, options = {}) {
     for (const link of own) {
       const thread = threadById.get(String(link.thread_id));
       if (!thread || thread.visibility === "hidden") continue;
-      branchThreads.push(thread);
+      branchThreads.push({ ...thread, _role: link.role });
       if (thread.archivedAt === null) {
         live.push(compact ? threadView(thread) : withBusy(thread));
         const at = Number(thread.updatedAt);
@@ -156,8 +156,9 @@ export async function board(projectIds, options = {}) {
     const job = handoffByTicket.get(t.id);
     const threadsUnknown = own.some((link) => unknownIds.has(String(link.thread_id)));
     const facts = ticketFacts(row, { criteria: compact && !t.proposed, start: !t.proposed && t.stage === "backlog" });
-    const branch = await ticketBranch(t, { threads: branchThreads });
-    const matchedPr = github.matchTicketPull(t, pullsByProject.get(t.projectId) ?? [], branch);
+    const projectPulls = pullsByProject.get(t.projectId) ?? [];
+    const branch = projectPulls.length ? await ticketBranch(t, { threads: branchThreads }) : null;
+    const matchedPr = github.matchTicketPull(t, projectPulls, branch);
     if (compact) {
       const archivedMarks = own
         .filter((link) => Number(link.archived_by_done) === 1 && !threadById.has(String(link.thread_id)))
@@ -249,7 +250,7 @@ export async function detail(id) {
   for (const link of links) {
     const thread = threadById.get(String(link.thread_id));
     if (!thread || thread.visibility === "hidden") continue;
-    branchThreads.push(thread);
+    branchThreads.push({ ...thread, _role: link.role });
     if (thread.archivedAt === null) {
       live.push(withBusy(thread));
       if (Number(thread.updatedAt) > updatedAt) updatedAt = Number(thread.updatedAt);
@@ -289,7 +290,7 @@ export async function detail(id) {
   const facts = ticketFacts(own, { criteria: true, start: found.stage === "backlog" });
   const repos = repoRows.map((row) => String(row.repo));
   const pulls = github.getCachedProjectPulls(own.projectId, repos);
-  const branch = await ticketBranch(own, { threads: branchThreads });
+  const branch = pulls.length ? await ticketBranch(own, { threads: branchThreads }) : null;
   const matchedPr = pulls.length ? github.matchTicketPull(own, pulls, branch) : null;
   return {
     ...found,
