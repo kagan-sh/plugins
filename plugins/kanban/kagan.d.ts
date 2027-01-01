@@ -189,6 +189,11 @@ export function startAgain(id: string): Promise<Thread>;
 export function send(id: string, text: string): Promise<void>;
 /** Sends only while idle; a busy ACP thread may queue when `queueIfBusy` is true. */
 export function sendIfIdle(id: string, text: string, options?: { queueIfBusy?: boolean }): Promise<{ sent: boolean; queued: boolean; reason?: string }>;
+export interface QueuedMessage { id: number; text: string; attachments?: unknown[]; origin?: { kind: string; pluginId?: string; userGesture?: boolean } | string | null }
+/** Messages waiting for the agent's reply to end, in the order they send. */
+export function queue(id: string): Promise<QueuedMessage[]>;
+/** Removes a waiting message, so it is never sent. */
+export function unqueue(id: string, message: number): Promise<void>;
 /** The program's kept scrollback as plain text, at most 256 KiB. */
 export function output(id: string): Promise<{ output: string }>;
 export function archive(id: string): Promise<void>;

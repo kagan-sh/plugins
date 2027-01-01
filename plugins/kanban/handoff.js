@@ -9,6 +9,7 @@ import { authoritativeState, composeHandoffBody, extractHandoff, handoffResumes,
 import * as store from "./store.js";
 import * as handoffStore from "./store-handoff.js";
 import * as effects from "./effects.js";
+import * as queueForward from "./queue-forward.js";
 import * as telemetry from "./telemetry.js";
 import * as mode from "./mode.js";
 import * as autoMode from "./auto-mode.js";
@@ -689,8 +690,8 @@ export function archiveSources(id) {
 async function archiveSourcesInner(id, options = {}) {
   const job = await handoffStore.readHandoff(id);
   if (!job) return;
+  const ticket = await store.ticketRow(id);
   if (options.auto) {
-    const ticket = await store.ticketRow(id);
     const sources = job.sources.filter(threadId => threadId !== job.nextThreadId);
     const guard = await isSourceGuardClear(ticket, job, sources);
     if (!guard.ok) {
@@ -709,6 +710,23 @@ async function archiveSourcesInner(id, options = {}) {
     try { thread = await store.readThread(threadId); }
     catch (error) { failed.push(`${threadId}: ${error}`); continue; }
     if (!thread || thread.archivedAt !== null) continue;
+    if (job.nextThreadId) {
+      try {
+        await queueForward.forwardQueuedMessages({
+          threads,
+          sourceId: threadId,
+          successorId: String(job.nextThreadId),
+          projectId: String(ticket.projectId),
+          windowId: String(job.windowId ?? "w0"),
+          ticketId: id,
+          modeEpoch: job.modeEpoch ?? null,
+          logWarn: (message) => log("warn", message),
+        });
+      } catch (error) {
+        failed.push(`${threadId}: ${error}`);
+        continue;
+      }
+    }
     try { await threads.archive(threadId); } catch (error) { failed.push(`${threadId}: ${error}`); }
   }
   if (failed.length) {
