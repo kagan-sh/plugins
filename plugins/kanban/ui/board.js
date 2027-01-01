@@ -335,8 +335,32 @@ function ensureShell() {
   toolbar.append(ensureSearch());
   const content = el("div", "board-content");
   content.id = "board-content";
-  const formWrap = el("div", "board-form-wrap");
+  const formWrap = el("div", "board-form-wrap board-form-backdrop");
   formWrap.hidden = true;
+  formWrap.addEventListener("click", (event) => {
+    if (event.target === formWrap) closeForm(true);
+  });
+  formWrap.addEventListener("animationend", () => {
+    formWrap.classList.remove("modal-enter");
+  });
+  formWrap.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeForm(true);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const controls = Array.from(
+      formWrap.querySelectorAll("button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href]"),
+      (node) => /** @type {HTMLElement} */ (node),
+    );
+    if (!controls.length) return;
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
   const boardHost = el("div", "board-host");
   const columns = el("div", "board-columns");
   boardHost.append(columns);
@@ -484,10 +508,14 @@ function syncShell(view) {
   const shell = ensureShell();
   syncToolbar(shell);
   if (ui.form) {
+    const wasHidden = shell.formWrap.hidden;
     shell.formWrap.hidden = false;
-    shell.formWrap.replaceChildren(renderForm(ctx));
+    const formNode = renderForm(ctx, { modal: true });
+    if (formNode) shell.formWrap.replaceChildren(formNode);
+    if (wasHidden) shell.formWrap.classList.add("modal-enter");
   } else {
     shell.formWrap.hidden = true;
+    shell.formWrap.classList.remove("modal-enter");
     shell.formWrap.replaceChildren();
   }
   const needle = ui.search.trim();
@@ -956,13 +984,16 @@ function openImportForm() {
   requestIssues(ctx);
 }
 
-function closeForm() {
+/** @param {boolean} [forceFocus] */
+function closeForm(forceFocus = false) {
   ui.form = null;
   ui.pendingMove = null;
   ui.menu = null;
   // A form can close after its action ends, when the person is already typing somewhere else.
   const active = document.activeElement;
-  if (ui.formOpener && (active === document.body || active?.closest(".form-card"))) ui.pendingFocusId = ui.formOpener;
+  if (ui.formOpener && (forceFocus || active === document.body || active?.closest(".form-card") || active?.closest(".board-form-backdrop"))) {
+    ui.pendingFocusId = ui.formOpener;
+  }
   ui.formOpener = null;
   render();
 }
@@ -1636,7 +1667,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Escape" && ui.form && !ui.menu && !ui.dialog) {
     event.preventDefault();
-    closeForm();
+    closeForm(true);
     return;
   }
   if (event.key === "Escape" && ui.orchestratorOpen && !ui.menu && !ui.dialog) {
