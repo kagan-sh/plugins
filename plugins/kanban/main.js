@@ -15,6 +15,7 @@ import * as listWeb from "./web-list.js";
 import * as supervisorWake from "./supervisor-wake.js";
 import * as autoMode from "./auto-mode.js";
 import * as reconciler from "./reconciler.js";
+import * as github from "./github.js";
 import { normalizeEventType } from "./events.js";
 
 /** A thread a ticket's thread started joins that ticket, unless it is already on another. */
@@ -62,6 +63,11 @@ async function evaluateForThread(threadId) {
   }
 }
 
+async function invalidatePullsForThread(threadId) {
+  const ticket = await store.ticketOfThread(threadId).catch(() => null);
+  if (ticket) github.invalidateProjectPulls(ticket.projectId);
+}
+
 async function reconcileThread(threadId) {
   if (!threadId) return;
   try {
@@ -96,6 +102,7 @@ async function handleEventInner(job) {
       if (panelId) {
         boardWeb.onPanelClosed(String(panelId));
         listWeb.onPanelClosed(String(panelId));
+        if (String(panelId) === "board") github.stopPullPolling();
       }
       return;
     }
@@ -125,6 +132,7 @@ async function handleEventInner(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await invalidatePullsForThread(job.threadId);
       await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
@@ -133,6 +141,7 @@ async function handleEventInner(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await invalidatePullsForThread(job.threadId);
       await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
@@ -141,6 +150,7 @@ async function handleEventInner(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await invalidatePullsForThread(job.threadId);
       await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }

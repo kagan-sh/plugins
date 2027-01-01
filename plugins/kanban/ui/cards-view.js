@@ -93,6 +93,7 @@ export function ticketMenuItems(ctx, t, card = false) {
       if (t.stage !== "done") items.push({ label: `Open blocker #${blocker.number}`, onSelect: () => ctx.openTicket(blocker.id) });
     }
     if (t.issue) items.push({ label: `Open issue ${t.issue.repo}#${t.issue.number}`, onSelect: () => ctx.openUrl(t.issue.url) });
+    if (t.pr?.url) items.push({ label: `Open PR #${t.pr.number}`, onSelect: () => ctx.openUrl(t.pr.url) });
     if (t.threads.length) {
       const open = ctx.ui.openThreads.has(t.id);
       items.push({
@@ -224,6 +225,128 @@ function cardThreads(ctx, t) {
   return container;
 }
 
+/** @param {any} checks */
+function prCheckNameLists(checks) {
+  if (!checks) return { failedNames: [], pendingNames: [] };
+  if (Array.isArray(checks.failedNames) || Array.isArray(checks.pendingNames)) {
+    return {
+      failedNames: Array.isArray(checks.failedNames) ? checks.failedNames : [],
+      pendingNames: Array.isArray(checks.pendingNames) ? checks.pendingNames : [],
+    };
+  }
+  const failedNames = [];
+  const pendingNames = [];
+  for (const item of checks.items ?? []) {
+    if (item.state === "failed") failedNames.push(item.name);
+    else if (item.state === "pending") pendingNames.push(item.name);
+  }
+  return { failedNames, pendingNames };
+}
+
+/**
+ * Compute concise PR & CI summary text, tone, tooltip, and progress fraction.
+ * @param {any} pr
+ */
+export function prStatusSummary(pr) {
+  const checks = pr?.checks ?? {};
+  const total = Number(checks.total ?? 0);
+  const passed = Number(checks.passed ?? 0);
+  const pending = Number(checks.pending ?? 0);
+  const failed = Number(checks.failed ?? 0);
+  const skipped = Number(checks.skipped ?? 0);
+  const completed = passed + failed + skipped;
+  const percent = total > 0 ? Math.max(4, Math.min(100, Math.round((completed / total) * 100))) : 0;
+  const state = String(pr?.state ?? "OPEN").toUpperCase();
+  const isDraft = Boolean(pr?.isDraft);
+  let text = "Open";
+  /** @type {"pending" | "failed" | "passed" | "muted"} */
+  let tone = "muted";
+  if (total === 0) {
+    if (state === "MERGED") { text = "Merged"; tone = "passed"; }
+    else if (isDraft) { text = "Draft"; tone = "muted"; }
+    else if (state === "CLOSED") { text = "Closed"; tone = "muted"; }
+    else { text = "Open"; tone = "muted"; }
+  } else if (pending > 0) {
+    if (failed > 0) {
+      text = `${completed}/${total} · ${failed} failed`;
+      tone = "failed";
+    } else {
+      text = `${completed}/${total} checks`;
+      tone = "pending";
+    }
+  } else if (failed > 0) {
+    text = `${failed} failed`;
+    tone = "failed";
+  } else {
+    text = "Checks passed";
+    tone = "passed";
+  }
+  const { failedNames, pendingNames } = prCheckNameLists(checks);
+  const lines = [];
+  const stateSuffix = isDraft ? " (Draft)" : state === "MERGED" ? " (Merged)" : state === "CLOSED" ? " (Closed)" : "";
+  lines.push(`PR #${pr.number}${pr.title ? ` · ${pr.title}` : ""}${stateSuffix}`);
+  if (total > 0) {
+    const parts = [];
+    if (passed) parts.push(`${passed} passed`);
+    if (pending) parts.push(`${pending} pending`);
+    if (failed) parts.push(`${failed} failed`);
+    if (skipped) parts.push(`${skipped} skipped`);
+    if (parts.length) lines.push(parts.join(" · "));
+    if (failedNames.length) lines.push(`Failed: ${failedNames.join(", ")}`);
+    if (pendingNames.length) lines.push(`Pending: ${pendingNames.join(", ")}`);
+  }
+  return { text, tone, tooltip: lines.join("\n"), percent, total, passed, pending, failed, skipped, completed };
+}
+
+/** @param {any} ctx @param {any} t */
+function renderCardPr(ctx, t) {
+  const pr = t.pr;
+  if (!pr) return null;
+  const info = prStatusSummary(pr);
+  const strip = el("div", "card-pr");
+  strip.dataset.ciTone = info.tone;
+  if (pr.isDraft) strip.dataset.draft = "true";
+  strip.title = info.tooltip;
+
+  const row = el("div", "card-pr-row");
+  const link = el("button", "kagan-button text-action card-pr-link");
+  link.type = "button";
+  link.id = `card-pr:${t.id}`;
+  link.title = `Open PR #${pr.number}${pr.title ? ` — ${pr.title}` : ""}`;
+  link.setAttribute("aria-label", `Open PR #${pr.number}`);
+  link.append(svgIcon("git-pr", "card-pr-icon"), el("span", "card-pr-number", `PR #${pr.number}`));
+  if (pr.isDraft) link.append(el("span", "card-pr-draft", "Draft"));
+  link.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (pr.url) ctx.openUrl(pr.url);
+  });
+
+  const status = el("span", "card-pr-status");
+  status.dataset.tone = info.tone;
+  status.title = info.tooltip;
+  const dot = el("span", "card-pr-dot");
+  dot.setAttribute("aria-hidden", "true");
+  status.append(dot, el("span", "card-pr-summary", info.text));
+
+  row.append(link, status);
+  strip.append(row);
+
+  if (info.pending > 0 && info.total > 0) {
+    const bar = el("div", "card-pr-progress");
+    bar.dataset.tone = info.tone;
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", String(info.total));
+    bar.setAttribute("aria-valuenow", String(info.completed));
+    bar.setAttribute("aria-label", `CI checks: ${info.text}`);
+    const fill = el("div", "card-pr-progress-fill");
+    fill.style.width = `${info.percent}%`;
+    bar.append(fill);
+    strip.append(bar);
+  }
+  return strip;
+}
+
 /** @param {any} ctx @param {any} t */
 function hoverMenu(ctx, t) {
   return menuControl({
@@ -272,7 +395,15 @@ export function cardSignature(ctx, t) {
   const transition = live
     ? [live.stage, live.from, live.to, live.actor ?? "", live.error, ...(live.checks ?? []).map((check) => `${check.gate}:${check.status}:${check.detail ?? ""}:${check.durationMs ?? ""}`)].join(":")
     : "";
-  return [t.id, t.number, t.title, t.stage, t.kind, t.resolution, t.pendingStage, t.projectId, project, rules, parentText, childrenText, threads, blockers, criteria, handoff, age, issue, archived, start, unknown, over, expanded, menu, drag, jump, transition].join("|");
+  const prNames = t.pr ? prCheckNameLists(t.pr.checks) : null;
+  const pr = t.pr
+    ? [
+      t.pr.number, t.pr.url ?? "", t.pr.state ?? "", t.pr.isDraft ? "1" : "0",
+      t.pr.checks?.total ?? 0, t.pr.checks?.passed ?? 0, t.pr.checks?.pending ?? 0, t.pr.checks?.failed ?? 0, t.pr.checks?.skipped ?? 0,
+      prNames?.failedNames.join(",") ?? "", prNames?.pendingNames.join(",") ?? "",
+    ].join(":")
+    : "";
+  return [t.id, t.number, t.title, t.stage, t.kind, t.resolution, t.pendingStage, t.projectId, project, rules, parentText, childrenText, threads, blockers, criteria, handoff, age, issue, archived, start, unknown, over, expanded, menu, drag, jump, transition, pr].join("|");
 }
 
 /** @param {any} ctx @param {any} t */
@@ -343,6 +474,8 @@ export function renderCard(ctx, t) {
   }
   const threads = cardThreads(ctx, t);
   if (threads) card.append(threads);
+  const prStrip = renderCardPr(ctx, t);
+  if (prStrip) card.append(prStrip);
   return card;
 }
 
