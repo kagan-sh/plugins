@@ -87,8 +87,8 @@ export async function board(projectIds, options = {}) {
   /** @type {Map<string, import("./github.js").ProjectPull[]>} */
   const pullsByProject = new Map();
   for (const projectId of unique) {
-    const repos = reposByProject.get(projectId);
-    if (repos?.length) pullsByProject.set(projectId, github.getCachedProjectPulls(projectId, repos));
+    const repos = reposByProject.get(projectId) ?? [];
+    pullsByProject.set(projectId, github.getCachedProjectPulls(projectId, repos));
   }
   const ids = rows.map(row => String(row.id));
   const ticketMarks = marks(ids.length);
@@ -282,7 +282,8 @@ export async function detail(id) {
   const days = found.stage === "in-progress" || found.stage === "review" ? daysInStage(found.stageAt) : null;
   const facts = ticketFacts(own, { criteria: true, start: found.stage === "backlog" });
   const repos = repoRows.map((row) => String(row.repo));
-  const matchedPr = repos.length ? github.matchTicketPull(own, github.getCachedProjectPulls(own.projectId, repos)) : null;
+  const pulls = github.getCachedProjectPulls(own.projectId, repos);
+  const matchedPr = pulls.length ? github.matchTicketPull(own, pulls) : null;
   return {
     ...found,
     pr: matchedPr ? github.detailPull(matchedPr) : null,

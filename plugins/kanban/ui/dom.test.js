@@ -2054,6 +2054,28 @@ test("cards render minimal PR & CI strip, hairline progress bar when pending, an
   assert.equal(query(updatedPending, ".card-pr-summary")?.textContent, "Checks passed");
   assert.equal(query(updatedPending, ".card-pr-progress"), null);
   assert.equal(query(root, '[data-ticket-id="tkt_pr_pass"]'), passingCard, "unchanged PR card keeps its DOM node");
+  // Pending card with skipped checks aligns summary text, aria-valuenow, and fill width.
+  const skippedPending = ticket("tkt_pr_skip", 14, {
+    title: "Skipped + Pending CI",
+    stage: "in-progress",
+    pr: {
+      number: 469,
+      title: "Docs skipped",
+      url: "https://github.com/kagan-sh/plugins/pull/469",
+      state: "OPEN",
+      isDraft: false,
+      checks: { total: 10, passed: 5, skipped: 2, pending: 3, failed: 0, pendingNames: ["e2e"], failedNames: [] },
+    },
+  });
+  const withSkipped = boardState({
+    rev: 3,
+    data: { tickets: [skippedPending], loose: [] },
+  });
+  window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state: withSkipped } }));
+  const skippedCard = query(root, '[data-ticket-id="tkt_pr_skip"]');
+  assert.equal(query(skippedCard, ".card-pr-summary")?.textContent, "7/10 checks");
+  assert.equal(query(skippedCard, ".card-pr-progress")?.getAttribute("aria-valuenow"), "7");
+  assert.equal(query(skippedCard, ".card-pr-progress-fill")?.style.width, "70%");
 });
 
 test("ticket detail view surfaces clickable PR link and ordered per-check breakdown", async (t) => {

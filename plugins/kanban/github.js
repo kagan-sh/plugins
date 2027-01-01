@@ -114,6 +114,10 @@ const BOARD_PULL_FIELDS = "number,title,url,state,isDraft,headRefName,body,updat
 export const PENDING_PULL_REFRESH_MS = 15_000;
 export const IDLE_PULL_REFRESH_MS = 60_000;
 export const ERROR_PULL_BACKOFF_MS = 120_000;
+export const MIN_INVALIDATE_COOLDOWN_MS = 10_000;
+
+let globalPollingActive = true;
+let globalPollingEpoch = 0;
 
 /**
  * @typedef {{
@@ -141,6 +145,8 @@ export const ERROR_PULL_BACKOFF_MS = 120_000;
  *   fetchedAt: number,
  *   inFlight: Promise<void> | null,
  *   timer: ReturnType<typeof setTimeout> | null,
+ *   pollingActive: boolean,
+ *   pollingEpoch: number,
  *   error: string | null,
  *   consecutiveErrors: number,
  * }} ProjectPullEntry
@@ -291,7 +297,10 @@ export async function refreshProjectPulls(projectId, repos, options = {}) {
     return [];
   }
   if (!entry) {
-    entry = { repos: list, reposKey, pulls: [], digest: "", fetchedAt: 0, inFlight: null, timer: null, error: null, consecutiveErrors: 0 };
+    entry = {
+      repos: list, reposKey, pulls: [], digest: "", fetchedAt: 0, inFlight: null, timer: null,
+      pollingActive: globalPollingActive, pollingEpoch: 0, error: null, consecutiveErrors: 0,
+    };
     projectPullCache.set(projectId, entry);
   } else {
     entry.repos = list;
@@ -303,6 +312,8 @@ export async function refreshProjectPulls(projectId, repos, options = {}) {
   }
   clearEntryTimer(entry);
   const activeEntry = entry;
+  const startGlobalEpoch = globalPollingEpoch;
+  const startEntryEpoch = activeEntry.pollingEpoch;
   const pendingMs = options.pendingRefreshMs ?? PENDING_PULL_REFRESH_MS;
   activeEntry.inFlight = (async () => {
     /** @type {ProjectPull[]} */
@@ -335,10 +346,15 @@ export async function refreshProjectPulls(projectId, repos, options = {}) {
     activeEntry.pulls = nextPulls;
     activeEntry.digest = nextDigest;
     if (changed) store.touch();
-    if (hasPendingChecks(nextPulls) && typeof setTimeout === "function") {
+    const canPoll = globalPollingActive
+      && activeEntry.pollingActive
+      && startGlobalEpoch === globalPollingEpoch
+      && startEntryEpoch === activeEntry.pollingEpoch;
+    if (canPoll && hasPendingChecks(nextPulls) && typeof setTimeout === "function") {
       const timer = setTimeout(() => {
         activeEntry.timer = null;
         if (projectPullCache.get(projectId) !== activeEntry) return;
+        if (!globalPollingActive || !activeEntry.pollingActive || startGlobalEpoch !== globalPollingEpoch || startEntryEpoch !== activeEntry.pollingEpoch) return;
         void refreshProjectPulls(projectId, activeEntry.repos, options);
       }, pendingMs);
       const handle = /** @type {any} */ (timer);
@@ -365,13 +381,17 @@ export function getCachedProjectPulls(projectId, repos, options = {}) {
   if (!list.length || settings().showPullRequests === false) {
     const existing = projectPullCache.get(projectId);
     if (existing) {
+      existing.pollingActive = false;
+      existing.pollingEpoch += 1;
       clearEntryTimer(existing);
       projectPullCache.delete(projectId);
     }
     return [];
   }
+  globalPollingActive = true;
   const reposKey = JSON.stringify(list);
   const existing = projectPullCache.get(projectId);
+  if (existing) existing.pollingActive = true;
   const now = Date.now();
   const pendingMs = options.pendingRefreshMs ?? PENDING_PULL_REFRESH_MS;
   const idleMs = options.idleRefreshMs ?? IDLE_PULL_REFRESH_MS;
@@ -390,22 +410,43 @@ export function getCachedProjectPulls(projectId, repos, options = {}) {
   return existing?.pulls ?? [];
 }
 
-/** Trigger a non-blocking PR refresh for a project if it has cached linked repos. @param {string} projectId */
-export function invalidateProjectPulls(projectId) {
+/**
+ * Trigger a non-blocking PR refresh for a project if polling is active, the project has cached linked repos,
+ * and both the error backoff and minimum invalidate cooldown have elapsed.
+ * @param {string} projectId
+ * @param {{ cooldownMs?: number, errorBackoffMs?: number }} [options]
+ */
+export function invalidateProjectPulls(projectId, options = {}) {
+  if (!globalPollingActive || settings().showPullRequests === false) return;
   const entry = projectPullCache.get(projectId);
-  if (!entry || !entry.repos.length || settings().showPullRequests === false) return;
+  if (!entry || !entry.pollingActive || !entry.repos.length || entry.inFlight) return;
+  const now = Date.now();
+  const errorBackoffMs = options.errorBackoffMs ?? ERROR_PULL_BACKOFF_MS;
+  if (entry.consecutiveErrors > 0 && now - entry.fetchedAt < errorBackoffMs) return;
+  const cooldownMs = options.cooldownMs ?? MIN_INVALIDATE_COOLDOWN_MS;
+  if (entry.fetchedAt > 0 && now - entry.fetchedAt < cooldownMs) return;
   entry.fetchedAt = 0;
-  if (!entry.inFlight) void refreshProjectPulls(projectId, entry.repos);
+  void refreshProjectPulls(projectId, entry.repos);
 }
 
 /** Stop active background PR polling timers (for example when the board panel closes). @param {string} [projectId] */
 export function stopPullPolling(projectId) {
   if (projectId !== undefined) {
     const entry = projectPullCache.get(projectId);
-    if (entry) clearEntryTimer(entry);
+    if (entry) {
+      entry.pollingActive = false;
+      entry.pollingEpoch += 1;
+      clearEntryTimer(entry);
+    }
     return;
   }
-  for (const entry of projectPullCache.values()) clearEntryTimer(entry);
+  globalPollingActive = false;
+  globalPollingEpoch += 1;
+  for (const entry of projectPullCache.values()) {
+    entry.pollingActive = false;
+    entry.pollingEpoch += 1;
+    clearEntryTimer(entry);
+  }
 }
 
 /** Clear cached project PR rollups and cancel any timers. @param {string} [projectId] */
@@ -413,11 +454,31 @@ export function clearProjectPullCache(projectId) {
   if (projectId !== undefined) {
     const entry = projectPullCache.get(projectId);
     if (entry) {
+      entry.pollingActive = false;
+      entry.pollingEpoch += 1;
       clearEntryTimer(entry);
       projectPullCache.delete(projectId);
     }
     return;
   }
-  for (const entry of projectPullCache.values()) clearEntryTimer(entry);
+  globalPollingActive = true;
+  globalPollingEpoch += 1;
+  for (const entry of projectPullCache.values()) {
+    entry.pollingActive = false;
+    entry.pollingEpoch += 1;
+    clearEntryTimer(entry);
+  }
   projectPullCache.clear();
+}
+
+/** Inspect whether a project currently has a cache entry or active polling timer (for tests). @param {string} projectId */
+export function projectPullState(projectId) {
+  const entry = projectPullCache.get(projectId);
+  return {
+    cached: Boolean(entry),
+    hasTimer: Boolean(entry?.timer),
+    pollingActive: Boolean(globalPollingActive && entry?.pollingActive),
+    inFlight: Boolean(entry?.inFlight),
+    consecutiveErrors: entry?.consecutiveErrors ?? 0,
+  };
 }

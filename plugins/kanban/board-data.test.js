@@ -380,4 +380,15 @@ test("board exposes compact PR status and detail exposes full CI check items wit
     { name: "lint", state: "failed" },
     { name: "e2e", state: "pending" },
   ]);
+
+  // Unlinking the last repo clears the project's PR cache and cancels its polling timer.
+  assert.equal(github.projectPullState(projectId).cached, true);
+  assert.equal(github.projectPullState(projectId).hasTimer, true);
+  await store.unlinkRepo(projectId, "kagan-sh/plugins");
+  const afterUnlink = await boardData.board([projectId], { compact: true });
+  assert.equal(github.projectPullState(projectId).cached, false, "last repo unlink evicts PR cache");
+  assert.equal(github.projectPullState(projectId).hasTimer, false, "last repo unlink cancels PR polling timer");
+  assert.equal(/** @type {any} */ (afterUnlink.tickets.find((item) => item.id === ticketWithPr.id)).pr, null);
+  const detAfterUnlink = await boardData.detail(ticketWithPr.id);
+  assert.equal(detAfterUnlink.pr, null);
 });

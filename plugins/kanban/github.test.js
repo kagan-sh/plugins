@@ -160,3 +160,110 @@ test("project PR cache refreshes in background, touches store on change, and fal
   await github.refreshProjectPulls(projectId, ["owner/repo"], { pendingRefreshMs: 60_000 });
   assert.equal(store.currentGeneration(), beforeRefresh + 1, "unchanged PR rollup does not churn store");
 });
+
+test("invalidateProjectPulls enforces cooldown and ERROR_PULL_BACKOFF_MS", async (t) => {
+  const projectId = await project();
+  let calls = 0;
+  t.after(() => {
+    github.clearProjectPullCache();
+    processHost.state.handler = null;
+  });
+
+  processHost.state.handler = () => {
+    calls += 1;
+    return { exitCode: 0, stdout: "[]", stderr: "" };
+  };
+  await github.refreshProjectPulls(projectId, ["owner/repo"], { pendingRefreshMs: 60_000 });
+  assert.equal(calls, 1);
+
+  // Within cooldown window, invalidateProjectPulls is a no-op.
+  github.invalidateProjectPulls(projectId, { cooldownMs: 60_000 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls, 1, "cooldown prevents hammering gh");
+
+  // Once cooldown is 0, invalidateProjectPulls refreshes.
+  github.invalidateProjectPulls(projectId, { cooldownMs: 0 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls, 2);
+
+  // After a gh error, ERROR_PULL_BACKOFF_MS blocks invalidateProjectPulls even when cooldownMs is 0.
+  processHost.state.handler = () => {
+    calls += 1;
+    return { exitCode: 1, stdout: "", stderr: "rate limited" };
+  };
+  await github.refreshProjectPulls(projectId, ["owner/repo"], { pendingRefreshMs: 60_000 });
+  assert.equal(calls, 3);
+  assert.equal(github.projectPullState(projectId).consecutiveErrors, 1);
+
+  github.invalidateProjectPulls(projectId, { cooldownMs: 0, errorBackoffMs: 60_000 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls, 3, "error backoff prevents invalidateProjectPulls from bypassing backoff");
+});
+
+test("stopPullPolling prevents in-flight refresh and later invalidations from re-arming timers until board resumes", async (t) => {
+  const projectId = await project();
+  let calls = 0;
+  /** @type {(() => void) | null} */
+  let releaseGh = null;
+  t.after(() => {
+    github.clearProjectPullCache();
+    processHost.state.handler = null;
+  });
+
+  const pendingPayload = JSON.stringify([{
+    number: 500,
+    title: "Pending",
+    url: "https://github.com/owner/repo/pull/500",
+    state: "OPEN",
+    isDraft: false,
+    headRefName: "kanban/1",
+    body: "",
+    updatedAt: "2027-01-01T12:00:00Z",
+    mergedAt: null,
+    reviewDecision: "",
+    statusCheckRollup: [{ name: "ci", status: "IN_PROGRESS", conclusion: "" }],
+  }]);
+
+  // Simulate an in-flight gh call that resolves AFTER stopPullPolling() (panel.closed).
+  processHost.state.handler = () => {
+    calls += 1;
+    return new Promise((resolve) => {
+      releaseGh = () => resolve({ exitCode: 0, stdout: pendingPayload, stderr: "" });
+    });
+  };
+
+  const inFlight = github.refreshProjectPulls(projectId, ["owner/repo"], { pendingRefreshMs: 60_000 });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(releaseGh, "gh call is in flight");
+
+  // Panel closes while refresh is in flight.
+  github.stopPullPolling();
+  releaseGh();
+  await inFlight;
+
+  assert.equal(github.projectPullState(projectId).hasTimer, false, "in-flight refresh resolving after stopPullPolling must not re-arm timer");
+  assert.equal(github.projectPullState(projectId).pollingActive, false);
+
+  // Subsequent invalidations while closed must not call gh or re-arm timer.
+  processHost.state.handler = () => {
+    calls += 1;
+    return { exitCode: 0, stdout: pendingPayload, stderr: "" };
+  };
+  github.invalidateProjectPulls(projectId, { cooldownMs: 0 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls, 1, "invalidateProjectPulls does not fire while polling is stopped");
+  assert.equal(github.projectPullState(projectId).hasTimer, false);
+
+  // Re-opening the board calls getCachedProjectPulls, which re-enables polling.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 120_000;
+  try {
+    github.getCachedProjectPulls(projectId, ["owner/repo"], { pendingRefreshMs: 60_000 });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(calls, 2);
+  assert.equal(github.projectPullState(projectId).pollingActive, true);
+  assert.equal(github.projectPullState(projectId).hasTimer, true);
+});

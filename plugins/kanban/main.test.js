@@ -308,3 +308,46 @@ test("a child joining a parent ticket attaches while the parent writer is active
   assert.equal((await store.ticketOfThread("thr_parent_active"))?.id, ticket.id);
   assert.equal((await store.ticketOfThread("thr_child_active"))?.id, ticket.id);
 });
+
+test("thread.usage events do not trigger GitHub PR refreshes", async (t) => {
+  const github = await import("./github.js");
+  const processHost = await import("./test/support/kagan-process.js");
+  const projectId = await project();
+  await store.linkRepo(projectId, "owner/repo");
+  const ticket = await store.createTicket({ projectId, title: "Usage spam", kind: "task" });
+  const workerId = `thr_usage_pr_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(workerId, { projectId, status: "active" });
+  await store.attach(ticket.id, workerId);
+
+  let ghCalls = 0;
+  t.after(() => {
+    github.clearProjectPullCache();
+    processHost.state.handler = null;
+  });
+  processHost.state.handler = () => {
+    ghCalls += 1;
+    return { exitCode: 0, stdout: "[]", stderr: "" };
+  };
+
+  // Seed cache and backdate via fake clock so cooldown would have elapsed if called.
+  const realNow = Date.now;
+  let clock = 1_000_000;
+  Date.now = () => clock;
+  try {
+    await github.refreshProjectPulls(projectId, ["owner/repo"], { pendingRefreshMs: 60_000 });
+    assert.equal(ghCalls, 1);
+
+    clock += 60_000;
+    await handleEvent({ kind: "event", id: "job_u1", type: "usage", threadId: workerId, projectId, data: { used: 1000, size: 10000 } });
+    await handleEvent({ kind: "event", id: "job_u2", type: "usage", threadId: workerId, projectId, data: { used: 2000, size: 10000 } });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(ghCalls, 1, "thread.usage must never trigger PR refreshes");
+
+    // A turn.ended after cooldown triggers a single background refresh.
+    await handleEvent(eventJob("turn.ended", workerId));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(ghCalls, 2, "thread.turn.ended refreshes after cooldown");
+  } finally {
+    Date.now = realNow;
+  }
+});

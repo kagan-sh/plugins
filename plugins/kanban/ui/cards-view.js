@@ -254,8 +254,7 @@ export function prStatusSummary(pr) {
   const pending = Number(checks.pending ?? 0);
   const failed = Number(checks.failed ?? 0);
   const skipped = Number(checks.skipped ?? 0);
-  const completed = passed + failed;
-  const done = passed + failed + skipped;
+  const completed = passed + failed + skipped;
   const percent = total > 0 ? Math.max(4, Math.min(100, Math.round((completed / total) * 100))) : 0;
   const state = String(pr?.state ?? "OPEN").toUpperCase();
   const isDraft = Boolean(pr?.isDraft);
@@ -272,7 +271,7 @@ export function prStatusSummary(pr) {
       text = `${completed}/${total} · ${failed} failed`;
       tone = "failed";
     } else {
-      text = `${done}/${total} checks`;
+      text = `${completed}/${total} checks`;
       tone = "pending";
     }
   } else if (failed > 0) {

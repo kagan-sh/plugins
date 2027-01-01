@@ -56,14 +56,16 @@ function settleFail(id, message) {
 
 async function evaluateForThread(threadId) {
   const ticket = await store.ticketOfThread(threadId).catch(() => null);
-  if (ticket) {
-    await rollover.evaluateRollover(ticket.id, threadId);
-    github.invalidateProjectPulls(ticket.projectId);
-  }
+  if (ticket) await rollover.evaluateRollover(ticket.id, threadId);
   const projects = await mode.projectsWithSupervisor(threadId).catch(() => []);
   for (const projectId of projects) {
     await rollover.evaluateSupervisorRollover(projectId, threadId);
   }
+}
+
+async function invalidatePullsForThread(threadId) {
+  const ticket = await store.ticketOfThread(threadId).catch(() => null);
+  if (ticket) github.invalidateProjectPulls(ticket.projectId);
 }
 
 async function reconcileThread(threadId) {
@@ -130,6 +132,7 @@ async function handleEventInner(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await invalidatePullsForThread(job.threadId);
       await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
@@ -138,6 +141,7 @@ async function handleEventInner(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await invalidatePullsForThread(job.threadId);
       await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
@@ -146,6 +150,7 @@ async function handleEventInner(job) {
       await handoff.collectHandoff(job.threadId, job.data ?? null);
       await handoff.expireHandoffs();
       await evaluateForThread(job.threadId);
+      await invalidatePullsForThread(job.threadId);
       await reconcileThread(job.threadId);
       await supervisorWake.handleThreadEvent({ type, threadId: job.threadId });
     }
