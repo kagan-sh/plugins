@@ -9,6 +9,7 @@ import { pruneFacts, ticketFacts } from "./ticket-facts.js";
 import * as mode from "./mode.js";
 import * as busy from "./busy.js";
 import * as github from "./github.js";
+import { ticketBranch } from "./worktree.js";
 import { foldThreadChat, supervisorLiveState } from "./ui-model.js";
 
 const THREAD_FIELDS = ["id", "projectId", "title", "status", "pinned", "lastReadAt", "latestAttentionAt", "updatedAt", "agent", "indicator", "indicatorLabel"];
@@ -138,10 +139,12 @@ export async function board(projectIds, options = {}) {
     const own = linksByTicket.get(t.id) ?? [];
     const live = [];
     const archivedByDone = [];
+    const branchThreads = [];
     let updatedAt = t.updatedAt;
     for (const link of own) {
       const thread = threadById.get(String(link.thread_id));
       if (!thread || thread.visibility === "hidden") continue;
+      branchThreads.push(thread);
       if (thread.archivedAt === null) {
         live.push(compact ? threadView(thread) : withBusy(thread));
         const at = Number(thread.updatedAt);
@@ -153,7 +156,8 @@ export async function board(projectIds, options = {}) {
     const job = handoffByTicket.get(t.id);
     const threadsUnknown = own.some((link) => unknownIds.has(String(link.thread_id)));
     const facts = ticketFacts(row, { criteria: compact && !t.proposed, start: !t.proposed && t.stage === "backlog" });
-    const matchedPr = github.matchTicketPull(t, pullsByProject.get(t.projectId) ?? []);
+    const branch = await ticketBranch(t, { threads: branchThreads });
+    const matchedPr = github.matchTicketPull(t, pullsByProject.get(t.projectId) ?? [], branch);
     if (compact) {
       const archivedMarks = own
         .filter((link) => Number(link.archived_by_done) === 1 && !threadById.has(String(link.thread_id)))
@@ -240,10 +244,12 @@ export async function detail(id) {
   await busy.seedMissing([...threadById.values()].filter((thread) => thread.archivedAt === null && thread.status === "active"));
   const live = [];
   const archivedByDone = [];
+  const branchThreads = [];
   let updatedAt = own.updatedAt;
   for (const link of links) {
     const thread = threadById.get(String(link.thread_id));
     if (!thread || thread.visibility === "hidden") continue;
+    branchThreads.push(thread);
     if (thread.archivedAt === null) {
       live.push(withBusy(thread));
       if (Number(thread.updatedAt) > updatedAt) updatedAt = Number(thread.updatedAt);
@@ -283,7 +289,8 @@ export async function detail(id) {
   const facts = ticketFacts(own, { criteria: true, start: found.stage === "backlog" });
   const repos = repoRows.map((row) => String(row.repo));
   const pulls = github.getCachedProjectPulls(own.projectId, repos);
-  const matchedPr = pulls.length ? github.matchTicketPull(own, pulls) : null;
+  const branch = await ticketBranch(own, { threads: branchThreads });
+  const matchedPr = pulls.length ? github.matchTicketPull(own, pulls, branch) : null;
   return {
     ...found,
     pr: matchedPr ? github.detailPull(matchedPr) : null,

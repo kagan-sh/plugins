@@ -4,6 +4,7 @@ import * as gates from "./gates.js";
 import { migrate, query, run, transaction } from "kagan/database";
 import * as threads from "kagan/threads";
 import { log } from "kagan/host";
+import * as github from "./github.js";
 import { stage, text, rankFor, rankOrder, failInterruptedHandoff, moveScope, pendingScopeProblem, linkProblem, backlogRank } from "./model.js";
 import { forgetFacts } from "./ticket-facts.js";
 import { emitTicketChange, emitTransition } from "./ticket-changes.js";
@@ -155,6 +156,16 @@ export async function readThread(id) {
     if (/no thread|not found|missing/i.test(String(error))) return null;
     throw error;
   }
+}
+
+/** Persist an auto-linked pull request number once; a later manual link is never overwritten. */
+export async function setTicketPrNumber(id, prNumber) {
+  await ready();
+  const value = Number(prNumber);
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error("Pull request number must be a positive integer");
+  const { changes } = await run("UPDATE ticket SET pr_number = ?, updated_at = ? WHERE id = ? AND pr_number IS NULL", [value, Date.now(), id]);
+  if (changes > 0) touch();
+  return changes > 0;
 }
 
 export function currentGeneration() { return generation; }
@@ -646,6 +657,10 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     if (moving) {
       const invariant = stageInvariantProblem(t.stage, wanted, { resolution, actorThreadId, supervisorThreadId });
       if (invariant) throw new Error(invariant);
+      if (t.stage === "in-progress" && wanted === "review" && t.prNumber == null) {
+        const prNumber = await github.autolinkTicket(t);
+        if (prNumber != null) t.prNumber = prNumber;
+      }
       const skipGates = wanted === "done" && resolution === "wont-do";
       if (!skipGates) {
         try {

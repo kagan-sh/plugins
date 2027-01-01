@@ -5,10 +5,10 @@ import { run as exec } from "kagan/process";
 import { GATE_DEFAULTS } from "./rules.js";
 import { section, startProblem, uncheckedAcceptanceCriteria } from "./rules.js";
 import { collectWorktreeInfo, readReceipt, runGit, ticketGitDir } from "./worktree.js";
-import { checkCounts } from "./checks.js";
 import { stackCeilingProblem } from "./stack.js";
+import * as github from "./github.js";
 
-const GATE_TYPES = new Set(["ticket-shape", "clean-worktree", "unproven-completion", "acceptance-criteria-complete", "max-fix-rounds", "review-verdict", "ci-green", "command", "receipt"]);
+const GATE_TYPES = new Set(["ticket-shape", "clean-worktree", "unproven-completion", "acceptance-criteria-complete", "max-fix-rounds", "review-verdict", "pr-linked", "ci-green", "command", "receipt"]);
 
 function normalizeSpec(value, transition) {
   if (typeof value === "string") {
@@ -34,6 +34,7 @@ export function normalizeGateConfig(input) {
       list = Array.isArray(raw.gates) ? raw.gates : [];
       if (raw.command !== undefined && raw.command !== null) extras.push({ type: "command", ...(typeof raw.command === "object" ? raw.command : { command: raw.command }) });
       if (raw.receipt !== undefined && raw.receipt !== null && raw.receipt !== false) extras.push({ type: "receipt", ...(typeof raw.receipt === "object" ? raw.receipt : { path: String(raw.receipt) }) });
+      if (raw.prLinked === true || raw["pr-linked"] === true) extras.push({ type: "pr-linked" });
       if (raw.ciGreen === true || raw["ci-green"] === true) extras.push({ type: "ci-green" });
     } else throw new Error(`Invalid gate configuration for ${key}`);
     out[key] = [...list, ...extras].map(spec => normalizeSpec(spec, key));
@@ -160,36 +161,35 @@ async function checkReviewVerdict(ticket) {
   return { problem: null, witness: sha ? `Independent approval matches HEAD ${sha}` : "Independent approval recorded" };
 }
 
+async function checkPrLinked(ticket) {
+  const explicit = ticket.prNumber == null ? null : Number(ticket.prNumber);
+  if (explicit != null && Number.isSafeInteger(explicit) && explicit > 0) {
+    return { problem: null, witness: `Pull request #${explicit} is linked` };
+  }
+  const resolved = await github.resolveTicketPull(ticket);
+  if (resolved.pull) return { problem: null, witness: `Pull request #${resolved.pull.number} matched on branch ${resolved.branch ?? `kanban/${ticket.number}`}` };
+  if (!resolved.repos.length) return { problem: "No GitHub repository is linked to this project, so no pull request can be linked", witness: null };
+  const branch = resolved.branch ?? `kanban/${ticket.number}`;
+  if (resolved.error) return { problem: `Could not read pull requests for branch ${branch}: ${resolved.error}`, witness: null };
+  return { problem: `No pull request is linked to ticket #${ticket.number} (branch ${branch})`, witness: null };
+}
+
 async function checkCiGreen(ticket) {
-  const repos = (await query("SELECT repo FROM linked_repo WHERE project_id = ? ORDER BY repo", [ticket.projectId])).map(row => String(row.repo));
-  if (!repos.length) return { problem: "No pull request is linked to this branch", witness: null };
-  let branch = `kanban/${ticket.number}`;
-  const { path } = await ticketGitDir(ticket);
-  if (path) {
-    const current = await runGit(path, ["branch", "--show-current"]);
-    if (current.exitCode === 0 && String(current.stdout).trim()) branch = String(current.stdout).trim();
+  const resolved = await github.resolveTicketPull(ticket);
+  if (!resolved.pull) {
+    if (!resolved.repos.length) return { problem: "No GitHub repository is linked to this project, so pull request checks cannot be verified", witness: null };
+    const branch = resolved.branch ?? `kanban/${ticket.number}`;
+    if (resolved.error) return { problem: `Could not read pull request checks for branch ${branch}: ${resolved.error}`, witness: null };
+    return { problem: `No pull request is linked to ticket #${ticket.number} (branch ${branch})`, witness: null };
   }
-  const pulls = [];
-  const errors = [];
-  for (const repo of repos) {
-    try {
-      const result = await exec("gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", "number,title,url,state,isDraft,mergedAt,reviewDecision,statusCheckRollup"], { timeoutMs: 30000 });
-      if (result.exitCode !== 0) { errors.push(`${repo}: ${String(result.stderr ?? "").trim() || "GitHub lookup failed"}`); continue; }
-      for (const pull of JSON.parse(String(result.stdout || "[]"))) pulls.push({ number: pull.number, checks: checkCounts(pull.statusCheckRollup) });
-    } catch (error) { errors.push(`${repo}: ${error instanceof Error ? error.message : String(error)}`); }
-  }
-  if (!pulls.length) {
-    const problem = errors.length ? `Could not read pull request checks: ${errors.join("; ")}` : "No pull request is linked to this branch";
-    return { problem, witness: null };
-  }
-  const withChecks = pulls.filter(pull => pull.checks && (pull.checks.passed + pull.checks.failed + pull.checks.pending) > 0);
-  if (!withChecks.length) return { problem: "The pull request has no checks to verify", witness: null };
-  for (const pull of withChecks) {
-    if (pull.checks.failed > 0) return { problem: `Pull request #${pull.number} has ${pull.checks.failed} failing check(s)`, witness: null };
-    if (pull.checks.pending > 0) return { problem: `Pull request #${pull.number} has ${pull.checks.pending} pending check(s)`, witness: null };
-  }
-  const total = withChecks.reduce((sum, pull) => sum + pull.checks.passed, 0);
-  return { problem: null, witness: `Pull request checks green (${total} passed)` };
+  const pull = resolved.pull;
+  const checks = pull.checks;
+  const total = Number(checks?.total ?? ((checks?.passed ?? 0) + (checks?.failed ?? 0) + (checks?.pending ?? 0) + (checks?.skipped ?? 0)));
+  if (!checks || total <= 0) return { problem: `Pull request #${pull.number} has no checks to verify`, witness: null };
+  if (checks.failed > 0) return { problem: `Pull request #${pull.number} has ${checks.failed} failing check(s)`, witness: null };
+  if (checks.pending > 0) return { problem: `Pull request #${pull.number} has ${checks.pending} pending check(s)`, witness: null };
+  const green = Number(checks.passed ?? 0) + Number(checks.skipped ?? 0);
+  return { problem: null, witness: `Pull request #${pull.number} checks green (${green} passed)` };
 }
 
 function splitCommand(command) {
@@ -256,6 +256,7 @@ async function runGateCheck(ticket, spec, options = {}) {
     return { problem: null, witness: `Fix rounds within limit (${rounds}/${max})` };
   }
   if (spec.type === "review-verdict") return checkReviewVerdict(ticket);
+  if (spec.type === "pr-linked") return checkPrLinked(ticket);
   if (spec.type === "ci-green") return checkCiGreen(ticket);
   if (spec.type === "command") return checkCommand(ticket, spec);
   if (spec.type === "receipt") {

@@ -4,6 +4,7 @@ import { log, settings } from "kagan/host";
 import * as threads from "kagan/threads";
 import * as store from "./store.js";
 import { checkCounts, checkRollup, compactCheckRollup } from "./checks.js";
+import { ticketBranch } from "./worktree.js";
 
 const cache = new Map();
 const autoLinked = new Set();
@@ -72,11 +73,8 @@ const pullCache = new Map();
 
 /** The branch the ticket's worktree uses, so a pull request can be matched to it. */
 async function branchOf(ticket) {
-  if (ticket.environmentId) {
-    const env = await threads.environment(ticket.environmentId).catch((error) => { log("warn", `Couldn't read environment ${ticket.environmentId}: ${error}`); return null; });
-    if (env?.branch) return env.branch;
-  }
-  return `kanban/${ticket.number}`;
+  const branch = await ticketBranch(ticket);
+  return branch || `kanban/${ticket.number}`;
 }
 
 /** Pull requests of the ticket's linked repos whose head is its branch. Read-only, through the person's gh login. */
@@ -262,6 +260,77 @@ export function matchTicketPull(ticket, pulls, branch = null) {
   });
   if (byRef.length) return [...byRef].sort(comparePulls)[0];
   return null;
+}
+
+/** Return the cached project pulls without starting a background refresh. @param {string} projectId */
+export function peekProjectPulls(projectId) {
+  return projectPullCache.get(projectId)?.pulls ?? [];
+}
+
+/** Best-effort `gh pr list --head` read for one branch across linked repos. */
+async function fetchBranchPulls(repos, branch) {
+  /** @type {ProjectPull[]} */
+  const pulls = [];
+  const errors = [];
+  for (const repo of repos) {
+    try {
+      const raw = await gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "10", "--json", BOARD_PULL_FIELDS]);
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const pull of parsed) pulls.push(normalizeProjectPull(repo, pull));
+      }
+    } catch (error) {
+      errors.push(`${repo}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return { pulls, error: errors.length ? errors.join("\n") : null };
+}
+
+/**
+ * Resolve the pull request associated with a ticket: explicit prNumber or local branch match
+ * against cached project pulls, then a best-effort `gh pr list --head` fallback.
+ * @param {{ id?: string, number: number, projectId: string, prNumber?: number | null }} ticket
+ * @param {{ repos?: string[], branch?: string | null, allowNetwork?: boolean }} [options]
+ * @returns {Promise<{ pull: ProjectPull | null, branch: string | null, repos: string[], error: string | null }>}
+ */
+export async function resolveTicketPull(ticket, options = {}) {
+  const repos = options.repos ?? await store.listRepos(ticket.projectId);
+  if (!repos.length) return { pull: null, branch: null, repos, error: null };
+  const branch = options.branch !== undefined ? options.branch : await ticketBranch(ticket);
+  const lookup = branch || `kanban/${ticket.number}`;
+  const cached = peekProjectPulls(ticket.projectId);
+  let pull = null;
+  if (cached.length) {
+    if (ticket.prNumber != null) pull = cached.find((item) => item.number === Number(ticket.prNumber)) ?? null;
+    if (!pull) pull = matchTicketPull(ticket, cached, branch);
+  }
+  if (pull) return { pull, branch, repos, error: null };
+  if (options.allowNetwork === false) return { pull: null, branch, repos, error: null };
+  const fetched = await fetchBranchPulls(repos, lookup);
+  if (ticket.prNumber != null) pull = fetched.pulls.find((item) => item.number === Number(ticket.prNumber)) ?? null;
+  if (!pull && fetched.pulls.length) pull = matchTicketPull(ticket, fetched.pulls, lookup);
+  return { pull, branch, repos, error: fetched.error };
+}
+
+/**
+ * Persist a ticket's pull request number when its worktree branch matches a PR.
+ * Best effort: never blocks a transition when gh fails or no PR exists.
+ * @param {{ id: string, number: number, projectId: string, prNumber?: number | null }} ticket
+ * @returns {Promise<number | null>}
+ */
+export async function autolinkTicket(ticket) {
+  try {
+    if (!ticket || ticket.prNumber != null) return ticket?.prNumber ?? null;
+    const repos = await store.listRepos(ticket.projectId);
+    if (!repos.length) return null;
+    const resolved = await resolveTicketPull(ticket, { repos });
+    if (!resolved.pull) return null;
+    await store.setTicketPrNumber(ticket.id, resolved.pull.number);
+    return resolved.pull.number;
+  } catch (error) {
+    log("debug", `Couldn't auto-link PR for ticket ${ticket?.number ?? "?"}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
 }
 
 /** @param {readonly ProjectPull[]} pulls */

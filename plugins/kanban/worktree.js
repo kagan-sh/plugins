@@ -12,6 +12,66 @@ export async function runGit(cwd, args, options = {}) {
   }
 }
 
+async function environmentBranch(environmentId) {
+  if (!environmentId) return { branch: null, path: null };
+  try {
+    const env = await threads.environment(String(environmentId));
+    return {
+      branch: env?.branch ? String(env.branch) : null,
+      path: env?.provider === "worktree" && env?.path ? String(env.path) : null,
+    };
+  } catch {
+    return { branch: null, path: null };
+  }
+}
+
+function branchThreadRank(thread) {
+  const live = thread?.archivedAt == null ? 0 : 1;
+  const role = thread?._role ?? thread?.role;
+  const writer = role === "writer" || role == null ? 0 : 1;
+  return live * 10 + writer;
+}
+
+/**
+ * Resolve a ticket's worktree branch from local host state only (no network calls).
+ * Passing `options.threads` avoids extra host thread reads when the caller already has them.
+ * @param {{ id?: string, number?: number, environmentId?: string | null }} ticket
+ * @param {{ threads?: any[] }} [options]
+ * @returns {Promise<string | null>}
+ */
+export async function ticketBranch(ticket, options = {}) {
+  if (!ticket) return null;
+  /** @type {string[]} */
+  const environmentIds = [];
+  const addEnvironment = (id) => {
+    if (id && !environmentIds.includes(String(id))) environmentIds.push(String(id));
+  };
+  addEnvironment(ticket.environmentId);
+  let threadList = Array.isArray(options.threads) ? options.threads : null;
+  if (!threadList) {
+    const rows = await query("SELECT thread_id, role FROM ticket_thread WHERE ticket_id = ? ORDER BY rowid DESC", [String(ticket.id ?? "")]).catch(() => []);
+    threadList = [];
+    for (const row of rows) {
+      const thread = await threads.get(String(row.thread_id)).catch(() => null);
+      if (thread) threadList.push({ ...thread, _role: row.role == null ? null : String(row.role) });
+    }
+  }
+  for (const thread of [...threadList].sort((a, b) => branchThreadRank(a) - branchThreadRank(b))) {
+    addEnvironment(thread?.environmentId);
+  }
+  let fallbackPath = null;
+  for (const environmentId of environmentIds) {
+    const found = await environmentBranch(environmentId);
+    if (found.branch) return found.branch;
+    if (!fallbackPath && found.path) fallbackPath = found.path;
+  }
+  if (fallbackPath) {
+    const current = await runGit(fallbackPath, ["branch", "--show-current"]);
+    if (current.exitCode === 0 && String(current.stdout).trim()) return String(current.stdout).trim();
+  }
+  return null;
+}
+
 /** The worktree path of a ticket, from its environment or the environment of its linked threads. */
 export async function ticketWorktree(ticket) {
   const ids = [];

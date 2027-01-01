@@ -50,7 +50,7 @@ the `openUrl` power (opens links in your browser).
 | Handoff | Ask a thread for a handoff. Start the next thread from the handoff. A handoff carries a machine-written **Authoritative State** checked against SQLite and git; the prior reply is fenced as untrusted prose. |
 | Supervisor | Project modes `manual`, `supervised` and `auto`; `kg kanban brief --json` returns one snapshot with quiet ticks and decision-first escalations, and `kg kanban brief --ticket <ref> --json` returns a scoped ticket neighborhood. |
 | Reconciler | Opt-in `kg kanban rules --reconcile on` lets `auto` mode advance ready tickets deterministically with bounded fix rounds and WIP/footprint admission; exceptions wake the supervisor with `kg kanban brief --ticket <ref> --json`. |
-| Gates | Four configurable transition gates: ticket shape, clean worktree and unproven completion, max fix rounds, and review verdict. Gates are per project through `kg kanban rules`. |
+| Gates | Configurable transition gates: ticket shape, clean worktree and unproven completion, max fix rounds, review verdict, and optional `pr-linked` / `ci-green` checks. Gates are per project through `kg kanban rules`. |
 | Reviewer threads | Threads tagged `reviewer` (or started with the review persona or `--role reviewer`) may read, comment and post verdicts, but cannot move Done, move In progress to Backlog, edit or delete tickets, archive threads, or change rules or mode. |
 | History | Each ticket keeps its comments, blockers, sub-tickets and stage history. |
 | Stacks | Tickets link to pull requests and stack parents; stable patch-id verdicts survive restacks, and `kg kanban stack status` reports the verified ceiling. |
@@ -95,11 +95,13 @@ Stage rules: Done is locked, so new work is a `ticket followup` in Backlog with 
 
 Handoff statuses are persisted as `idle`, `requested`, `collecting`, `spawning`, `verifying`, `awaiting-archive`, `done` and `failed`. Effects such as settle steps, successor spawn and child reparenting are keyed in the SQLite `effect_ledger` so a crash can retry safely. A per-ticket handoff rollover cap (default 3) and a shared token budget (`budget_tokens`) stop runaway loops; a blocked reason marks the ticket **Needs you**.
 
-Default gates are `backlog->in-progress`: `ticket-shape`; `in-progress->review`: `clean-worktree`, `unproven-completion`; `review->in-progress`: `max-fix-rounds`; `review->done`: `review-verdict`, `unproven-completion`, `acceptance-criteria-complete`. A transition may also include a `command` gate (run without a shell through the plugin's allowed programs) or a `receipt` gate, which is off unless configured:
+Default gates are `backlog->in-progress`: `ticket-shape`; `in-progress->review`: `clean-worktree`, `unproven-completion`; `review->in-progress`: `max-fix-rounds`; `review->done`: `review-verdict`, `unproven-completion`, `acceptance-criteria-complete`. Optional `pr-linked` (In progress to Review: verifies a linked or branch-matched pull request) and `ci-green` (Review to Done: verifies the linked pull request has no failed or pending checks) gates are off unless configured. A transition may also include a `command` gate (run without a shell through the plugin's allowed programs) or a `receipt` gate:
 
 ```json
-{"in-progress->review":["clean-worktree",{"type":"receipt","path":".git/checks.json","baseBranch":"origin/main"}]}
+{"in-progress->review":["clean-worktree","pr-linked"],"review->done":["review-verdict","ci-green",{"type":"receipt","path":".git/checks.json","baseBranch":"origin/main"}]}
 ```
+
+Moving a ticket from In progress to Review automatically links a pull request whose head branch matches the ticket's local worktree branch (or `kanban/<number>`) and persists `pr_number`, so the link survives thread archival.
 
 The receipt JSON must contain `base_sha`, `head_sha` and `status: "PASSED"`, matching the worktree HEAD and the merge-base. Receipt and command paths never leave the repository. Context rollover thresholds default to warn `0.35`, turn end `0.50`, hard `0.70`, with a `24000` token reserve for `after-prefix` scope; override them per project with `kg kanban rules` or per role (`supervisor`, `backlog`, `implementer`, `reviewer`). Per-project role profiles set `{ program, link, options }` for thread starts and rollover successors; `kg kanban rules --json` and `kg kanban brief --json` include them as `roleProfiles`. When a profile omits `program`, the default program setting is used.
 
