@@ -180,10 +180,13 @@ test("ticket menu keyboard navigation moves a ticket", async (t) => {
   const { root, document, window, actions } = await mountBoard(t, boardState());
   const trigger = document.getElementById("card-menu:tkt_1");
   assert.ok(trigger);
+  const press = (key) => document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
   trigger.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-  assert.equal(document.activeElement?.textContent, "Open");
-  document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-  assert.equal(document.activeElement?.textContent, "Move to In progress");
+  assert.equal(document.activeElement?.textContent, "In progress");
+  press("ArrowRight");
+  assert.equal(document.activeElement?.textContent, "Review");
+  press("ArrowLeft");
+  assert.equal(document.activeElement?.textContent, "In progress");
   /** @type {HTMLElement} */ (document.activeElement).click();
   await flush();
   assert.equal(actions.at(-1).name, "finishMove");
@@ -191,6 +194,37 @@ test("ticket menu keyboard navigation moves a ticket", async (t) => {
   assert.equal(actions.at(-1).payload.stage, "in-progress");
   assert.equal(query(root, '[data-menu-key="ticket-menu:tkt_1"]'), null);
   assert.equal(document.activeElement?.id, "ticket:tkt_1");
+});
+
+test("card menu uses one stage pill row, grouped hairline actions and a danger delete", async (t) => {
+  let id;
+  const initial = await realBoardState(async (projectId) => {
+    id = (await store.createTicket({ projectId, title: "Grouped menu", kind: "task" })).id;
+  });
+  const { document } = await mountBoard(t, initial);
+  document.getElementById(`card-menu:${id}`)?.click();
+  const menu = query(document, ".kagan-menu.card-menu");
+  assert.ok(menu);
+  const strip = query(menu, ".menu-stage-strip");
+  assert.ok(strip);
+  const pills = queryAll(strip, ".menu-stage-pill");
+  assert.deepEqual(pills.map((pill) => [pill.dataset.stage, pill.textContent]), [
+    ["in-progress", "In progress"],
+    ["review", "Review"],
+    ["done", "Done"],
+  ]);
+  const labels = [...menu.querySelectorAll(".kagan-menu-item")].map((node) => node.textContent);
+  for (const expected of ["In progress", "Review", "Done", "Open", "Start thread…", "Move to top", "Won't do", "Delete ticket…"]) {
+    assert.ok(labels.includes(expected), `${expected} is in ${labels.join(", ")}`);
+  }
+  for (const removed of ["Bottom of Backlog", "Rank above…", "Rank below…", "Set parent…"]) {
+    assert.equal(labels.includes(removed), false, `${removed} is gone from the card menu`);
+  }
+  assert.equal([...menu.querySelectorAll(".menu-separator")].length, 2);
+  const remove = queryAll(menu, ".kagan-menu-item").find((node) => node.textContent === "Delete ticket…");
+  assert.ok(remove?.classList.contains("menu-item-danger"));
+  assert.equal(remove?.dataset.tone, "danger");
+  assert.equal(query(menu, ".menu-filter"), null);
 });
 
 function listState({ collapsed = [], onlyNeeds = false, extraThreads = [], replyPinned = false } = {}) {
@@ -714,7 +748,7 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
   const { document, window, actions } = await mountBoard(t, initial);
 
   document.getElementById(`card-menu:${story.id}`)?.click();
-  const move = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Move to In progress");
+  const move = [...queryAll(document, ".menu-stage-pill")].find((node) => node.dataset.stage === "in-progress");
   assert.ok(move);
   move.click();
   await flush();
@@ -740,7 +774,7 @@ test("a compact board moves a ready story, a bug, an agent's pending move and a 
   assert.equal(actions.at(-1)?.payload.stage, "in-progress");
 
   document.getElementById(`card-menu:${done.id}`)?.click();
-  const reopen = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Move to In progress");
+  const reopen = [...queryAll(document, ".menu-stage-pill")].find((node) => node.dataset.stage === "in-progress");
   reopen?.click();
   await flush();
   assert.equal(actions.some((action) => action.name === "finishMove" && action.payload.id === done.id), false, "Done is locked");
@@ -984,7 +1018,7 @@ test("Move to Done asks for a thread moved to another project, running or idle",
   const { document, window, actions } = await mountBoard(t, initial);
   for (const ticket of [running, idle]) {
     document.getElementById(`card-menu:${ticket.id}`)?.click();
-    const item = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Move to Done");
+    const item = [...queryAll(document, ".menu-stage-pill")].find((node) => node.dataset.stage === "done");
     assert.ok(item, `Move to Done for ${ticket.title}`);
     item.click();
     await flush();
@@ -1139,7 +1173,7 @@ test("a card menu action keeps focus on the card where it now is", async (t) => 
   });
   const { document } = await mountBoard(t, initial);
   document.getElementById(`card-menu:${id}`)?.click();
-  const top = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Top of Backlog");
+  const top = [...queryAll(document, ".kagan-menu-item")].find((node) => node.textContent === "Move to top");
   top?.click();
   await flush();
   assert.equal(document.activeElement?.id, `ticket:${id}`);
@@ -1166,7 +1200,7 @@ test("a dialog opened from a menu holds the keyboard, and Escape closes it", asy
     await store.attach(id, "thr_dialogs");
   });
   const { document, window } = await mountBoard(t, initial);
-  for (const label of ["Move to Done", "Set parent…", "Delete ticket…"]) {
+  for (const label of ["Done", "Won't do", "Delete ticket…"]) {
     document.getElementById(`card-menu:${id}`)?.click();
     const item = menuItem(document, label);
     assert.ok(item, `${label} is in ${[...queryAll(document, ".kagan-menu-item")].map((node) => node.textContent).join(", ")}`);
