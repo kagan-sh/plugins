@@ -69,3 +69,94 @@ test("an auto-linked remote is linked once and a manual unlink is respected", as
   host.state.values.autoLinkRemote = false;
   processHost.state.handler = null;
 });
+
+test("matchTicketPull matches by prNumber, head branch, or ticket reference deterministically", () => {
+  const pulls = [
+    {
+      repo: "owner/repo", number: 401, title: "Old closed PR", url: "https://github.com/owner/repo/pull/401",
+      state: "CLOSED", isDraft: false, headRefName: "kanban/12", body: "", updatedAt: 100, mergedAt: null,
+      reviewDecision: "", checks: { total: 0, passed: 0, pending: 0, failed: 0, skipped: 0, items: [] },
+    },
+    {
+      repo: "owner/repo", number: 402, title: "Active PR", url: "https://github.com/owner/repo/pull/402",
+      state: "OPEN", isDraft: false, headRefName: "kanban/12-pr-ci", body: "", updatedAt: 200, mergedAt: null,
+      reviewDecision: "", checks: { total: 0, passed: 0, pending: 0, failed: 0, skipped: 0, items: [] },
+    },
+    {
+      repo: "owner/repo", number: 465, title: "Explicit PR", url: "https://github.com/owner/repo/pull/465",
+      state: "OPEN", isDraft: true, headRefName: "feat/other", body: "Implements ticket #99 (tkt_abc_123)", updatedAt: 300, mergedAt: null,
+      reviewDecision: "", checks: { total: 0, passed: 0, pending: 0, failed: 0, skipped: 0, items: [] },
+    },
+  ];
+  // Explicit prNumber wins over branch match.
+  assert.equal(github.matchTicketPull({ id: "tkt_1", number: 12, prNumber: 465 }, pulls)?.number, 465);
+  // Branch match prefers OPEN over CLOSED.
+  assert.equal(github.matchTicketPull({ id: "tkt_1", number: 12, prNumber: null }, pulls)?.number, 402);
+  // Ticket ID or ticket #N reference matches when branch does not.
+  assert.equal(github.matchTicketPull({ id: "tkt_abc_123", number: 5, prNumber: null }, pulls)?.number, 465);
+  assert.equal(github.matchTicketPull({ id: "tkt_other", number: 99, prNumber: null }, pulls)?.number, 465);
+  // No false match on partial ticket number (#9 vs #99).
+  assert.equal(github.matchTicketPull({ id: "tkt_other", number: 9, prNumber: null }, pulls), null);
+});
+
+test("project PR cache refreshes in background, touches store on change, and falls back safely on gh errors", async (t) => {
+  const projectId = await project();
+  t.after(() => {
+    github.clearProjectPullCache(projectId);
+    processHost.state.handler = null;
+  });
+
+  // Safe failure fallback when gh is unavailable/unauthenticated.
+  processHost.state.handler = () => ({ exitCode: 1, stdout: "", stderr: "gh auth required" });
+  const beforeFail = store.currentGeneration();
+  const initial = github.getCachedProjectPulls(projectId, ["owner/repo"]);
+  assert.deepEqual(initial, [], "returns empty array synchronously without blocking");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(store.currentGeneration(), beforeFail, "failed gh read does not churn store");
+
+  // Clear and seed a successful pending check rollup.
+  github.clearProjectPullCache(projectId);
+  processHost.state.handler = () => ({
+    exitCode: 0,
+    stdout: JSON.stringify([{
+      number: 465,
+      title: "Add CI progress",
+      url: "https://github.com/owner/repo/pull/465",
+      state: "OPEN",
+      isDraft: false,
+      headRefName: "kanban/23",
+      body: "",
+      updatedAt: "2027-01-01T12:00:00Z",
+      mergedAt: null,
+      reviewDecision: "",
+      statusCheckRollup: [
+        { name: "typecheck", conclusion: "SUCCESS" },
+        { name: "unit", conclusion: "SUCCESS" },
+        { name: "e2e", status: "IN_PROGRESS", conclusion: "" },
+      ],
+    }]),
+    stderr: "",
+  });
+
+  const beforeRefresh = store.currentGeneration();
+  const refreshed = await github.refreshProjectPulls(projectId, ["owner/repo"], { pendingRefreshMs: 60_000 });
+  assert.equal(refreshed.length, 1);
+  assert.equal(refreshed[0].number, 465);
+  assert.deepEqual(refreshed[0].checks, {
+    total: 3,
+    passed: 2,
+    pending: 1,
+    failed: 0,
+    skipped: 0,
+    items: [
+      { name: "typecheck", state: "passed" },
+      { name: "unit", state: "passed" },
+      { name: "e2e", state: "pending" },
+    ],
+  });
+  assert.equal(store.currentGeneration(), beforeRefresh + 1, "changed PR rollup calls store.touch()");
+
+  // Identical subsequent refresh does not call store.touch() again.
+  await github.refreshProjectPulls(projectId, ["owner/repo"], { pendingRefreshMs: 60_000 });
+  assert.equal(store.currentGeneration(), beforeRefresh + 1, "unchanged PR rollup does not churn store");
+});

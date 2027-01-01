@@ -46,7 +46,7 @@ function ticket(id, number, extra = {}) {
   return {
     id, projectId: "prj_1", number, title: `Ticket ${number}`, stage: "backlog", description: "",
     kind: "task", resolution: "done", proposed: false, pendingStage: null, parentId: null,
-    issue: null, handoff: null, threads: [], links: [], archivedByDone: [], blockedBy: [], blocks: [],
+    issue: null, pr: null, handoff: null, threads: [], links: [], archivedByDone: [], blockedBy: [], blocks: [],
     rank: number, createdAt: 1, updatedAt: 1, stageAt: 1, ...extra,
   };
 }
@@ -1946,4 +1946,155 @@ test("modal form and inline repo row CSS keep columns fixed and prevent button t
   assert.match(boardCss, /\.form-card \.form-inline-row input\[type="text"\]\s*\{[^}]*flex:\s*1 1 0;[^}]*min-width:\s*0;[^}]*width:\s*auto;/);
   assert.match(boardCss, /\.form-card \.form-inline-row \.kagan-button\s*\{[^}]*flex:\s*none;[^}]*flex-shrink:\s*0;/);
   assert.match(boardCss, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*\.board-form-backdrop\.modal-enter/);
+});
+
+test("cards render minimal PR & CI strip, hairline progress bar when pending, and update via cardSignature", async (t) => {
+  const pendingTicket = ticket("tkt_pr_pending", 10, {
+    title: "Pending CI",
+    stage: "in-progress",
+    pr: {
+      number: 465,
+      title: "Add CI progress bar",
+      url: "https://github.com/kagan-sh/plugins/pull/465",
+      state: "OPEN",
+      isDraft: false,
+      checks: { total: 22, passed: 18, pending: 4, failed: 0, skipped: 0, pendingNames: ["e2e", "macos"], failedNames: [] },
+    },
+  });
+  const passingTicket = ticket("tkt_pr_pass", 11, {
+    title: "Passing CI",
+    stage: "review",
+    pr: {
+      number: 466,
+      title: "Clean refactor",
+      url: "https://github.com/kagan-sh/plugins/pull/466",
+      state: "OPEN",
+      isDraft: false,
+      checks: { total: 8, passed: 8, pending: 0, failed: 0, skipped: 0, pendingNames: [], failedNames: [] },
+    },
+  });
+  const failingTicket = ticket("tkt_pr_fail", 12, {
+    title: "Failing CI",
+    stage: "review",
+    pr: {
+      number: 467,
+      title: "Broken lint",
+      url: "https://github.com/kagan-sh/plugins/pull/467",
+      state: "OPEN",
+      isDraft: true,
+      checks: { total: 10, passed: 7, pending: 2, failed: 1, skipped: 0, pendingNames: ["build"], failedNames: ["lint"] },
+    },
+  });
+  const plainTicket = ticket("tkt_no_pr", 13, { title: "No PR", stage: "backlog", pr: null });
+
+  const initial = boardState({
+    data: { tickets: [pendingTicket, passingTicket, failingTicket, plainTicket], loose: [] },
+  });
+  const { root, document, window, actions } = await mountBoard(t, initial);
+
+  // Pending card: clickable PR link, 18/22 checks, tooltip, and 2px hairline progress bar.
+  const pendingCard = query(root, '[data-ticket-id="tkt_pr_pending"]');
+  assert.ok(pendingCard);
+  const pendingStrip = query(pendingCard, ".card-pr");
+  assert.ok(pendingStrip);
+  assert.equal(query(pendingStrip, ".card-pr-number")?.textContent, "PR #465");
+  assert.equal(query(pendingStrip, ".card-pr-summary")?.textContent, "18/22 checks");
+  assert.match(pendingStrip.title, /Pending: e2e, macos/);
+  const bar = query(pendingStrip, ".card-pr-progress");
+  assert.ok(bar);
+  assert.equal(bar.getAttribute("role"), "progressbar");
+  assert.equal(bar.getAttribute("aria-valuenow"), "18");
+  assert.equal(bar.getAttribute("aria-valuemax"), "22");
+  const fill = query(bar, ".card-pr-progress-fill");
+  assert.equal(fill?.style.width, "82%");
+
+  // Clicking the PR link opens the PR URL instead of opening the ticket.
+  document.getElementById("card-pr:tkt_pr_pending")?.click();
+  await flush();
+  assert.equal(actions.at(-1)?.name, "openUrl");
+  assert.equal(actions.at(-1)?.payload.url, "https://github.com/kagan-sh/plugins/pull/465");
+
+  // Passing card: "Checks passed", no pending progress bar.
+  const passingCard = query(root, '[data-ticket-id="tkt_pr_pass"]');
+  assert.equal(query(passingCard, ".card-pr-summary")?.textContent, "Checks passed");
+  assert.equal(query(passingCard, ".card-pr-progress"), null);
+
+  // Failing + pending card: failed tone on both status and progress bar, failed check in tooltip.
+  const failingCard = query(root, '[data-ticket-id="tkt_pr_fail"]');
+  assert.equal(query(failingCard, ".card-pr-status")?.dataset.tone, "failed");
+  assert.equal(query(failingCard, ".card-pr-summary")?.textContent, "8/10 · 1 failed");
+  assert.equal(query(failingCard, ".card-pr-progress")?.dataset.tone, "failed");
+  assert.match(query(failingCard, ".card-pr")?.title ?? "", /Failed: lint/);
+
+  // Card without PR renders no PR strip.
+  assert.equal(query(root, '[data-ticket-id="tkt_no_pr"] .card-pr'), null);
+
+  // Updating CI counts via state push rebuilds only the changed card (cardSignature includes PR).
+  const next = boardState({
+    rev: 2,
+    data: {
+      tickets: [
+        {
+          ...pendingTicket,
+          pr: {
+            ...pendingTicket.pr,
+            checks: { total: 22, passed: 22, pending: 0, failed: 0, skipped: 0, pendingNames: [], failedNames: [] },
+          },
+        },
+        passingTicket,
+        failingTicket,
+        plainTicket,
+      ],
+      loose: [],
+    },
+  });
+  window.dispatchEvent(new window.CustomEvent("kagan", { detail: { type: "state", state: next } }));
+  const updatedPending = query(root, '[data-ticket-id="tkt_pr_pending"]');
+  assert.notEqual(updatedPending, pendingCard, "changed CI counts rebuild the card");
+  assert.equal(query(updatedPending, ".card-pr-summary")?.textContent, "Checks passed");
+  assert.equal(query(updatedPending, ".card-pr-progress"), null);
+  assert.equal(query(root, '[data-ticket-id="tkt_pr_pass"]'), passingCard, "unchanged PR card keeps its DOM node");
+});
+
+test("ticket detail view surfaces clickable PR link and ordered per-check breakdown", async (t) => {
+  const detail = {
+    ...ticket("tkt_1", 1, { title: "One", stage: "review", description: "Body", threads: [] }),
+    pr: {
+      repo: "kagan-sh/plugins",
+      number: 465,
+      title: "Add CI progress bar",
+      url: "https://github.com/kagan-sh/plugins/pull/465",
+      state: "OPEN",
+      isDraft: false,
+      checks: {
+        total: 4,
+        passed: 1,
+        pending: 1,
+        failed: 1,
+        skipped: 1,
+        items: [
+          { name: "typecheck", state: "passed" },
+          { name: "docs", state: "skipped" },
+          { name: "e2e", state: "pending" },
+          { name: "lint", state: "failed" },
+        ],
+      },
+    },
+    comments: [], stageHistory: [], handoffSources: [], acceptanceCriteria: null, startProblem: null,
+    daysInStage: null, ageWarnDays: 14, titleWarning: null, wip: null, backlogRank: null,
+    parent: null, subTickets: [], blocks: [], archivedByDone: [], links: [], handoff: null,
+  };
+  const { root, document, actions } = await mountBoard(t, boardState({ ticketId: "tkt_1", ticket: detail }));
+  const link = document.getElementById("ticket-pr-link");
+  assert.ok(link);
+  assert.match(link.textContent ?? "", /PR #465/);
+  link.click();
+  await flush();
+  assert.equal(actions.at(-1)?.name, "openUrl");
+  assert.equal(actions.at(-1)?.payload.url, "https://github.com/kagan-sh/plugins/pull/465");
+
+  // Ordered: failed -> pending -> passed -> skipped.
+  const rows = queryAll(root, ".ticket-pr-check").map((node) => `${node.dataset.state}:${node.querySelector(".ticket-pr-check-name")?.textContent}`);
+  assert.deepEqual(rows, ["failed:lint", "pending:e2e", "passed:typecheck", "skipped:docs"]);
+  assert.ok(query(root, ".ticket-pr-surface .card-pr-progress"));
 });

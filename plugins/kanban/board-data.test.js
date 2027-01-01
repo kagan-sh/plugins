@@ -296,3 +296,88 @@ test("board and detail seed and expose true turn busy state for active ACP threa
   const afterEnd = await boardData.board([projectId], { compact: true });
   assert.equal(afterEnd.tickets.find((item) => item.id === workingTicket.id)?.threads[0]?.busy, false);
 });
+
+test("board exposes compact PR status and detail exposes full CI check items without blocking", async (t) => {
+  const github = await import("./github.js");
+  const processHost = await import("./test/support/kagan-process.js");
+  const { run } = await import("kagan/database");
+  const projectId = await project();
+  await store.linkRepo(projectId, "kagan-sh/plugins");
+  const ticketWithPr = await store.createTicket({ projectId, title: "CI bar", kind: "task", stage: "in-progress" });
+  const ticketByBranch = await store.createTicket({ projectId, title: "Branch match", kind: "task", stage: "review" });
+  await run("UPDATE ticket SET pr_number = ? WHERE id = ?", [465, ticketWithPr.id]);
+
+  t.after(() => {
+    github.clearProjectPullCache(projectId);
+    processHost.state.handler = null;
+  });
+
+  processHost.state.handler = () => ({
+    exitCode: 0,
+    stdout: JSON.stringify([
+      {
+        number: 465,
+        title: "Show PR CI progress",
+        url: "https://github.com/kagan-sh/plugins/pull/465",
+        state: "OPEN",
+        isDraft: false,
+        headRefName: "feat/ci-progress",
+        body: "",
+        updatedAt: "2027-01-01T12:00:00Z",
+        mergedAt: null,
+        reviewDecision: "",
+        statusCheckRollup: [
+          { name: "typecheck", conclusion: "SUCCESS" },
+          { name: "lint", conclusion: "FAILURE" },
+          { name: "e2e", status: "IN_PROGRESS", conclusion: "" },
+        ],
+      },
+      {
+        number: 466,
+        title: "Clean branch PR",
+        url: "https://github.com/kagan-sh/plugins/pull/466",
+        state: "OPEN",
+        isDraft: true,
+        headRefName: `kanban/${ticketByBranch.number}`,
+        body: "",
+        updatedAt: "2027-01-01T12:05:00Z",
+        mergedAt: null,
+        reviewDecision: "",
+        statusCheckRollup: [
+          { name: "unit", conclusion: "SUCCESS" },
+          { name: "build", conclusion: "SUCCESS" },
+        ],
+      },
+    ]),
+    stderr: "",
+  });
+
+  // Prime cache via background refresh, then verify compact board() vs full detail().
+  await github.refreshProjectPulls(projectId, ["kagan-sh/plugins"], { pendingRefreshMs: 60_000 });
+  const compact = await boardData.board([projectId], { compact: true });
+  /** @type {any} */
+  const card1 = compact.tickets.find((item) => item.id === ticketWithPr.id);
+  /** @type {any} */
+  const card2 = compact.tickets.find((item) => item.id === ticketByBranch.id);
+  assert.equal(card1.pr?.number, 465);
+  assert.equal(card1.pr?.url, "https://github.com/kagan-sh/plugins/pull/465");
+  assert.equal(card1.pr?.checks.total, 3);
+  assert.equal(card1.pr?.checks.passed, 1);
+  assert.equal(card1.pr?.checks.failed, 1);
+  assert.equal(card1.pr?.checks.pending, 1);
+  assert.deepEqual(card1.pr?.checks.failedNames, ["lint"]);
+  assert.deepEqual(card1.pr?.checks.pendingNames, ["e2e"]);
+  assert.equal(card1.pr?.checks.items, undefined, "compact board omits full check items list");
+
+  assert.equal(card2.pr?.number, 466);
+  assert.equal(card2.pr?.isDraft, true);
+  assert.equal(card2.pr?.checks.passed, 2);
+
+  const det = await boardData.detail(ticketWithPr.id);
+  assert.equal(det.pr?.number, 465);
+  assert.deepEqual(det.pr?.checks.items, [
+    { name: "typecheck", state: "passed" },
+    { name: "lint", state: "failed" },
+    { name: "e2e", state: "pending" },
+  ]);
+});

@@ -4,8 +4,8 @@ import { KINDS, USER_STORY_WARNING, kindWord, looksLikeUserStory, startProblem }
 import { TITLES, commentWhen, criteriaLine, descriptionPreview, linkChoices, threadDisplayStatus, threadStatusLine } from "../model.js";
 import { HANDING_OFF, STATUS_WORD, commentAuthor, stamp, statusWord } from "../view-model.js";
 import { ago, threadTree } from "../ui-model.js";
-import { button, el, menuControl, statusMark, textButton, tiny, warning } from "./dom.js";
-import { renderHandoffState, renderPendingMove, ticketMenuItems } from "./cards-view.js";
+import { button, el, menuControl, statusMark, svgIcon, textButton, tiny, warning } from "./dom.js";
+import { prStatusSummary, renderHandoffState, renderPendingMove, ticketMenuItems } from "./cards-view.js";
 import { renderForm } from "./forms-view.js";
 import { markdownView } from "./markdown.js";
 
@@ -148,6 +148,8 @@ function renderOverview(ctx, t) {
   if (ui.form && ui.form.kind === "edit") body.append(renderForm(ctx));
   else body.append(renderDescription(ctx, t));
   if (ui.form && ui.form.kind !== "edit" && ui.form.kind !== "attach") body.append(renderForm(ctx));
+  const pull = renderPullRequest(ctx, t);
+  if (pull) body.append(pull);
   const relationships = renderRelationships(ctx, t);
   if (relationships) body.append(relationships);
   body.append(renderThreads(ctx, t));
@@ -235,6 +237,78 @@ function linkedTicket(ctx, ticket, openId, unlinkId, unlinkTip, unlink) {
     row.append(textButton({ id: unlinkId, label: "Remove", title: unlinkTip, onClick: unlink }));
   }
   return row;
+}
+
+const CHECK_ORDER = { failed: 0, pending: 1, passed: 2, skipped: 3 };
+
+/** @param {any} ctx @param {any} t */
+function renderPullRequest(ctx, t) {
+  const pr = t.pr;
+  if (!pr) return null;
+  const info = prStatusSummary(pr);
+  const section = el("div", "ticket-surface ticket-pr-surface stack");
+  const head = el("div", "row");
+  head.append(el("div", "section-heading", "Pull request"), el("span", "spacer"));
+  const status = el("span", "card-pr-status");
+  status.dataset.tone = info.tone;
+  status.title = info.tooltip;
+  const dot = el("span", "card-pr-dot");
+  dot.setAttribute("aria-hidden", "true");
+  status.append(dot, el("span", "card-pr-summary", info.text));
+  head.append(status);
+  section.append(head);
+
+  const linkRow = el("div", "row ticket-pr-row");
+  const link = el("button", "kagan-button text-action ticket-pr-link grow truncate");
+  link.type = "button";
+  link.id = "ticket-pr-link";
+  link.title = `${pr.repo ? `${pr.repo}#${pr.number}` : `PR #${pr.number}`}${pr.title ? ` ${pr.title}` : ""}`;
+  link.append(
+    svgIcon("git-pr", "card-pr-icon"),
+    el("span", "ticket-pr-number", `PR #${pr.number}`),
+    ...(pr.title ? [el("span", "ticket-pr-title truncate", pr.title)] : []),
+  );
+  link.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (pr.url) ctx.openUrl(pr.url);
+  });
+  linkRow.append(link);
+  const stateLabel = pr.isDraft ? "Draft" : pr.state === "MERGED" ? "Merged" : pr.state === "CLOSED" ? "Closed" : "Open";
+  linkRow.append(tiny(stateLabel));
+  section.append(linkRow);
+
+  if (info.pending > 0 && info.total > 0) {
+    const bar = el("div", "card-pr-progress");
+    bar.dataset.tone = info.tone;
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", String(info.total));
+    bar.setAttribute("aria-valuenow", String(info.completed));
+    bar.setAttribute("aria-label", `CI checks: ${info.text}`);
+    const fill = el("div", "card-pr-progress-fill");
+    fill.style.width = `${info.percent}%`;
+    bar.append(fill);
+    section.append(bar);
+  }
+
+  const items = Array.isArray(pr.checks?.items) ? [...pr.checks.items] : [];
+  if (items.length) {
+    items.sort((a, b) => (CHECK_ORDER[a.state] ?? 4) - (CHECK_ORDER[b.state] ?? 4) || String(a.name).localeCompare(String(b.name)));
+    const list = el("div", "ticket-pr-checks");
+    for (const item of items) {
+      const row = el("div", "ticket-pr-check");
+      row.dataset.state = String(item.state);
+      const mark = el("span", "ticket-pr-check-dot");
+      mark.setAttribute("aria-hidden", "true");
+      const name = el("span", "ticket-pr-check-name truncate", String(item.name));
+      name.title = String(item.name);
+      const state = el("span", "ticket-pr-check-state", String(item.state));
+      row.append(mark, name, state);
+      list.append(row);
+    }
+    section.append(list);
+  }
+  return section;
 }
 
 /** @param {any} ctx @param {any} t */

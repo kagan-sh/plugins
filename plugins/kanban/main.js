@@ -15,6 +15,7 @@ import * as listWeb from "./web-list.js";
 import * as supervisorWake from "./supervisor-wake.js";
 import * as autoMode from "./auto-mode.js";
 import * as reconciler from "./reconciler.js";
+import * as github from "./github.js";
 import { normalizeEventType } from "./events.js";
 
 /** A thread a ticket's thread started joins that ticket, unless it is already on another. */
@@ -55,7 +56,10 @@ function settleFail(id, message) {
 
 async function evaluateForThread(threadId) {
   const ticket = await store.ticketOfThread(threadId).catch(() => null);
-  if (ticket) await rollover.evaluateRollover(ticket.id, threadId);
+  if (ticket) {
+    await rollover.evaluateRollover(ticket.id, threadId);
+    github.invalidateProjectPulls(ticket.projectId);
+  }
   const projects = await mode.projectsWithSupervisor(threadId).catch(() => []);
   for (const projectId of projects) {
     await rollover.evaluateSupervisorRollover(projectId, threadId);
@@ -96,6 +100,7 @@ async function handleEventInner(job) {
       if (panelId) {
         boardWeb.onPanelClosed(String(panelId));
         listWeb.onPanelClosed(String(panelId));
+        if (String(panelId) === "board") github.stopPullPolling();
       }
       return;
     }

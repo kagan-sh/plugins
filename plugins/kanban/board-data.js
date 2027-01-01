@@ -8,6 +8,7 @@ import { boardRules, handoffRecord, readThread, ready, ticket, ticketRow } from 
 import { pruneFacts, ticketFacts } from "./ticket-facts.js";
 import * as mode from "./mode.js";
 import * as busy from "./busy.js";
+import * as github from "./github.js";
 import { foldThreadChat, supervisorLiveState } from "./ui-model.js";
 
 const THREAD_FIELDS = ["id", "projectId", "title", "status", "pinned", "lastReadAt", "latestAttentionAt", "updatedAt", "agent", "indicator", "indicatorLabel"];
@@ -71,7 +72,24 @@ export async function board(projectIds, options = {}) {
   await ready();
   const unique = [...new Set(projectIds.filter(Boolean))];
   if (!unique.length) return { tickets: [], loose: [] };
-  const rows = await query(`SELECT * FROM ticket WHERE project_id IN (${marks(unique.length)})`, unique);
+  const [rows, repoRows] = await Promise.all([
+    query(`SELECT * FROM ticket WHERE project_id IN (${marks(unique.length)})`, unique),
+    query(`SELECT project_id, repo FROM linked_repo WHERE project_id IN (${marks(unique.length)}) ORDER BY repo`, unique),
+  ]);
+  /** @type {Map<string, string[]>} */
+  const reposByProject = new Map();
+  for (const row of repoRows) {
+    const projectId = String(row.project_id);
+    const list = reposByProject.get(projectId);
+    if (list) list.push(String(row.repo));
+    else reposByProject.set(projectId, [String(row.repo)]);
+  }
+  /** @type {Map<string, import("./github.js").ProjectPull[]>} */
+  const pullsByProject = new Map();
+  for (const projectId of unique) {
+    const repos = reposByProject.get(projectId);
+    if (repos?.length) pullsByProject.set(projectId, github.getCachedProjectPulls(projectId, repos));
+  }
   const ids = rows.map(row => String(row.id));
   const ticketMarks = marks(ids.length);
   const [links, handoffs, sourceRows, blocks] = ids.length
@@ -135,6 +153,7 @@ export async function board(projectIds, options = {}) {
     const job = handoffByTicket.get(t.id);
     const threadsUnknown = own.some((link) => unknownIds.has(String(link.thread_id)));
     const facts = ticketFacts(row, { criteria: compact && !t.proposed, start: !t.proposed && t.stage === "backlog" });
+    const matchedPr = github.matchTicketPull(t, pullsByProject.get(t.projectId) ?? []);
     if (compact) {
       const archivedMarks = own
         .filter((link) => Number(link.archived_by_done) === 1 && !threadById.has(String(link.thread_id)))
@@ -142,6 +161,7 @@ export async function board(projectIds, options = {}) {
       const item = {
         id: t.id, projectId: t.projectId, number: t.number, title: t.title, stage: t.stage,
         proposed: t.proposed, pendingStage: t.pendingStage, parentId: t.parentId, issue: t.issue,
+        prNumber: t.prNumber, pr: matchedPr ? github.compactPull(matchedPr) : null,
         kind: t.kind, resolution: t.resolution, stageAt: t.stageAt, rank: t.rank, updatedAt, gates: t.gates, footprints: t.footprints,
         fixRounds: t.fixRounds, handoffRollovers: t.handoffRollovers, maxFixRounds: t.maxFixRounds, maxHandoffRollovers: t.maxHandoffRollovers,
         tokensUsed: t.tokensUsed, budgetTokens: t.budgetTokens, budgetLimited: t.budgetLimited, blockedReason: t.blockedReason,
@@ -158,6 +178,7 @@ export async function board(projectIds, options = {}) {
     }
     const item = {
       ...t, threads: live, archivedByDone, threadsUnknown,
+      pr: matchedPr ? github.detailPull(matchedPr) : null,
       links: own.map((link) => ({ threadId: String(link.thread_id), persona: link.persona, role: link.role == null ? "writer" : String(link.role) })),
       handoff: handoffOf(job, sourcesByTicket.get(t.id) ?? []),
       startProblem: facts.startProblem,
@@ -196,7 +217,7 @@ export async function board(projectIds, options = {}) {
 /** @param {string} id */
 export async function detail(id) {
   const own = await ticketRow(id);
-  const [links, handoffs, sourceRows, blockRows, blockedRows, parentRow, childRows, rules] = await Promise.all([
+  const [links, handoffs, sourceRows, blockRows, blockedRows, parentRow, childRows, rules, repoRows] = await Promise.all([
     query("SELECT thread_id, persona, role, archived_by_done, archived_by_transition FROM ticket_thread WHERE ticket_id = ?", [id]),
     query("SELECT * FROM handoff WHERE ticket_id = ?", [id]),
     query("SELECT thread_id, comment_id FROM handoff_source WHERE ticket_id = ?", [id]),
@@ -205,6 +226,7 @@ export async function detail(id) {
     own.parentId ? query("SELECT id, number, title, stage FROM ticket WHERE id = ?", [own.parentId]) : Promise.resolve([]),
     query("SELECT * FROM ticket WHERE parent_id = ? AND project_id = ? ORDER BY number", [id, own.projectId]),
     boardRules(own.projectId),
+    query("SELECT repo FROM linked_repo WHERE project_id = ? ORDER BY repo", [own.projectId]),
   ]);
   const threadById = await liveThreads([own.projectId]);
   const markedByTransition = new Set(links.filter((link) => Number(link.archived_by_transition) === 1).map((link) => String(link.thread_id)));
@@ -259,8 +281,11 @@ export async function detail(id) {
   const parent = parentRow[0] ?? null;
   const days = found.stage === "in-progress" || found.stage === "review" ? daysInStage(found.stageAt) : null;
   const facts = ticketFacts(own, { criteria: true, start: found.stage === "backlog" });
+  const repos = repoRows.map((row) => String(row.repo));
+  const matchedPr = repos.length ? github.matchTicketPull(own, github.getCachedProjectPulls(own.projectId, repos)) : null;
   return {
     ...found,
+    pr: matchedPr ? github.detailPull(matchedPr) : null,
     comments: comments.map(row => ({
       id: String(row.id), body: String(row.body), threadId: row.thread_id == null ? null : String(row.thread_id),
       persona: row.persona == null ? null : String(row.persona), githubLogin: row.github_login == null ? null : String(row.github_login),

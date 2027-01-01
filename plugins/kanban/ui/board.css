@@ -933,6 +933,236 @@ body {
   font-size: var(--text-caption);
 }
 
+/* PR & CI status strip on cards */
+.card-pr {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 7px;
+  margin-top: 1px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 58%, transparent);
+}
+
+.card-pr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.card-pr-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  font-size: var(--text-caption);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ticket-card .card-pr-link {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.card-pr-link:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.card-pr-icon {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  opacity: 0.78;
+}
+
+.card-pr-link:hover .card-pr-icon {
+  opacity: 1;
+}
+
+.card-pr-number {
+  white-space: nowrap;
+}
+
+.card-pr-draft {
+  font-weight: 400;
+  opacity: 0.75;
+}
+
+.card-pr-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin-left: auto;
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.card-pr-status[data-tone="failed"] {
+  color: var(--failed);
+}
+
+.card-pr-status[data-tone="passed"] {
+  color: color-mix(in srgb, var(--working) 82%, var(--muted));
+}
+
+.card-pr-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted);
+}
+
+.card-pr-status[data-tone="pending"] .card-pr-dot {
+  background: var(--working, var(--accent));
+  animation: card-thread-pulse 1.8s ease-in-out infinite;
+}
+
+.card-pr-status[data-tone="failed"] .card-pr-dot {
+  background: var(--failed);
+}
+
+.card-pr-status[data-tone="passed"] .card-pr-dot {
+  background: var(--working);
+}
+
+.card-pr-progress {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--line) 68%, transparent);
+}
+
+.card-pr-progress-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--working, var(--accent));
+  transition: width 260ms ease;
+  overflow: hidden;
+}
+
+.card-pr-progress[data-tone="failed"] .card-pr-progress-fill {
+  background: var(--failed);
+}
+
+.card-pr-progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--bg) 42%, transparent) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: card-pr-shimmer 2.2s ease-in-out infinite;
+}
+
+@keyframes card-pr-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* Ticket detail PR & CI breakdown */
+.ticket-pr-row {
+  min-width: 0;
+}
+
+.ticket-pr-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: var(--text-small);
+}
+
+.ticket-pr-number {
+  flex: none;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.ticket-pr-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.ticket-pr-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ticket-pr-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: var(--text-caption);
+  min-width: 0;
+}
+
+.ticket-pr-check-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted);
+}
+
+.ticket-pr-check[data-state="passed"] .ticket-pr-check-dot {
+  background: var(--working);
+}
+
+.ticket-pr-check[data-state="pending"] .ticket-pr-check-dot {
+  background: var(--accent);
+  animation: card-thread-pulse 1.8s ease-in-out infinite;
+}
+
+.ticket-pr-check[data-state="failed"] .ticket-pr-check-dot {
+  background: var(--failed);
+}
+
+.ticket-pr-check-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.ticket-pr-check[data-state="skipped"] .ticket-pr-check-name {
+  color: var(--muted);
+}
+
+.ticket-pr-check-state {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-pr-check[data-state="failed"] .ticket-pr-check-state {
+  color: var(--failed);
+}
+
 .dimmed {
   opacity: 0.4;
 }
@@ -1358,6 +1588,10 @@ body {
   .card-menu-trigger,
   .card-thread-dot,
   .card-thread-chevron,
+  .card-pr-dot,
+  .card-pr-progress-fill,
+  .card-pr-progress-fill::after,
+  .ticket-pr-check-dot,
   .board-form-backdrop.modal-enter,
   .board-form-backdrop.modal-enter .form-card,
   .form-close {
