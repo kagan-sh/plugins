@@ -9,6 +9,7 @@ import * as gates from "./gates.js";
 import * as effects from "./effects.js";
 import { attention } from "./model.js";
 import { daysInStage, footprintOverlap } from "./rules.js";
+import { collectWorktreeInfo } from "./worktree.js";
 
 function clipWords(text, max) {
   const words = String(text ?? "").trim().split(/\s+/).filter(Boolean);
@@ -236,7 +237,7 @@ export async function ticketBrief(projectId, ref, context = {}) {
     : await store.resolveTicket(String(ref ?? ""), { projectId: projectId ?? context.projectId ?? "", threadId: context.threadId ?? null });
   const id = target.id;
   const project = target.projectId;
-  const [projectMode, rules, parentRows, blockerRows, blockRows, childRows, verdictRows, commentRows, effectRows, handoffRows, sourceRows, linkRows, telemetryRows, gateConfig, wipRows, activeRows] = await Promise.all([
+  const [projectMode, rules, parentRows, blockerRows, blockRows, childRows, verdictRows, commentRows, effectRows, handoffRows, sourceRows, linkRows, telemetryRows, gateConfig, wipRows, activeRows, worktreeInfo] = await Promise.all([
     mode.getMode(project),
     store.boardRules(project),
     target.parentId ? query("SELECT id, number, title, stage, kind FROM ticket WHERE id = ?", [target.parentId]) : Promise.resolve([]),
@@ -253,6 +254,7 @@ export async function ticketBrief(projectId, ref, context = {}) {
     gates.getGates(project, target),
     query("SELECT COUNT(*) AS n FROM ticket WHERE project_id = ? AND stage = 'in-progress'", [project]),
     query("SELECT * FROM ticket WHERE project_id = ? AND stage = 'in-progress' AND footprints_json IS NOT NULL AND footprints_json != ''", [project]),
+    collectWorktreeInfo(target).catch(() => null),
   ]);
   const childIds = childRows.map(row => String(row.id));
   const childBlockRows = childIds.length
@@ -268,6 +270,14 @@ export async function ticketBrief(projectId, ref, context = {}) {
   const subTickets = childRows.map(row => ({ ...refOfTicket(row), blockedBy: childBlocks.get(String(row.id)) ?? [] }));
   const parentRow = parentRows[0] ?? null;
   const parent = parentRow ? refOfTicket(parentRow) : null;
+  const worktree = worktreeInfo?.fromWorktree && worktreeInfo.available
+    ? {
+      path: worktreeInfo.path,
+      branch: worktreeInfo.branch,
+      headSha: worktreeInfo.headSha,
+      dirty: worktreeInfo.dirty,
+    }
+    : null;
   const verdicts = verdictRows.map(row => ({
     id: Number(row.id),
     verdict: String(row.verdict),
@@ -357,6 +367,7 @@ export async function ticketBrief(projectId, ref, context = {}) {
     supervisorThreadId: projectMode.supervisorThreadId,
     rules,
     ticket: target,
+    worktree,
     parent,
     blockedBy: blockerRows.map(refOfTicket),
     blocks: blockRows.map(refOfTicket),

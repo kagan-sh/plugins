@@ -18,6 +18,8 @@ const format = await import("./format.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
 const { eventJob } = await import("./test/support/event-job.js");
+const proc = await import("./test/support/kagan-process.js");
+const { run } = await import("kagan/database");
 const panel = await import("./test/support/kagan-panel.js");
 const webBoard = await import("./web-board.js");
 const { execute } = await import("./cli.js");
@@ -179,6 +181,49 @@ test("a thread started with --role reviewer or personaReview gets the reviewer r
     host.state.values.personasDir = undefined;
     host.state.values.personaReview = undefined;
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("ticket brief includes local worktree facts and degrades to null without a worktree", async () => {
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Worktree brief", kind: "task" });
+  const plain = await brief.ticketBrief(projectId, ticket.id);
+  assert.equal(plain.worktree, null, "a ticket without a worktree reports null");
+
+  threads.state.environments.set("env_brief_wt", { id: "env_brief_wt", projectId, path: "/tmp/brief-wt", status: "ready", provider: "worktree" });
+  await run("UPDATE ticket SET environment_id = 'env_brief_wt' WHERE id = ?", [ticket.id]);
+  proc.reset();
+  proc.state.handler = (program, args) => {
+    if (program !== "git") return { exitCode: 1, stdout: "", stderr: "" };
+    const command = args.join(" ");
+    if (command === "rev-parse --is-inside-work-tree") return { exitCode: 0, stdout: "true\n", stderr: "" };
+    if (command === "branch --show-current") return { exitCode: 0, stdout: "kanban/12-brief\n", stderr: "" };
+    if (command === "rev-parse HEAD") return { exitCode: 0, stdout: "abc123\n", stderr: "" };
+    if (command === "status --porcelain") return { exitCode: 0, stdout: " M brief.js\n", stderr: "" };
+    return { exitCode: 1, stdout: "", stderr: "" };
+  };
+  try {
+    const snapshot = await brief.ticketBrief(projectId, ticket.id);
+    assert.deepEqual(snapshot.worktree, { path: "/tmp/brief-wt", branch: "kanban/12-brief", headSha: "abc123", dirty: true });
+    assert.ok(proc.state.calls.length > 0);
+    assert.equal(proc.state.calls.every(call => call.program === "git"), true, "brief worktree lookup only runs local git through kagan/process");
+    assert.equal(proc.state.calls.some(call => JSON.stringify(call.args ?? []).includes("gh")), false, "no gh calls are made");
+
+    proc.state.handler = (program, args) => {
+      if (program === "git" && args.join(" ") === "status --porcelain") return { exitCode: 0, stdout: "", stderr: "" };
+      if (program === "git" && args.join(" ") === "rev-parse --is-inside-work-tree") return { exitCode: 0, stdout: "true\n", stderr: "" };
+      if (program === "git" && args.join(" ") === "branch --show-current") return { exitCode: 0, stdout: "kanban/12-brief\n", stderr: "" };
+      if (program === "git" && args.join(" ") === "rev-parse HEAD") return { exitCode: 0, stdout: "abc123\n", stderr: "" };
+      return { exitCode: 1, stdout: "", stderr: "" };
+    };
+    const clean = await brief.ticketBrief(projectId, ticket.id);
+    assert.deepEqual(clean.worktree, { path: "/tmp/brief-wt", branch: "kanban/12-brief", headSha: "abc123", dirty: false });
+
+    proc.state.handler = () => { throw new Error("git missing"); };
+    const failed = await brief.ticketBrief(projectId, ticket.id);
+    assert.equal(failed.worktree, null, "a failed worktree lookup degrades to null");
+  } finally {
+    proc.reset();
   }
 });
 
