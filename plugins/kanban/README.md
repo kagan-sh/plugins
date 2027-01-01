@@ -48,7 +48,8 @@ the `openUrl` power (opens links in your browser).
 | New ticket | Use **New ticket** in the toolbar or press **C**, type a title, then press Enter. |
 | Start gates | A story needs acceptance criteria. A bug needs steps to reproduce, Expected and Actual. |
 | Handoff | Ask a thread for a handoff. Start the next thread from the handoff. A handoff carries a machine-written **Authoritative State** checked against SQLite and git; the prior reply is fenced as untrusted prose. |
-| Supervisor | Project modes `manual`, `supervised` and `auto`; `kg kanban brief --json` returns one snapshot with quiet ticks and decision-first escalations. |
+| Supervisor | Project modes `manual`, `supervised` and `auto`; `kg kanban brief --json` returns one snapshot with quiet ticks and decision-first escalations, and `kg kanban brief --ticket <ref> --json` returns a scoped ticket neighborhood. |
+| Reconciler | Opt-in `kg kanban rules --reconcile on` lets `auto` mode advance ready tickets deterministically with bounded fix rounds and WIP/footprint admission; exceptions wake the supervisor with `kg kanban brief --ticket <ref> --json`. |
 | Gates | Four configurable transition gates: ticket shape, clean worktree and unproven completion, max fix rounds, and review verdict. Gates are per project through `kg kanban rules`. |
 | Reviewer threads | Threads tagged `reviewer` (or started with the review persona or `--role reviewer`) may read, comment and post verdicts, but cannot move Done, move In progress to Backlog, edit or delete tickets, archive threads, or change rules or mode. |
 | History | Each ticket keeps its comments, blockers, sub-tickets and stage history. |
@@ -69,14 +70,16 @@ the `openUrl` power (opens links in your browser).
 kg kanban list --json
 kg kanban brief --json
 kg kanban mode supervised --supervisor <thread-id> --reason "triage"
-kg kanban ticket add "Title" --desc "Text" --kind story
+kg kanban ticket add "Title" --desc "Text" --kind story --footprint "ui/"
 kg kanban ticket show '#1'
+kg kanban brief --ticket '#1' --json
 kg kanban ticket comment '#1' "A decision"
 kg kanban ticket followup '#1' "Follow-up work"
 kg kanban ticket verdict '#1' approve --note "Checked the diff"
 kg kanban move review '#1'
 kg kanban move done '#1' --wont-do
 kg kanban rules --gates '{"in-progress->review":["clean-worktree","unproven-completion"]}'
+kg kanban rules --reconcile on
 kg kanban rules --role-profiles '{"implementer":{"program":"agent-cli","link":"acp","options":{"mode":"fast"}}}'
 kg kanban stack link '#1' --pr 12 --parent-ticket '#2' --base main
 kg kanban stack verdict '#1' pass --notes "Checked the diff"
@@ -86,7 +89,7 @@ kg kanban repos link owner/name
 kg kanban repos import owner/name 123
 ```
 
-Modes are `manual` (default; no autonomous actions), `supervised` (rollover and maintenance actions allowed) and `auto` (also dispatch). Every mode change increments `mode_epoch`, and a queued autonomous action refuses to run if the epoch changed after it was queued.
+Modes are `manual` (default; no autonomous actions), `supervised` (rollover and maintenance actions allowed) and `auto` (also dispatch). Every mode change increments `mode_epoch`, and a queued autonomous action refuses to run if the epoch changed after it was queued. The deterministic reconciler is off by default; `kg kanban rules --reconcile on` enables it only in `auto` mode, where it admits WIP- and footprint-disjoint work, routes quiet writers to independent review, runs bounded fix rounds and closes gate-passing review work. Optional `--footprint <scope>` tags (repeatable or comma-separated) declare coarse write scopes on tickets.
 
 Stage rules: Done is locked, so new work is a `ticket followup` in Backlog with `parent_id` pointing back; stages cannot be skipped except an immediate `move done --wont-do`; `Review -> Backlog` is refused; `In progress -> Backlog` is for a person or the project supervisor thread only; only one active writer may work a ticket worktree (reviewers are exempt).
 

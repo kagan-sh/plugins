@@ -18,8 +18,9 @@ const host = await import("./test/support/kagan-host.js");
 const { execute } = await import("./cli.js");
 
 const APPENDED = "ALTER TABLE board_rules ADD COLUMN role_profiles_json TEXT";
-const recorded = store.MIGRATIONS[store.MIGRATIONS.indexOf(APPENDED)];
-const prior = store.MIGRATIONS.slice(0, store.MIGRATIONS.indexOf(APPENDED));
+const recordedIndex = store.MIGRATIONS.indexOf(APPENDED);
+const recorded = store.MIGRATIONS[recordedIndex];
+const prior = store.MIGRATIONS.slice(0, recordedIndex);
 seedMigrations(prior);
 await run("INSERT INTO board_rules (project_id, age_warn_days, wip_limit) VALUES (?, ?, ?)", ["prj_upgrade", 5, 2]);
 await store.ready();

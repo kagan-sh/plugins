@@ -10,9 +10,9 @@ export function noteTitle(result) {
 
 export const COMMAND_USAGE = {
   list: "list [--project <id>] [--json]",
-  brief: "brief [--project <id>] [--json]",
+  brief: "brief [--project <id>] [--ticket <ticket>] [--json]",
   mode: "mode [manual|supervised|auto] [--supervisor <thread-id|none>] [--reason <text>] [--project <id>] [--json]",
-  rules: "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--handoff-warn-ratio <r>] [--handoff-turn-end-ratio <r>] [--handoff-hard-ratio <r>] [--handoff-reserve-tokens <n>] [--handoff-scope <total|after-prefix>] [--handoff-role <role>] [--role-profiles <json>] [--project <id>] [--json]",
+  rules: "rules [--warn-days <n>] [--wip-limit <n|off>] [--gates <json>] [--reconcile <on|off>] [--handoff-warn-ratio <r>] [--handoff-turn-end-ratio <r>] [--handoff-hard-ratio <r>] [--handoff-reserve-tokens <n>] [--handoff-scope <total|after-prefix>] [--handoff-role <role>] [--role-profiles <json>] [--project <id>] [--json]",
   move: "move <backlog|in-progress|review|done> [ticket] [--wont-do] [--override] [--json]",
   ticket: "ticket <action> [options] [--json]",
   repos: "repos <list|link|unlink|issues|import> [repo] [number] [--project <id>] [--query <text>] [--label <label>] [--assignee <login>] [--author <login>] [--json]",
@@ -20,14 +20,14 @@ export const COMMAND_USAGE = {
 };
 
 export const TICKET_ACTION_USAGE = {
-  add: "ticket add <title> [--desc <text>] [--kind <story|bug|task>] [--parent <ticket>] [--blocked-by <ticket>[,<ticket>...]] [--stage <stage>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--json]",
-  new: "ticket new [thread-id] [--kind <story|bug|task>] [--stage <stage>] [--role <role>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--json]",
+  add: "ticket add <title> [--desc <text>] [--kind <story|bug|task>] [--parent <ticket>] [--blocked-by <ticket>[,<ticket>...]] [--stage <stage>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--footprint <scope>] [--json]",
+  new: "ticket new [thread-id] [--kind <story|bug|task>] [--stage <stage>] [--role <role>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--footprint <scope>] [--json]",
   detach: "ticket detach [thread-id] [--json]",
   remove: "ticket remove [thread-id] [--json]",
   show: "ticket show [ticket] [--json]",
   attach: "ticket attach <ticket> [thread-id] [--role <role>] [--json]",
   delete: "ticket delete <ticket> [--json]",
-  edit: "ticket edit <ticket> [--title <text>] [--desc <text>] [--kind <kind>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--json]",
+  edit: "ticket edit <ticket> [--title <text>] [--desc <text>] [--kind <kind>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--footprint <scope>] [--json]",
   rank: "ticket rank <ticket> (--top | --bottom | --before <ticket> | --after <ticket>) [--json]",
   block: "ticket block <ticket> --by <ticket>[,<ticket>...] [--json]",
   unblock: "ticket unblock <ticket> --by <ticket>[,<ticket>...] [--json]",
@@ -36,7 +36,7 @@ export const TICKET_ACTION_USAGE = {
   start: "ticket start <ticket> [--persona <name>] [--prompt <text>] [--role <role>] [--send] [--json]",
   handoff: "ticket handoff <ticket> [thread-id...] [--persona <name>] [--prompt <text>] [--consolidate] [--json]",
   consolidate: "ticket consolidate <ticket> [thread-id...] [--persona <name>] [--prompt <text>] [--json]",
-  followup: "ticket followup <done-ticket> <title> [--kind <story|bug|task>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--json]",
+  followup: "ticket followup <done-ticket> <title> [--kind <story|bug|task>] [--budget-tokens <n|none>] [--max-fix-rounds <n>] [--max-handoff-rollovers <n>] [--gates <json>] [--footprint <scope>] [--json]",
   verdict: "ticket verdict <ticket> <approve|request-changes|reject> [--sha <sha>] [--note <text>] [--json]",
 };
 
@@ -90,6 +90,7 @@ export function prose(result) {
   if (result.number != null && result.stage) return ticketLines(result);
   if (Object.hasOwn(result, "ageWarnDays")) return rulesLines(result);
   if (Object.hasOwn(result, "quiet") && Array.isArray(result.active)) return briefLines(result);
+  if (result.scoped === true && result.ticket && typeof result.ticket === "object") return ticketBriefLines(result);
   if (typeof result.mode === "string" && Object.hasOwn(result, "modeEpoch")) return modeLines(result);
   return "";
 }
@@ -132,6 +133,7 @@ export function rulesLines(rules) {
   const lines = [
     `Age warning after ${rules.ageWarnDays} days in In progress or Review`,
     rules.wipLimit === null ? "No work-in-progress limit" : `Work-in-progress limit: ${rules.wipLimit} tickets in In progress`,
+    `Deterministic reconciler: ${rules.reconcile ? "on" : "off"}`,
   ];
   if (rules.handoffWarnRatio != null || rules.handoffTurnEndRatio != null || rules.handoffHardRatio != null) {
     lines.push(`Handoff thresholds: warn ${rules.handoffWarnRatio ?? 0.35}, turn end ${rules.handoffTurnEndRatio ?? 0.5}, hard ${rules.handoffHardRatio ?? 0.7}`);
@@ -159,6 +161,19 @@ export function briefLines(snapshot) {
   }
   for (const escalation of snapshot.escalations ?? []) lines.push(`Escalation: ${escalation.text}`);
   for (const warning of snapshot.warnings ?? []) lines.push(`Warning: ${warning}`);
+  return lines.join("\n");
+}
+
+export function ticketBriefLines(result) {
+  const lines = [`Ticket brief for #${result.ticket.number} ${result.ticket.title} (${result.ticket.stage}) · mode ${result.mode} (epoch ${result.modeEpoch})`];
+  for (const collision of result.footprintCollisions ?? []) {
+    lines.push(`Footprint collision with #${collision.number} ${collision.title}: ${collision.overlap.map(pair => `${pair.left} vs ${pair.right}`).join(", ")}`);
+  }
+  const diagnostic = result.gateDiagnostics?.latest ?? null;
+  if (diagnostic?.problem) lines.push(`Gate diagnostic (${diagnostic.transition ?? "gate"}): ${diagnostic.problem}`);
+  for (const thread of result.activeThreads ?? []) {
+    lines.push(`Thread ${thread.id} [${thread.role}] ${thread.status} used ${thread.usedTokens ?? 0}/${thread.contextSize ?? 0} tokens${thread.attention ? ` · ${thread.attention}` : ""}`);
+  }
   return lines.join("\n");
 }
 

@@ -6,6 +6,69 @@ export const ROLE_PROFILE_ROLES = ["implementer", "writer", "reviewer", "backlog
 export const ROLE_PROFILE_LINKS = ["acp", "terminal"];
 const ROLE_PROFILE_FIELDS = ["program", "link", "options"];
 
+/** One coarse write-scope tag, trimmed and slash-normalized, or null when empty. */
+export function normalizeFootprint(value) {
+  if (typeof value !== "string") return null;
+  let path = value.trim().replace(/\\/g, "/").replace(/\/+/g, "/");
+  while (path.startsWith("./")) path = path.slice(2);
+  path = path.replace(/^\/+/, "");
+  if (!path || path === ".") return path === "." ? "." : null;
+  return path;
+}
+
+function footprintKey(value) {
+  const normalized = normalizeFootprint(value);
+  if (!normalized || normalized === ".") return normalized;
+  return normalized.replace(/\/+$/, "");
+}
+
+/** Validates and normalizes coarse write-scope tags from a string or array; empty means unrestricted. */
+export function normalizeFootprints(value) {
+  if (value === undefined || value === null) return [];
+  const raw = Array.isArray(value) ? value : [value];
+  const out = [];
+  const seen = new Set();
+  for (const entry of raw) {
+    if (typeof entry !== "string") throw new Error("Footprints must be scope strings");
+    for (const part of entry.split(",")) {
+      const normalized = normalizeFootprint(part);
+      if (!normalized) continue;
+      const key = footprintKey(normalized);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+function scopeOverlaps(left, right) {
+  const a = footprintKey(left);
+  const b = footprintKey(right);
+  if (!a || !b) return false;
+  if (a === b || a === "." || b === ".") return true;
+  return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/** Pairs of overlapping coarse scopes between two footprint lists. */
+export function footprintOverlap(left, right) {
+  const a = normalizeFootprints(left);
+  const b = normalizeFootprints(right);
+  if (!a.length || !b.length) return [];
+  const pairs = [];
+  for (const one of a) {
+    for (const two of b) {
+      if (scopeOverlaps(one, two)) pairs.push({ left: one, right: two });
+    }
+  }
+  return pairs;
+}
+
+/** True when two declared write scopes touch; unrestricted (empty) scopes never collide. */
+export function footprintsConflict(left, right) {
+  return footprintOverlap(left, right).length > 0;
+}
+
 function plainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);

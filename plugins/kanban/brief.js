@@ -5,8 +5,10 @@ import * as threads from "kagan/threads";
 import * as store from "./store.js";
 import * as mode from "./mode.js";
 import * as telemetry from "./telemetry.js";
+import * as gates from "./gates.js";
+import * as effects from "./effects.js";
 import { attention } from "./model.js";
-import { daysInStage } from "./rules.js";
+import { daysInStage, footprintOverlap } from "./rules.js";
 
 function clipWords(text, max) {
   const words = String(text ?? "").trim().split(/\s+/).filter(Boolean);
@@ -211,3 +213,171 @@ function ownLinkIdle(ownTelemetry, ownThreads, now) {
   const threadStamp = ownThreads.map(thread => Number(thread.updatedAt ?? 0)).filter(Boolean).sort((a, b) => b - a)[0];
   return threadStamp ? Math.max(0, Math.floor((now - threadStamp) / 1000)) : null;
 }
+
+function refOfTicket(row) {
+  return {
+    id: String(row.id),
+    number: Number(row.number),
+    title: String(row.title),
+    stage: String(row.stage),
+    kind: row.kind == null ? null : String(row.kind),
+  };
+}
+
+/**
+ * Scoped O(1) ticket briefing for Arbiter wakes: reads only the target ticket and its immediate
+ * neighborhood (parent, blockers, sub-tickets, recent comments/verdicts, gate diagnostics,
+ * footprint collisions and thread telemetry). Never scans unrelated tickets into the response.
+ */
+export async function ticketBrief(projectId, ref, context = {}) {
+  await store.ready();
+  const target = ref && typeof ref === "object" && ref.id
+    ? await store.ticketRow(String(ref.id))
+    : await store.resolveTicket(String(ref ?? ""), { projectId: projectId ?? context.projectId ?? "", threadId: context.threadId ?? null });
+  const id = target.id;
+  const project = target.projectId;
+  const [projectMode, rules, parentRows, blockerRows, blockRows, childRows, verdictRows, commentRows, effectRows, handoffRows, sourceRows, linkRows, telemetryRows, gateConfig, wipRows, activeRows] = await Promise.all([
+    mode.getMode(project),
+    store.boardRules(project),
+    target.parentId ? query("SELECT id, number, title, stage, kind FROM ticket WHERE id = ?", [target.parentId]) : Promise.resolve([]),
+    query("SELECT t.id, t.number, t.title, t.stage, t.kind FROM ticket_block b JOIN ticket t ON t.id = b.blocker_id WHERE b.blocked_id = ? ORDER BY t.number", [id]),
+    query("SELECT t.id, t.number, t.title, t.stage, t.kind FROM ticket_block b JOIN ticket t ON t.id = b.blocked_id WHERE b.blocker_id = ? ORDER BY t.number", [id]),
+    query("SELECT id, number, title, stage, kind FROM ticket WHERE parent_id = ? AND project_id = ? ORDER BY number", [id, project]),
+    query("SELECT * FROM review_verdict WHERE ticket_id = ? ORDER BY id DESC LIMIT 10", [id]),
+    query("SELECT * FROM comment WHERE ticket_id = ? ORDER BY created_at DESC, id DESC LIMIT 10", [id]),
+    query("SELECT * FROM effect_ledger WHERE ticket_id = ? AND kind IN ('reconcile-gate', 'gate-diagnostic') ORDER BY updated_at DESC, effect_id DESC LIMIT 10", [id]),
+    query("SELECT * FROM handoff WHERE ticket_id = ?", [id]),
+    query("SELECT thread_id, comment_id FROM handoff_source WHERE ticket_id = ?", [id]),
+    query("SELECT thread_id, persona, role FROM ticket_thread WHERE ticket_id = ? ORDER BY rowid", [id]),
+    query("SELECT * FROM thread_telemetry WHERE ticket_id = ? ORDER BY updated_at DESC, thread_id", [id]),
+    gates.getGates(project, target),
+    query("SELECT COUNT(*) AS n FROM ticket WHERE project_id = ? AND stage = 'in-progress'", [project]),
+    query("SELECT * FROM ticket WHERE project_id = ? AND stage = 'in-progress' AND footprints_json IS NOT NULL AND footprints_json != ''", [project]),
+  ]);
+  const childIds = childRows.map(row => String(row.id));
+  const childBlockRows = childIds.length
+    ? await query(`SELECT b.blocked_id, t.id AS blocker_id, t.number AS blocker_number, t.stage AS blocker_stage FROM ticket_block b JOIN ticket t ON t.id = b.blocker_id WHERE b.blocked_id IN (${childIds.map(() => "?").join(",")})`, childIds)
+    : [];
+  const childBlocks = new Map();
+  for (const row of childBlockRows) {
+    const key = String(row.blocked_id);
+    const list = childBlocks.get(key) ?? [];
+    list.push({ id: String(row.blocker_id), number: Number(row.blocker_number), stage: String(row.blocker_stage) });
+    childBlocks.set(key, list);
+  }
+  const subTickets = childRows.map(row => ({ ...refOfTicket(row), blockedBy: childBlocks.get(String(row.id)) ?? [] }));
+  const parentRow = parentRows[0] ?? null;
+  const parent = parentRow ? refOfTicket(parentRow) : null;
+  const verdicts = verdictRows.map(row => ({
+    id: Number(row.id),
+    verdict: String(row.verdict),
+    threadId: row.thread_id == null ? null : String(row.thread_id),
+    headSha: row.head_sha == null ? null : String(row.head_sha),
+    note: row.note == null ? null : String(row.note),
+    createdAt: Number(row.created_at),
+  }));
+  const comments = commentRows.map(row => ({
+    id: String(row.id),
+    body: String(row.body),
+    threadId: row.thread_id == null ? null : String(row.thread_id),
+    persona: row.persona == null ? null : String(row.persona),
+    githubLogin: row.github_login == null ? null : String(row.github_login),
+    createdAt: Number(row.created_at),
+  }));
+  const recordedDiagnostics = effectRows.map(effects.effectRecord).filter(Boolean).map(record => ({
+    effectId: record.effectId,
+    kind: record.kind,
+    status: record.status,
+    modeEpoch: record.modeEpoch,
+    at: record.updatedAt,
+    ...(record.result && typeof record.result === "object" ? record.result : {}),
+  }));
+  const latestDiagnostic = recordedDiagnostics[0] ?? null;
+  const footprintCollisions = [];
+  if (target.footprints?.length) {
+    for (const row of activeRows) {
+      const other = store.ticket(row);
+      if (other.id === target.id) continue;
+      const overlap = footprintOverlap(target.footprints, other.footprints);
+      if (!overlap.length) continue;
+      footprintCollisions.push({
+        ticketId: other.id,
+        id: other.id,
+        number: other.number,
+        title: other.title,
+        stage: other.stage,
+        footprints: other.footprints,
+        overlap,
+      });
+    }
+  }
+  const telemetryByThread = new Map(telemetryRows.map(row => [String(row.thread_id), telemetry.telemetryRecord(row)]));
+  const threadRecords = await Promise.all(linkRows.map(link => store.readThread(String(link.thread_id)).catch(() => null)));
+  const now = Date.now();
+  const activeThreads = [];
+  for (let index = 0; index < linkRows.length; index++) {
+    const link = linkRows[index];
+    const thread = threadRecords[index];
+    if (!thread) continue;
+    const threadId = String(link.thread_id);
+    const record = telemetryByThread.get(threadId) ?? null;
+    const idleSeconds = record && !record.busy && record.idleSince
+      ? Math.max(0, Math.floor((now - record.idleSince) / 1000))
+      : ownLinkIdle(record, [thread], now);
+    activeThreads.push({
+      id: threadId,
+      threadId,
+      status: String(thread.status ?? ""),
+      title: String(thread.title ?? threadId),
+      role: link.role == null ? "writer" : String(link.role),
+      persona: link.persona == null ? null : String(link.persona),
+      archived: thread.archivedAt !== null && thread.archivedAt !== undefined,
+      attention: attention(thread),
+      usedTokens: record?.usedTokens ?? 0,
+      contextSize: record?.contextSize ?? 0,
+      contextPct: record?.contextPct ?? (record ? telemetry.contextPercent(record.usedTokens, record.contextSize) : null),
+      busy: Boolean(record?.busy),
+      idleSeconds,
+      lastEvent: record?.lastEvent ?? null,
+      lastOutcome: record?.lastOutcome ?? null,
+      lastError: record?.lastError ?? null,
+    });
+  }
+  const handoffRow = handoffRows[0] ?? null;
+  const handoff = handoffRow
+    ? { ...store.handoffRecord(handoffRow), done: sourceRows.filter(row => row.comment_id != null).length, total: sourceRows.length }
+    : null;
+  const wipCount = Number(wipRows[0]?.n ?? 0);
+  return {
+    project,
+    projectId: project,
+    scoped: true,
+    mode: projectMode.mode,
+    modeEpoch: projectMode.modeEpoch,
+    supervisorThreadId: projectMode.supervisorThreadId,
+    rules,
+    ticket: target,
+    parent,
+    blockedBy: blockerRows.map(refOfTicket),
+    blocks: blockRows.map(refOfTicket),
+    subTickets,
+    verdicts,
+    recentVerdicts: verdicts,
+    comments,
+    recentComments: comments,
+    gateDiagnostics: {
+      latest: latestDiagnostic,
+      problem: latestDiagnostic?.problem ?? null,
+      recorded: recordedDiagnostics,
+      configured: gateConfig,
+    },
+    footprintCollisions,
+    activeThreads,
+    threads: activeThreads,
+    handoff,
+    wip: { count: wipCount, limit: rules.wipLimit, over: rules.wipLimit !== null && wipCount > rules.wipLimit },
+  };
+}
+
+export const briefTicket = ticketBrief;
+export const scopedBrief = ticketBrief;

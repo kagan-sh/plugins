@@ -1,5 +1,5 @@
 // @ts-check
-import { normalizeRoleProfiles, parseKind } from "./rules.js";
+import { normalizeFootprints, normalizeRoleProfiles, parseKind } from "./rules.js";
 import { settings } from "kagan/host";
 import * as threads from "kagan/threads";
 import * as store from "./store.js";
@@ -35,7 +35,7 @@ async function assertNotReviewer(job, action) {
   return false;
 }
 
-const RULE_FLAGS = ["warn-days", "wip-limit", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role-profiles"];
+const RULE_FLAGS = ["warn-days", "wip-limit", "handoff-warn-ratio", "handoff-turn-end-ratio", "handoff-hard-ratio", "handoff-reserve-tokens", "handoff-scope", "handoff-role", "gates", "role-profiles", "reconcile"];
 
 export async function listCommand(_job, ctx) {
   return boardData.board([ctx.project()]);
@@ -50,11 +50,16 @@ export async function rulesCommand(job, ctx) {
   const changing = RULE_FLAGS.some(flag => ctx.flags[flag] !== undefined);
   if (!changing) return store.boardRules(id);
   await assertNotReviewer(job, "change board rules");
-  /** @type {{ageWarnDays?: number, wipLimit?: number | null, gates?: any, handoffWarnRatio?: number, handoffTurnEndRatio?: number, handoffHardRatio?: number, handoffReserveTokens?: number, handoffScope?: string, handoffRoleOverrides?: any, roleProfiles?: any}} */
+  /** @type {{ageWarnDays?: number, wipLimit?: number | null, gates?: any, reconcile?: boolean, handoffWarnRatio?: number, handoffTurnEndRatio?: number, handoffHardRatio?: number, handoffReserveTokens?: number, handoffScope?: string, handoffRoleOverrides?: any, roleProfiles?: any}} */
   const change = {};
   if (ctx.flags["warn-days"] !== undefined) change.ageWarnDays = Number(ctx.flags["warn-days"]);
   if (ctx.flags["wip-limit"] !== undefined) change.wipLimit = ctx.flags["wip-limit"] === "off" ? null : Number(ctx.flags["wip-limit"]);
   if (ctx.flags.gates !== undefined) change.gates = parseJsonFlag(ctx.flags.gates, "--gates");
+  if (ctx.flags.reconcile !== undefined) {
+    const raw = String(ctx.flags.reconcile).trim().toLowerCase();
+    if (raw !== "on" && raw !== "off") throw new Error("--reconcile must be on or off");
+    change.reconcile = raw === "on";
+  }
   if (ctx.flags["role-profiles"] !== undefined) {
     const raw = String(ctx.flags["role-profiles"]).trim();
     change.roleProfiles = raw === "" || raw.toLowerCase() === "null"
@@ -95,6 +100,10 @@ export async function modeCommand(job, ctx) {
 }
 
 export async function briefCommand(_job, ctx) {
+  if (ctx.flags.ticket !== undefined) {
+    const target = await store.resolveTicket(ctx.flags.ticket, ctx.ticketContext);
+    return brief.ticketBrief(target.projectId, target.id);
+  }
   return brief.brief(ctx.project(), { ack: true });
 }
 
@@ -182,6 +191,14 @@ export async function startTicketThread(ctx, ref, start = handoff.startThread) {
   return start(target.id, options);
 }
 
+function ticketsFootprints(flags) {
+  if (flags.footprint === undefined) return undefined;
+  const raw = Array.isArray(flags.footprint) ? flags.footprint : [flags.footprint];
+  const parts = raw.flatMap(value => String(value).split(",")).map(value => value.trim()).filter(Boolean);
+  if (parts.length === 1 && /^(none|null)$/i.test(parts[0])) return [];
+  return normalizeFootprints(parts);
+}
+
 function ticketLimitsFromFlags(flags) {
   /** @type {Record<string, any>} */
   const out = {};
@@ -189,6 +206,7 @@ function ticketLimitsFromFlags(flags) {
   if (flags["max-fix-rounds"] !== undefined) out.maxFixRounds = Number(flags["max-fix-rounds"]);
   if (flags["max-handoff-rollovers"] !== undefined) out.maxHandoffRollovers = Number(flags["max-handoff-rollovers"]);
   if (flags.gates !== undefined) out.gates = parseJsonFlag(flags.gates, "--gates");
+  if (flags.footprint !== undefined) out.footprints = ticketsFootprints(flags);
   return out;
 }
 
@@ -236,8 +254,8 @@ async function deleteTicket(job, ctx, ref) {
 }
 
 async function editTicket(ctx, ref, job) {
-  const hasLimit = ctx.flags["budget-tokens"] !== undefined || ctx.flags["max-fix-rounds"] !== undefined || ctx.flags["max-handoff-rollovers"] !== undefined || ctx.flags.gates !== undefined;
-  if (ctx.flags.title === undefined && ctx.flags.desc === undefined && ctx.flags.kind === undefined && !hasLimit) throw new Error("Supply --title, --desc, --kind, --budget-tokens, --max-fix-rounds, --max-handoff-rollovers, or --gates");
+  const hasLimit = ctx.flags["budget-tokens"] !== undefined || ctx.flags["max-fix-rounds"] !== undefined || ctx.flags["max-handoff-rollovers"] !== undefined || ctx.flags.gates !== undefined || ctx.flags.footprint !== undefined;
+  if (ctx.flags.title === undefined && ctx.flags.desc === undefined && ctx.flags.kind === undefined && !hasLimit) throw new Error("Supply --title, --desc, --kind, --budget-tokens, --max-fix-rounds, --max-handoff-rollovers, --gates, or --footprint");
   const t = await ticket(ctx, ref);
   return store.editTicket(t.id, {
     title: ctx.flags.title, description: ctx.flags.desc,

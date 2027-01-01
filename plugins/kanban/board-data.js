@@ -136,7 +136,7 @@ export async function board(projectIds, options = {}) {
       const item = {
         id: t.id, projectId: t.projectId, number: t.number, title: t.title, stage: t.stage,
         proposed: t.proposed, pendingStage: t.pendingStage, parentId: t.parentId, issue: t.issue,
-        kind: t.kind, resolution: t.resolution, stageAt: t.stageAt, rank: t.rank, updatedAt, gates: t.gates,
+        kind: t.kind, resolution: t.resolution, stageAt: t.stageAt, rank: t.rank, updatedAt, gates: t.gates, footprints: t.footprints,
         fixRounds: t.fixRounds, handoffRollovers: t.handoffRollovers, maxFixRounds: t.maxFixRounds, maxHandoffRollovers: t.maxHandoffRollovers,
         tokensUsed: t.tokensUsed, budgetTokens: t.budgetTokens, budgetLimited: t.budgetLimited, blockedReason: t.blockedReason,
         threads: live, archivedByDone: archivedMarks, threadsUnknown,
