@@ -59,6 +59,7 @@ const ui = {
   composerPending: false,
   narrow: null,
   focusDialog: false,
+  focusForm: false,
   drag: null,
   over: null,
   pendingMoveRequest: null,
@@ -335,8 +336,32 @@ function ensureShell() {
   toolbar.append(ensureSearch());
   const content = el("div", "board-content");
   content.id = "board-content";
-  const formWrap = el("div", "board-form-wrap");
+  const formWrap = el("div", "board-form-wrap board-form-backdrop");
   formWrap.hidden = true;
+  formWrap.addEventListener("click", (event) => {
+    if (event.target === formWrap) closeForm(true);
+  });
+  formWrap.addEventListener("animationend", () => {
+    formWrap.classList.remove("modal-enter");
+  });
+  formWrap.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeForm(true);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const controls = Array.from(
+      formWrap.querySelectorAll("button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), a[href]"),
+      (node) => /** @type {HTMLElement} */ (node),
+    );
+    if (!controls.length) return;
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
   const boardHost = el("div", "board-host");
   const columns = el("div", "board-columns");
   boardHost.append(columns);
@@ -484,10 +509,14 @@ function syncShell(view) {
   const shell = ensureShell();
   syncToolbar(shell);
   if (ui.form) {
+    const wasHidden = shell.formWrap.hidden;
     shell.formWrap.hidden = false;
-    shell.formWrap.replaceChildren(renderForm(ctx));
+    const formNode = renderForm(ctx, { modal: true });
+    if (formNode) shell.formWrap.replaceChildren(formNode);
+    if (wasHidden) shell.formWrap.classList.add("modal-enter");
   } else {
     shell.formWrap.hidden = true;
+    shell.formWrap.classList.remove("modal-enter");
     shell.formWrap.replaceChildren();
   }
   const needle = ui.search.trim();
@@ -524,6 +553,16 @@ function focusAfterRender() {
   if (ui.focusDialog) {
     ui.focusDialog = false;
     const target = root.querySelector(".dialog [data-autofocus], .dialog select, .dialog button");
+    if (target instanceof HTMLElement) target.focus();
+  }
+  if (ui.focusForm) {
+    ui.focusForm = false;
+    const formRoot = root.querySelector(".board-form-wrap:not([hidden]) .form-card");
+    const target = formRoot && (
+      formRoot.querySelector("[data-autofocus]")
+      ?? formRoot.querySelector("input:not(:disabled), textarea:not(:disabled), select:not(:disabled)")
+      ?? formRoot.querySelector("button:not(:disabled)")
+    );
     if (target instanceof HTMLElement) target.focus();
   }
 }
@@ -807,6 +846,7 @@ function openReposForm(opener = "repos") {
   ui.menu = null;
   ui.form = { kind: "repos", repo: "" };
   ui.formOpener = opener;
+  ui.focusForm = true;
   ui.issues = [];
   ui.issuesError = "";
   ui.issuesLoading = false;
@@ -943,6 +983,7 @@ function openRulesForm(opener = "rules") {
     wipLimit: rules.wipLimit == null ? "" : String(rules.wipLimit),
   };
   ui.formOpener = opener;
+  ui.focusForm = true;
   render();
 }
 
@@ -950,19 +991,23 @@ function openImportForm() {
   ui.menu = null;
   ui.form = { kind: "import" };
   ui.formOpener = "import-issue";
+  ui.focusForm = true;
   ui.issues = [];
   ui.issuesError = "";
   ui.issuesLoading = false;
   requestIssues(ctx);
 }
 
-function closeForm() {
+/** @param {boolean} [forceFocus] */
+function closeForm(forceFocus = false) {
   ui.form = null;
   ui.pendingMove = null;
   ui.menu = null;
   // A form can close after its action ends, when the person is already typing somewhere else.
   const active = document.activeElement;
-  if (ui.formOpener && (active === document.body || active?.closest(".form-card"))) ui.pendingFocusId = ui.formOpener;
+  if (ui.formOpener && (forceFocus || active === document.body || active?.closest(".form-card") || active?.closest(".board-form-backdrop"))) {
+    ui.pendingFocusId = ui.formOpener;
+  }
   ui.formOpener = null;
   render();
 }
@@ -1636,7 +1681,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Escape" && ui.form && !ui.menu && !ui.dialog) {
     event.preventDefault();
-    closeForm();
+    closeForm(true);
     return;
   }
   if (event.key === "Escape" && ui.orchestratorOpen && !ui.menu && !ui.dialog) {

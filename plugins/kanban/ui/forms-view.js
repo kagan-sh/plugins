@@ -1,23 +1,46 @@
 // @ts-check
 // The board's and ticket's in-page forms.
 import { USER_STORY_WARNING, looksLikeUserStory } from "../rules.js";
-import { button, el, textButton, tiny, warning } from "./dom.js";
+import { button, el, svgIcon, textButton, tiny, warning } from "./dom.js";
 
-/** @param {Element} form @param {any} ctx */
-function formShell(form, ctx) {
+/** @param {Element} form @param {any} ctx @param {boolean} modal */
+function formShell(form, ctx, modal) {
   form.className = "kagan-card form-card";
+  if (modal) {
+    form.setAttribute("role", "dialog");
+    form.setAttribute("aria-modal", "true");
+  }
   form.addEventListener("keydown", (event) => {
     if (!(event instanceof KeyboardEvent) || event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
-    ctx.closeForm();
+    ctx.closeForm(true);
   });
   return form;
 }
 
-/** @param {string} text */
-function formTitle(text) {
-  return el("div", "form-title", text);
+/** @param {Element} shell @param {any} ctx @param {string} text @param {boolean} modal */
+function appendFormHeader(shell, ctx, text, modal) {
+  const title = el("div", "form-title", text);
+  if (!modal) {
+    shell.append(title);
+    return;
+  }
+  title.id = "form-dialog-title";
+  shell.setAttribute("aria-labelledby", title.id);
+  const header = el("div", "form-header");
+  const close = el("button", "form-close");
+  close.type = "button";
+  close.id = "close-form";
+  close.title = "Close";
+  close.setAttribute("aria-label", "Close");
+  close.append(svgIcon("x"));
+  close.addEventListener("click", (event) => {
+    event.stopPropagation();
+    ctx.closeForm(true);
+  });
+  header.append(title, close);
+  shell.append(header);
 }
 
 /** @param {string} label @param {string} value @param {(value: string) => void} onInput @param {object} [attrs] */
@@ -46,29 +69,30 @@ function textarea(label, value, onInput, attrs = {}) {
 
 /** @param {any} ctx */
 function closeButton(ctx) {
-  return textButton({ id: "cancel-form", label: "Cancel", onClick: () => ctx.closeForm() });
+  return textButton({ id: "cancel-form", label: "Cancel", onClick: () => ctx.closeForm(true) });
 }
 
-/** @param {any} ctx */
-export function renderForm(ctx) {
+/** @param {any} ctx @param {{ modal?: boolean }} [options] */
+export function renderForm(ctx, options = {}) {
   const ui = ctx.ui;
   const form = ui.form;
   if (!form) return null;
-  const shell = formShell(el("div"), ctx);
-  if (form.kind === "edit") editFields(shell, ctx);
-  else if (["start", "handoff", "consolidate"].includes(form.kind)) threadFields(shell, ctx);
+  const modal = Boolean(options.modal);
+  const shell = formShell(el("div"), ctx, modal);
+  if (form.kind === "edit") editFields(shell, ctx, modal);
+  else if (["start", "handoff", "consolidate"].includes(form.kind)) threadFields(shell, ctx, modal);
   else if (form.kind === "attach") attachFields(shell, ctx);
-  else if (form.kind === "rules") rulesFields(shell, ctx);
-  else if (form.kind === "repos" || form.kind === "import" || form.kind === "link") repoFields(shell, ctx);
+  else if (form.kind === "rules") rulesFields(shell, ctx, modal);
+  else if (form.kind === "repos" || form.kind === "import" || form.kind === "link") repoFields(shell, ctx, modal);
   else shell.append(tiny(`Unknown form ${form.kind}`));
   return shell;
 }
 
-/** @param {Element} shell @param {any} ctx */
-function editFields(shell, ctx) {
+/** @param {Element} shell @param {any} ctx @param {boolean} modal */
+function editFields(shell, ctx, modal) {
   const form = ctx.ui.form;
   const ticket = ctx.snapshot.ticket;
-  shell.append(formTitle("Edit ticket"));
+  appendFormHeader(shell, ctx, "Edit ticket", modal);
   shell.append(tiny("Ticket title"));
   const titleWarning = warning(USER_STORY_WARNING, "title-warning");
   titleWarning.hidden = !looksLikeUserStory(form.title);
@@ -117,13 +141,13 @@ function editFields(shell, ctx) {
   shell.append(actions);
 }
 
-/** @param {Element} shell @param {any} ctx */
-function threadFields(shell, ctx) {
+/** @param {Element} shell @param {any} ctx @param {boolean} modal */
+function threadFields(shell, ctx, modal) {
   const ui = ctx.ui;
   const form = ui.form;
   const ticket = ctx.snapshot.ticket;
   const take = form.kind === "handoff" || form.kind === "consolidate";
-  shell.append(formTitle(form.kind === "start" ? "Start thread" : form.kind === "consolidate" ? "Consolidate threads" : "Hand off"));
+  appendFormHeader(shell, ctx, form.kind === "start" ? "Start thread" : form.kind === "consolidate" ? "Consolidate threads" : "Hand off", modal);
   shell.append(tiny(take
     ? "The board asks each selected thread for a handoff, saves it as a comment, then starts one new thread from them."
     : "Pick a persona and an optional prompt. The thread reads the ticket and its comments."));
@@ -243,10 +267,10 @@ function attachFields(shell, ctx) {
   shell.append(actions);
 }
 
-/** @param {Element} shell @param {any} ctx */
-function rulesFields(shell, ctx) {
+/** @param {Element} shell @param {any} ctx @param {boolean} modal */
+function rulesFields(shell, ctx, modal) {
   const form = ctx.ui.form;
-  shell.append(formTitle("Board rules"));
+  appendFormHeader(shell, ctx, "Board rules", modal);
   shell.append(tiny("For this project's tickets only."));
   const row1 = el("div", "form-row");
   row1.append(tiny("Days in a column before a warning"));
@@ -290,7 +314,7 @@ export function requestIssues(ctx) {
 /** @param {Element} shell @param {any} ctx */
 function issueControls(shell, ctx) {
   const ui = ctx.ui;
-  shell.append(input("Search open issues", ui.issueQuery, (value) => { ui.issueQuery = value; }, { id: "issue-query" }));
+  shell.append(input("Search open issues", ui.issueQuery, (value) => { ui.issueQuery = value; }, { id: "issue-query", placeholder: "Search open issues" }));
   for (const field of ["label", "assignee", "author"]) {
     const select = el("select", "kagan-select");
     select.id = `issue-${field}`;
@@ -335,15 +359,15 @@ function issueControls(shell, ctx) {
   }
 }
 
-/** @param {Element} shell @param {any} ctx */
-function repoFields(shell, ctx) {
+/** @param {Element} shell @param {any} ctx @param {boolean} modal */
+function repoFields(shell, ctx, modal) {
   const ui = ctx.ui;
   const form = ui.form;
   if (form.kind === "link") {
-    shell.append(formTitle("Link a repo"));
+    appendFormHeader(shell, ctx, "Link a repo", modal);
     shell.append(tiny("Links a GitHub repo to this project. Import issues from the board."));
-    const row = el("div", "row");
-    row.append(input("Repo to link", form.repo ?? "", (value) => { form.repo = value; }, { id: "repo-input" }));
+    const row = el("div", "row form-inline-row");
+    row.append(input("Repo to link", form.repo ?? "", (value) => { form.repo = value; }, { id: "repo-input", placeholder: "owner/repo" }));
     row.append(button({
       id: "link-repo",
       label: "Link",
@@ -356,7 +380,7 @@ function repoFields(shell, ctx) {
     return;
   }
   if (form.kind === "import") {
-    shell.append(formTitle("Import issue"));
+    appendFormHeader(shell, ctx, "Import issue", modal);
     shell.append(tiny("Copies the issue onto the bottom of Backlog. Nothing is written to GitHub."));
     issueControls(shell, ctx);
     const actions = el("div", "form-actions");
@@ -364,7 +388,7 @@ function repoFields(shell, ctx) {
     shell.append(actions);
     return;
   }
-  shell.append(formTitle("Linked repos"));
+  appendFormHeader(shell, ctx, "Linked repos", modal);
   shell.append(tiny("Issues from these GitHub repos can be imported as tickets."));
   for (const repo of ctx.snapshot.repos) {
     const row = el("div", "row");
@@ -377,8 +401,8 @@ function repoFields(shell, ctx) {
     }));
     shell.append(row);
   }
-  const linkRow = el("div", "row");
-  linkRow.append(input("Repo to link", form.repo ?? "", (value) => { form.repo = value; }, { id: "repo-input" }));
+  const linkRow = el("div", "row form-inline-row");
+  linkRow.append(input("Repo to link", form.repo ?? "", (value) => { form.repo = value; }, { id: "repo-input", placeholder: "owner/repo" }));
   linkRow.append(button({
     id: "link-repo",
     label: "Link",

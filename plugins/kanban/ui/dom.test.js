@@ -1049,8 +1049,8 @@ test("More holds Repos and Rules only on a narrow screen, and focus returns to M
   rules?.click();
   await flush();
   assert.ok(document.getElementById("save-rules"));
-  assert.equal(document.activeElement?.id, "board-more");
-  query(document, ".form-card")?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.ok(document.activeElement?.closest(".form-card"), "opening Rules from More moves focus into the modal");
+  document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   assert.equal(document.getElementById("save-rules"), null);
   assert.equal(document.activeElement?.id, "board-more");
   void actions;
@@ -1838,4 +1838,112 @@ test("an active ACP thread with busy=false does not spin or show working, and up
   const afterEndMark = query(root, '[data-ticket-id="tkt_acp_busy"] .card-thread-row .kagan-status');
   assert.equal(afterEndMark?.dataset.status, "idle");
   assert.equal(document.getElementById("threads:tkt_acp_busy")?.querySelector(".card-thread-dot")?.getAttribute("data-active"), "false");
+});
+
+test("board forms open as modal dialogs and dismiss via Escape, backdrop click, close button, and Cancel", async (t) => {
+  const { root, document, window } = await mountBoard(t, boardState());
+  const backdrop = query(root, ".board-form-backdrop");
+  assert.ok(backdrop);
+  assert.equal(backdrop.hidden, true);
+
+  // Open Board rules from toolbar trigger.
+  const rulesBtn = document.getElementById("rules");
+  assert.ok(rulesBtn);
+  rulesBtn.focus();
+  rulesBtn.click();
+  assert.equal(backdrop.hidden, false);
+  const card = query(backdrop, ".form-card");
+  assert.ok(card);
+  assert.equal(card.getAttribute("role"), "dialog");
+  assert.equal(card.getAttribute("aria-modal"), "true");
+  assert.equal(card.getAttribute("aria-labelledby"), "form-dialog-title");
+  assert.equal(document.getElementById("form-dialog-title")?.textContent, "Board rules");
+  assert.ok(document.getElementById("close-form"));
+
+  // Clicking inside the dialog does not dismiss it.
+  card.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  assert.equal(backdrop.hidden, false);
+  assert.ok(document.getElementById("save-rules"));
+
+  // Clicking the dimmed backdrop outside the dialog dismisses it and restores focus.
+  backdrop.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  assert.equal(backdrop.hidden, true);
+  assert.equal(document.getElementById("save-rules"), null);
+  assert.equal(document.activeElement?.id, "rules");
+
+  // Escape dismisses the modal and restores focus to trigger.
+  rulesBtn.click();
+  assert.equal(backdrop.hidden, false);
+  document.getElementById("rule-warn-days")?.focus();
+  document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal(backdrop.hidden, true);
+  assert.equal(document.activeElement?.id, "rules");
+
+  // Linked repos opens as modal with inline flex row and dismisses via close button and Cancel.
+  const reposBtn = document.getElementById("repos");
+  assert.ok(reposBtn);
+  reposBtn.focus();
+  reposBtn.click();
+  assert.equal(backdrop.hidden, false);
+  assert.equal(document.getElementById("form-dialog-title")?.textContent, "Linked repos");
+  const repoInput = document.getElementById("repo-input");
+  const linkBtn = document.getElementById("link-repo");
+  assert.ok(repoInput && linkBtn);
+  assert.equal(linkBtn.textContent, "Link");
+  assert.equal(repoInput.closest(".form-inline-row"), linkBtn.closest(".form-inline-row"));
+  assert.ok(repoInput.closest(".form-inline-row"));
+
+  document.getElementById("close-form")?.click();
+  assert.equal(backdrop.hidden, true);
+  assert.equal(document.activeElement?.id, "repos");
+
+  reposBtn.click();
+  assert.equal(backdrop.hidden, false);
+  document.getElementById("cancel-form")?.click();
+  assert.equal(backdrop.hidden, true);
+  assert.equal(document.activeElement?.id, "repos");
+});
+
+test("board form modals move initial focus inside the dialog and trap Tab cycling", async (t) => {
+  const { root, document, window } = await mountBoard(t, boardState({ repos: ["kagan-sh/plugins"] }));
+
+  // Rules modal focuses its first input on open and traps Tab / Shift+Tab.
+  document.getElementById("rules")?.focus();
+  document.getElementById("rules")?.click();
+  assert.equal(document.activeElement?.id, "rule-warn-days");
+  const controls = queryAll(root, ".board-form-backdrop .form-card button:not(:disabled), .board-form-backdrop .form-card input:not(:disabled)");
+  assert.ok(controls.length >= 4);
+  const first = controls[0];
+  const last = controls.at(-1);
+  assert.ok(first && last);
+  last.focus();
+  last.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+  assert.equal(document.activeElement, first, "Tab from last modal control wraps to first");
+  first.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+  assert.equal(document.activeElement, last, "Shift+Tab from first modal control wraps to last");
+  document.activeElement?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal(document.activeElement?.id, "rules");
+
+  // Linked repos modal focuses its repo input on open.
+  document.getElementById("repos")?.focus();
+  document.getElementById("repos")?.click();
+  assert.equal(document.activeElement?.id, "repo-input");
+  document.getElementById("close-form")?.click();
+  assert.equal(document.activeElement?.id, "repos");
+
+  // Import issue modal focuses its search input on open.
+  document.getElementById("import-issue")?.focus();
+  document.getElementById("import-issue")?.click();
+  assert.equal(document.activeElement?.id, "issue-query");
+  document.getElementById("cancel-form")?.click();
+  assert.equal(document.activeElement?.id, "import-issue");
+});
+
+test("modal form and inline repo row CSS keep columns fixed and prevent button truncation", async () => {
+  const boardCss = await readFile(new URL("./board.css", import.meta.url), "utf8");
+  assert.match(boardCss, /\.board-form-backdrop\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;/);
+  assert.match(boardCss, /\.board-form-backdrop \.form-card\s*\{[^}]*max-height:/);
+  assert.match(boardCss, /\.form-card \.form-inline-row input\[type="text"\]\s*\{[^}]*flex:\s*1 1 0;[^}]*min-width:\s*0;[^}]*width:\s*auto;/);
+  assert.match(boardCss, /\.form-card \.form-inline-row \.kagan-button\s*\{[^}]*flex:\s*none;[^}]*flex-shrink:\s*0;/);
+  assert.match(boardCss, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*\.board-form-backdrop\.modal-enter/);
 });

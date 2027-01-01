@@ -182,7 +182,7 @@ export function inlineMenu({ key, items, ui, render, triggerId, className = "" }
       ui.menu = null;
       if (triggerId) document.getElementById(triggerId)?.focus();
       item.onSelect();
-      if (!ui.pendingFocusId && !ui.pendingMenuFocus && !ui.dialog) {
+      if (!ui.pendingFocusId && !ui.pendingMenuFocus && !ui.dialog && !ui.form) {
         const target = item.focus ?? (triggerId?.startsWith("card-menu:") ? `ticket:${triggerId.slice("card-menu:".length)}` : triggerId);
         if (target) ui.pendingFocusId = target;
       }
