@@ -94,6 +94,11 @@ export const MIGRATIONS = [
   `ALTER TABLE ticket ADD COLUMN stack_parent_ticket_id TEXT REFERENCES ticket(id) ON DELETE SET NULL`,
   `ALTER TABLE ticket ADD COLUMN stack_base_branch TEXT`,
   `ALTER TABLE board_rules ADD COLUMN role_profiles_json TEXT`,
+  // Provider-side compaction self-reporting on telemetry rows.
+  `ALTER TABLE thread_telemetry ADD COLUMN compaction_at INTEGER`,
+  `ALTER TABLE thread_telemetry ADD COLUMN compaction_from_tokens INTEGER`,
+  `ALTER TABLE thread_telemetry ADD COLUMN compaction_to_tokens INTEGER`,
+  `ALTER TABLE thread_telemetry ADD COLUMN compaction_from_pct REAL`,
 ];
 
 // A released version edited these two statements in place, so a board that opened before the

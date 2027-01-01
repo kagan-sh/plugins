@@ -73,6 +73,28 @@ test("concurrent usage and turn events on a new thread never collide on ensureRo
   assert.equal((await store.ticketRow(ticket.id)).tokensUsed, 1500);
 });
 
+test("recordUsage warns when the provider compacts context mid-turn", async () => {
+  const { threadId } = await setup();
+  host.state.logs.length = 0;
+  await telemetry.recordTurnEvent(threadId, "thread.turn.started");
+  await telemetry.recordUsage(threadId, { used: 60000, size: 100000 });
+  assert.equal(host.state.logs.some(entry => /compact/i.test(entry.message)), false);
+  const dropped = await telemetry.recordUsage(threadId, { used: 4000, size: 100000 });
+  assert.equal(dropped.compacted, true);
+  const row = await telemetry.getTelemetry(threadId);
+  assert.equal(row.usedTokens, 4000);
+  assert.equal(row.contextPct, 4);
+  assert.equal(row.compactionFromTokens, 60000);
+  assert.equal(row.compactionToTokens, 4000);
+  assert.equal(row.compactionFromPct, 60);
+  assert.equal(row.compactionAt > 0, true);
+  assert.ok(host.state.logs.some(entry => entry.level === "warn" && /Provider compacted at 60% before rollover/.test(entry.message)));
+  host.state.logs.length = 0;
+  const small = await telemetry.recordUsage(threadId, { used: 1000, size: 100000 });
+  assert.equal(small.compacted, false);
+  assert.equal(host.state.logs.some(entry => /compact/i.test(entry.message)), false);
+});
+
 test("rollover config merges defaults, host settings, project rules and role overrides", async () => {
   const defaults = telemetry.resolveRolloverConfig({}, "implementer");
   assert.deepEqual({ ...defaults }, {

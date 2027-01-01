@@ -61,7 +61,21 @@ async function evaluateForThread(threadId) {
   }
 }
 
-export async function handleEvent(job) {
+const eventChains = new Map();
+
+/** Serializes events for one thread; different threads still run concurrently. */
+export function handleEvent(job) {
+  const threadId = job.threadId ? String(job.threadId) : null;
+  if (!threadId) return handleEventInner(job);
+  const previous = eventChains.get(threadId) ?? Promise.resolve();
+  const current = previous.catch(() => undefined).then(() => handleEventInner(job));
+  eventChains.set(threadId, current);
+  return current.finally(() => {
+    if (eventChains.get(threadId) === current) eventChains.delete(threadId);
+  });
+}
+
+async function handleEventInner(job) {
   try {
     const type = normalizeEventType(job.type);
     if (type === "panel.closed") {
@@ -144,10 +158,10 @@ export async function handleCommand(job) {
   }
 }
 
-async function handleJob(job) {
+export async function handleJob(job) {
   if (job.kind === "event") {
     settleReply(job.id, null);
-    void handleEvent(job);
+    await handleEvent(job);
     return;
   }
   if (job.kind === "command") {

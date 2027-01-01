@@ -96,6 +96,22 @@ test("kg kanban brief returns the full supervisor snapshot and quiet ticks", asy
   assert.match(format.formatResult(changed, false), /Update · mode supervised/);
 });
 
+test("brief warns when a provider compacted context before rollover", async () => {
+  const projectId = await project();
+  const ticket = await store.createTicket({ projectId, title: "Compacted", kind: "task" });
+  await store.moveTicket(ticket.id, "in-progress");
+  const threadId = "thr_compacted_brief";
+  threads.addThread(threadId, { projectId, status: "active" });
+  await store.attach(ticket.id, threadId);
+  await telemetry.recordTurnEvent(threadId, "thread.turn.started");
+  await telemetry.recordUsage(threadId, { used: 60000, size: 100000 });
+  await telemetry.recordUsage(threadId, { used: 4000, size: 100000 });
+  const snapshot = await execute({ command: "brief", argv: ["--json"], projectId, threadId: null });
+  const item = snapshot.active.find(entry => entry.id === ticket.id);
+  assert.equal(item.compactionWarning, "Provider compacted at 60% before rollover");
+  assert.equal(snapshot.warnings.some(text => /Provider compacted at 60% before rollover/.test(text)), true);
+});
+
 test("brief makes one decision-first escalation under 100 words per problem", () => {
   const text = brief.ketchupEscalation({
     ticket: { id: "tkt_1", number: 4, title: "Long" },

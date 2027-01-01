@@ -105,10 +105,13 @@ export async function brief(projectId, options = {}) {
   const active = [];
   for (const ticket of tickets.filter(item => item.stage === "in-progress" || item.stage === "review")) {
     const ownLinks = linksByTicket.get(ticket.id) ?? [];
-    const ownTelemetry = ownLinks
+    const ownTelemetryRows = ownLinks
       .map(link => telemetryByThread.get(String(link.thread_id)))
-      .filter(Boolean)
-      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null;
+      .filter(Boolean);
+    const ownTelemetry = [...ownTelemetryRows].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0] ?? null;
+    const latestCompaction = ownTelemetryRows
+      .filter(record => record.compactionAt != null)
+      .sort((a, b) => (b.compactionAt ?? 0) - (a.compactionAt ?? 0))[0] ?? null;
     const ownThreads = ownLinks.map(link => threadById.get(String(link.thread_id))).filter(Boolean);
     const needs = ownThreads.map(thread => attention(thread)).find(Boolean) ?? null;
     const idleSeconds = ownTelemetry && !ownTelemetry.busy && ownTelemetry.idleSince
@@ -119,6 +122,7 @@ export async function brief(projectId, options = {}) {
       usedTokens: ownTelemetry?.usedTokens ?? 0,
       contextSize: ownTelemetry?.contextSize ?? 0,
       contextPct: ownTelemetry?.contextPct ?? (ownTelemetry ? telemetry.contextPercent(ownTelemetry.usedTokens, ownTelemetry.contextSize) : null),
+      compactionWarning: latestCompaction ? telemetry.compactionWarning(latestCompaction) : null,
       idleSeconds,
       attention: needs,
       fixRounds: ticket.fixRounds,
@@ -167,6 +171,7 @@ export async function brief(projectId, options = {}) {
     if (days !== null && days > rules.ageWarnDays) warnings.push(`#${ticket.number} has been in ${ticket.stage === "in-progress" ? "In progress" : "Review"} for ${days} days`);
   }
   for (const item of active) {
+    if (item.compactionWarning) warnings.push(`#${item.number} ${item.compactionWarning}`);
     if (!item.contextSize) continue;
     const role = await telemetry.rolloverRole(item.threads[0]?.id ?? "", ticketById.get(item.id));
     const config = telemetry.resolveRolloverConfig(rules, role);
