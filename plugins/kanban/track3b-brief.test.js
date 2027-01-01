@@ -17,6 +17,7 @@ const brief = await import("./brief.js");
 const format = await import("./format.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
+const { eventJob } = await import("./test/support/event-job.js");
 const panel = await import("./test/support/kagan-panel.js");
 const webBoard = await import("./web-board.js");
 const { execute } = await import("./cli.js");
@@ -189,7 +190,7 @@ test("panel.closed stops board refreshes until the page asks for state again", a
   await webBoard.handleBoardPage({ type: "boot" });
   await new Promise(resolve => setTimeout(resolve, 0));
   const { handleEvent } = await import("./main.js");
-  await handleEvent({ type: "panel.closed", data: { panelId: "board", threadId: null, projectId: null } });
+  await handleEvent(eventJob("panel.closed", undefined, { panelId: "board" }));
   threads.state.calls.list = 0;
   webBoard.onStoreChange();
   await new Promise(resolve => setTimeout(resolve, 5));

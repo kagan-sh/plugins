@@ -18,6 +18,7 @@ const autoMode = await import("./auto-mode.js");
 const events = await import("./events.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
+const { eventJob } = await import("./test/support/event-job.js");
 await store.ready();
 
 const uid = (prefix) => `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
@@ -64,12 +65,12 @@ test("unprefixed usage and turn events drive telemetry, budgets and auto-mode wo
   host.state.pasted.length = 0;
   host.state.toasts.length = 0;
 
-  await handleEvent({ type: "turn.started", threadId: workerId });
+  await handleEvent(eventJob("turn.started", workerId));
   let row = await telemetry.getTelemetry(workerId);
   assert.equal(row.busy, true);
   assert.equal(row.lastEvent, "thread.turn.started");
 
-  await handleEvent({ type: "usage", threadId: workerId, data: { used: 9000, size: 10000 } });
+  await handleEvent(eventJob("usage", workerId, { used: 9000, size: 10000 }));
   row = await telemetry.getTelemetry(workerId);
   assert.equal(row.usedTokens, 9000);
   assert.equal(row.contextSize, 10000);
@@ -77,12 +78,12 @@ test("unprefixed usage and turn events drive telemetry, budgets and auto-mode wo
   assert.equal((await store.ticketRow(ticket.id)).tokensUsed, 9000);
   assert.equal(await handoffStore.readHandoff(ticket.id), null, "the rollover waits for the turn boundary");
 
-  await handleEvent({ type: "turn.ended", threadId: workerId, data: { outcome: "completed" } });
+  await handleEvent(eventJob("turn.ended", workerId, { outcome: "completed" }));
   const job = await handoffStore.readHandoff(ticket.id);
   assert.equal(job.status, "collecting");
   assert.equal((await store.ticketRow(ticket.id)).handoffRollovers, 1);
 
-  await handleEvent({ type: "turn.ended", threadId: workerId, data: { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 7 } } });
+  await handleEvent(eventJob("turn.ended", workerId, { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 7 } }));
   row = await telemetry.getTelemetry(workerId);
   assert.equal(row.busy, false);
   assert.equal(row.lastOutcome, "completed");
@@ -128,12 +129,12 @@ test("unprefixed supervisor events roll over the project supervisor under mode e
   host.state.pasted.length = 0;
   host.state.toasts.length = 0;
 
-  await handleEvent({ type: "turn.started", threadId: supervisorId });
-  await handleEvent({ type: "usage", threadId: supervisorId, data: { used: 9000, size: 10000 } });
+  await handleEvent(eventJob("turn.started", supervisorId));
+  await handleEvent(eventJob("usage", supervisorId, { used: 9000, size: 10000 }));
   assert.equal((await telemetry.getTelemetry(supervisorId)).busy, true);
   const spawnsBefore = threads.state.spawned.length;
 
-  await handleEvent({ type: "turn.ended", threadId: supervisorId, data: { outcome: "completed" } });
+  await handleEvent(eventJob("turn.ended", supervisorId, { outcome: "completed" }));
   assert.equal(threads.state.spawned.length, spawnsBefore + 1);
   const spawn = threads.state.spawned.at(-1);
   assert.equal(spawn.options.program, "supervisor-cli");
@@ -171,7 +172,7 @@ test("unprefixed supervisor events roll over the project supervisor under mode e
 
   // Replaying events or re-evaluating the old supervisor never spawns a second successor.
   const spawnsAfterRollover = threads.state.spawned.length;
-  await handleEvent({ type: "turn.ended", threadId: supervisorId, data: { outcome: "completed" } });
+  await handleEvent(eventJob("turn.ended", supervisorId, { outcome: "completed" }));
   assert.equal(await rollover.evaluateSupervisorRollover(projectId, supervisorId), null);
   assert.equal(threads.state.spawned.length, spawnsAfterRollover);
   assert.equal((await mode.getMode(projectId)).supervisorThreadId, nextSupervisorId);
@@ -192,10 +193,10 @@ test("supervised supervisor rollover falls back to a structured handoff and past
   host.state.pasted.length = 0;
   host.state.toasts.length = 0;
 
-  await handleEvent({ type: "turn.started", threadId: supervisorId });
-  await handleEvent({ type: "usage", threadId: supervisorId, data: { used: 8000, size: 10000 } });
+  await handleEvent(eventJob("turn.started", supervisorId));
+  await handleEvent(eventJob("usage", supervisorId, { used: 8000, size: 10000 }));
   const spawnsBefore = threads.state.spawned.length;
-  await handleEvent({ type: "turn.ended", threadId: supervisorId, data: { outcome: "completed" } });
+  await handleEvent(eventJob("turn.ended", supervisorId, { outcome: "completed" }));
   assert.equal(threads.state.spawned.length, spawnsBefore + 1);
   const nextSupervisorId = threads.state.spawned.at(-1).id;
   assert.equal(host.state.pasted.length, 1);
@@ -255,10 +256,10 @@ test("unprefixed created, started, deleted and waiting events drive attach, auto
   const childThread = uid("thr_child");
   threads.addThread(childThread, { projectId, status: "idle", parentThreadId: parentThread });
 
-  await handleEvent({ type: "created", threadId: childThread });
+  await handleEvent(eventJob("created", childThread));
   assert.equal((await store.ticketOfThread(childThread))?.id, parentTicket.id);
 
-  await handleEvent({ type: "started", threadId: childThread });
+  await handleEvent(eventJob("started", childThread));
   assert.deepEqual(threads.state.optionCalls.filter(call => call.id === childThread), [{ id: childThread, key: "mode", value: "auto" }]);
   assert.equal(autoMode.attemptedThreads().includes(childThread), true);
 
@@ -268,14 +269,14 @@ test("unprefixed created, started, deleted and waiting events drive attach, auto
   await store.attach(workerTicket.id, workerId);
   supervisorWake.resetSupervisorWake();
   threads.state.sent.length = 0;
-  await handleEvent({ type: "waiting", threadId: workerId });
+  await handleEvent(eventJob("waiting", workerId));
   const flushed = await supervisorWake.flushPending(projectId);
   assert.equal(flushed.woke, true);
   assert.equal(threads.state.sent.length, 1);
   assert.equal(threads.state.sent[0].id, supervisorId);
   assert.match(threads.state.sent[0].text, /#2 Wake/);
 
-  await handleEvent({ type: "deleted", threadId: childThread });
+  await handleEvent(eventJob("deleted", childThread));
   assert.equal(await store.ticketOfThread(childThread), null);
   assert.equal(autoMode.attemptedThreads().includes(childThread), false);
 });
@@ -346,13 +347,13 @@ test("concurrent turn.ended and waiting events spawn only one supervisor success
   threads.addThread(supervisorId, { projectId, status: "idle" });
   await mode.setMode(projectId, { mode: "auto", supervisorThreadId: supervisorId });
   threads.state.output = `before\n${HANDOFF}`;
-  await handleEvent({ type: "turn.started", threadId: supervisorId });
-  await handleEvent({ type: "usage", threadId: supervisorId, data: { used: 9000, size: 10000 } });
+  await handleEvent(eventJob("turn.started", supervisorId));
+  await handleEvent(eventJob("usage", supervisorId, { used: 9000, size: 10000 }));
   const spawnsBefore = threads.state.spawned.length;
 
   await Promise.all([
-    handleEvent({ type: "turn.ended", threadId: supervisorId, data: { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 4 } } }),
-    handleEvent({ type: "waiting", threadId: supervisorId }),
+    handleEvent(eventJob("turn.ended", supervisorId, { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 4 } })),
+    handleEvent(eventJob("waiting", supervisorId)),
   ]);
 
   assert.equal(threads.state.spawned.length, spawnsBefore + 1, "only one successor is spawned");
@@ -411,14 +412,14 @@ test("supervisor rollover happens before queued wakes are flushed into the old s
   await mode.setMode(projectId, { mode: "auto", supervisorThreadId: supervisorId });
   threads.state.output = `before\n${HANDOFF}`;
 
-  await handleEvent({ type: "turn.started", threadId: supervisorId });
-  await handleEvent({ type: "waiting", threadId: workerId });
+  await handleEvent(eventJob("turn.started", supervisorId));
+  await handleEvent(eventJob("waiting", workerId));
   assert.equal(supervisorWake.pendingWakes(projectId).includes(`thread:${workerId}`), true, "the wake is queued while the supervisor is busy");
-  await handleEvent({ type: "usage", threadId: supervisorId, data: { used: 9000, size: 10000 } });
+  await handleEvent(eventJob("usage", supervisorId, { used: 9000, size: 10000 }));
   const spawnsBefore = threads.state.spawned.length;
   threads.state.sent.length = 0;
 
-  await handleEvent({ type: "turn.ended", threadId: supervisorId, data: { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 5 } } });
+  await handleEvent(eventJob("turn.ended", supervisorId, { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 5 } }));
 
   assert.equal(threads.state.spawned.length, spawnsBefore + 1);
   const nextId = threads.state.spawned.at(-1).id;

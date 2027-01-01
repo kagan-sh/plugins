@@ -13,6 +13,7 @@ const handoffStore = await import("./store-handoff.js");
 const handoff = await import("./handoff.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
+const { eventJob } = await import("./test/support/event-job.js");
 await store.ready();
 
 const uid = (prefix) => `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
@@ -194,11 +195,11 @@ test("thread.usage and thread.turn.ended events drive telemetry, handoff collect
   const { handleEvent } = await import("./main.js");
   const { projectId, ticket, threadId } = await setup("backlog", { budgetTokens: 1000 });
   const HANDOFF = "## Handoff\n\n### Goal\nShip it\n\n### Verified\nTests pass\n";
-  await handleEvent({ type: "thread.usage", threadId, data: { used: 1200, size: 10000 } });
+  await handleEvent(eventJob("usage", threadId, { used: 1200, size: 10000 }));
   assert.equal((await store.ticketRow(ticket.id)).tokensUsed, 1200);
   assert.equal((await store.ticketRow(ticket.id)).budgetLimited, true);
   await handoff.startHandoff(ticket.id, { sourceThreadIds: [threadId], persona: null });
-  await handleEvent({ type: "thread.turn.ended", threadId, data: { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 5 } } });
+  await handleEvent(eventJob("turn.ended", threadId, { outcome: "completed", lastAssistantMessage: { text: HANDOFF, seq: 5 } }));
   const detail = await store.ticketRow(ticket.id);
   assert.ok(detail);
   assert.equal(threads.state.spawned.length, 1);

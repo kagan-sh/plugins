@@ -28,7 +28,6 @@ function setupDom(width = 1024) {
     "HTMLButtonElement", "HTMLSelectElement", "KeyboardEvent", "Event", "CustomEvent", "Node",
     "DocumentFragment", "MouseEvent",
   ];
-  /** @type {Record<string, any>} */ (globalThis);
   for (const key of globals) /** @type {Record<string, any>} */ (globalThis)[key] = key === "window" ? window : /** @type {any} */ (window)[key];
   return { dom, window, document: window.document };
 }

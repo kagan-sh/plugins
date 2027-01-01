@@ -9,6 +9,7 @@ const store = await import("./store.js");
 const mode = await import("./mode.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
+const { eventJob } = await import("./test/support/event-job.js");
 const { execute } = await import("./cli.js");
 await import("./commands.js");
 await store.ready();
@@ -191,7 +192,7 @@ test("createAutoMode never falls back to loose thread projectId and leaves loose
   threads.addThread(looseId, { projectId });
   await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
   const { handleEvent } = await import("./main.js");
-  await handleEvent({ type: "thread.started", threadId: looseId });
+  await handleEvent(eventJob("started", looseId));
   assert.deepEqual(threads.state.optionCalls, []);
   const direct = await autoMode.applyForThread(looseId);
   assert.equal(direct.applied, false);
@@ -219,7 +220,7 @@ test("createAutoMode skips supervisor metadata and stored supervisor roles befor
     const direct = await autoMode.applyForThread(id, { projectId });
     assert.equal(direct.applied, false);
     assert.equal(direct.reason, "supervisor");
-    await handleEvent({ type: "thread.started", threadId: id });
+    await handleEvent(eventJob("started", id));
   }
   assert.deepEqual(threads.state.optionCalls, []);
 });
@@ -234,7 +235,7 @@ test("thread.started applies to a spawned ticket thread racing attach via its ti
   const threadId = `thr_race_attach_${Math.random().toString(36).slice(2, 8)}`;
   threads.addThread(threadId, { projectId, metadata: { kanbanTicketId: ticket.id } });
   const { handleEvent } = await import("./main.js");
-  await handleEvent({ type: "thread.started", threadId });
+  await handleEvent(eventJob("started", threadId));
   assert.deepEqual(threads.state.optionCalls, [{ id: threadId, key: "mode", value: "auto" }]);
 });
 
@@ -319,7 +320,7 @@ test("thread.started does not clobber an explicit safe profile mode", async (t) 
   assert.deepEqual(spawn.options.options, { mode: "build" });
   assert.equal(spawn.options.metadata.kanbanExplicitMode, "build");
   const { handleEvent } = await import("./main.js");
-  await handleEvent({ type: "thread.started", threadId: spawn.id });
+  await handleEvent(eventJob("started", spawn.id));
   assert.deepEqual(threads.state.optionCalls, []);
   const direct = await autoMode.applyForThread(spawn.id, { projectId });
   assert.equal(direct.applied, false);

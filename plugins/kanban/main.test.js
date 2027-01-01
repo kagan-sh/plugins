@@ -11,6 +11,7 @@ const supervisorWake = await import("./supervisor-wake.js");
 const autoMode = await import("./auto-mode.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
+const { eventJob } = await import("./test/support/event-job.js");
 await store.ready();
 
 async function project() {
@@ -62,7 +63,7 @@ test("opening the board opens the shown project's board, not a ticket that needs
   const elsewhere = await store.createTicket({ projectId: other, title: "Elsewhere needs you", kind: "task" });
   await store.proposeMove(elsewhere.id, "in-progress");
   host.reset();
-  await handleCommand({ command: "open-board", projectId: other });
+  await handleCommand({ id: "job_cmd", kind: "command", command: "open-board", projectId: other, threadId: null });
   assert.deepEqual(host.state.openedPanels.at(-1), {
     id: "board",
     props: { projectId: other, ticketId: undefined },
@@ -94,11 +95,11 @@ test("a repeated busy mark does not wake watchers", async () => {
   const { handleEvent } = await import("./main.js");
   const threadId = `thr_busy_${Math.random().toString(36).slice(2, 8)}`;
   const start = store.currentGeneration();
-  await handleEvent({ type: "thread.turn.started", threadId });
+  await handleEvent(eventJob("turn.started", threadId));
   assert.equal(store.currentGeneration(), start + 1);
-  await handleEvent({ type: "thread.turn.started", threadId });
+  await handleEvent(eventJob("turn.started", threadId));
   assert.equal(store.currentGeneration(), start + 1);
-  await handleEvent({ type: "thread.turn.ended", threadId });
+  await handleEvent(eventJob("turn.ended", threadId));
   assert.equal(store.currentGeneration(), start + 2);
 });
 
@@ -115,7 +116,7 @@ test("an attached thread finishing wakes the project supervisor", async (t) => {
   threads.state.sent.length = 0;
   t.after(() => supervisorWake.resetSupervisorWake());
 
-  await handleEvent({ type: "thread.waiting", threadId: workerId });
+  await handleEvent(eventJob("waiting", workerId));
   assert.equal(threads.state.sent.length, 0, "the wake is debounced, not immediate");
   const flushed = await supervisorWake.flushPending(projectId);
   assert.equal(flushed.woke, true);
@@ -143,20 +144,20 @@ test("ticket wakes ignore supervisor self-events and coalesce while the supervis
   assert.equal(supervisorWake.pendingWakes(projectId).length, 0);
   assert.equal(threads.state.sent.length, 0);
 
-  await handleEvent({ type: "thread.turn.started", threadId: supervisorId });
+  await handleEvent(eventJob("turn.started", supervisorId));
   await store.editTicket(ticket.id, { title: "Edited by worker" }, { actorThreadId: workerId });
   await store.createTicket({ projectId, title: "Created by worker", kind: "task", actorThreadId: workerId });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(threads.state.sent.length, 0, "nothing wakes while the supervisor is busy");
   assert.ok(supervisorWake.pendingWakes(projectId).length >= 2);
 
-  await handleEvent({ type: "thread.turn.ended", threadId: supervisorId });
+  await handleEvent(eventJob("turn.ended", supervisorId));
   assert.equal(threads.state.sent.length, 1, "one trailing wake is sent when the supervisor finishes");
   assert.equal(threads.state.sent[0].id, supervisorId);
   assert.match(threads.state.sent[0].text, /Edited by worker/);
   assert.match(threads.state.sent[0].text, /Created by worker/);
 
-  await handleEvent({ type: "thread.waiting", threadId: supervisorId });
+  await handleEvent(eventJob("waiting", supervisorId));
   assert.equal(threads.state.sent.length, 1, "later finish events do not double-wake");
 });
 
@@ -174,8 +175,8 @@ test("thread.started applies safe mode=auto once to a worker attached in an auto
   await store.attach(ticket.id, workerId);
   await mode.setMode(projectId, { mode: "auto", supervisorThreadId: supervisorId, actorThreadId: null });
 
-  await handleEvent({ type: "thread.started", threadId: workerId });
-  await handleEvent({ type: "thread.started", threadId: workerId });
+  await handleEvent(eventJob("started", workerId));
+  await handleEvent(eventJob("started", workerId));
   assert.deepEqual(threads.state.optionCalls, [{ id: workerId, key: "mode", value: "auto" }]);
   assert.equal(threads.state.optionCalls.some(call => call.value === "approve_all"), false);
   assert.ok(host.state.logs.some(entry => entry.level === "debug" && entry.message.includes(`Applied safe mode=auto to thread ${workerId}`)));
@@ -192,7 +193,7 @@ test("thread.started skips auto mode in manual and supervised projects and for t
     const ticket = await store.createTicket({ projectId, title: `Board ${boardMode}`, kind: "task" });
     await store.attach(ticket.id, workerId);
     await mode.setMode(projectId, { mode: boardMode, actorThreadId: null });
-    await handleEvent({ type: "thread.started", threadId: workerId });
+    await handleEvent(eventJob("started", workerId));
   }
 
   const autoProject = await project();
@@ -201,7 +202,7 @@ test("thread.started skips auto mode in manual and supervised projects and for t
   const supervisorTicket = await store.createTicket({ projectId: autoProject, title: "Supervisor thread", kind: "task" });
   await store.attach(supervisorTicket.id, supervisorId);
   await mode.setMode(autoProject, { mode: "auto", supervisorThreadId: supervisorId, actorThreadId: null });
-  await handleEvent({ type: "thread.started", threadId: supervisorId });
+  await handleEvent(eventJob("started", supervisorId));
   assert.equal(threads.state.optionCalls.length, 0);
 });
 
@@ -215,30 +216,32 @@ test("thread.started skips loose threads and orchestrator metadata before superv
   threads.addThread(looseId, { projectId });
   threads.addThread(orchestratorId, { projectId, metadata: { kanbanRole: "supervisor", kanbanOrchestrator: true } });
   await mode.setMode(projectId, { mode: "auto", supervisorThreadId: null, actorThreadId: null });
-  await handleEvent({ type: "thread.started", threadId: looseId });
-  await handleEvent({ type: "thread.started", threadId: orchestratorId });
+  await handleEvent(eventJob("started", looseId));
+  await handleEvent(eventJob("started", orchestratorId));
   assert.deepEqual(threads.state.optionCalls, []);
 });
 
 test("stop, exit, archive and delete forget a thread so restarts apply auto mode again", async (t) => {
   t.after(() => autoMode.resetAutoMode());
-  for (const event of ["thread.stopped", "thread.exited", "thread.archived", "thread.deleted"]) {
+  /** @type {("stopped" | "exited" | "archived" | "deleted")[]} */
+  const lifecycleEvents = ["stopped", "exited", "archived", "deleted"];
+  for (const event of lifecycleEvents) {
     autoMode.resetAutoMode();
     threads.state.optionCalls.length = 0;
     const projectId = await project();
-    const workerId = `thr_${event.replace("thread.", "")}_${Math.random().toString(36).slice(2, 8)}`;
+    const workerId = `thr_${event}_${Math.random().toString(36).slice(2, 8)}`;
     threads.addThread(workerId, { projectId, status: "idle" });
-    const ticket = await store.createTicket({ projectId, title: `Lifecycle ${event}`, kind: "task" });
+    const ticket = await store.createTicket({ projectId, title: `Lifecycle thread.${event}`, kind: "task" });
     await store.attach(ticket.id, workerId);
     await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
-    await handleEvent({ type: "thread.started", threadId: workerId });
+    await handleEvent(eventJob("started", workerId));
     assert.equal(threads.state.optionCalls.length, 1);
     assert.equal(autoMode.attemptedThreads().includes(workerId), true);
-    await handleEvent({ type: event, threadId: workerId });
-    assert.equal(autoMode.attemptedThreads().includes(workerId), false, `${event} forgets the thread`);
-    if (event !== "thread.deleted") {
-      await handleEvent({ type: "thread.started", threadId: workerId });
-      assert.equal(threads.state.optionCalls.length, 2, `${event} lets a restart apply auto mode again`);
+    await handleEvent(eventJob(event, workerId));
+    assert.equal(autoMode.attemptedThreads().includes(workerId), false, `thread.${event} forgets the thread`);
+    if (event !== "deleted") {
+      await handleEvent(eventJob("started", workerId));
+      assert.equal(threads.state.optionCalls.length, 2, `thread.${event} lets a restart apply auto mode again`);
     }
   }
 });
@@ -274,7 +277,7 @@ test("thread.started tolerates a provider that rejects mode=auto and never throw
   await mode.setMode(projectId, { mode: "auto", actorThreadId: null });
   threads.state.optionError = new Error("provider does not support mode=auto");
 
-  await handleEvent({ type: "thread.started", threadId: workerId });
+  await handleEvent(eventJob("started", workerId));
   assert.equal(threads.state.optionCalls.length, 0);
   assert.ok(host.state.logs.some(entry => entry.level === "debug" && entry.message.includes("Couldn't apply mode=auto")));
   assert.equal(host.state.logs.some(entry => entry.level === "error"), false);
