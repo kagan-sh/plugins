@@ -44,7 +44,24 @@ export function ticketMatches(ticket, search) {
   return words.includes(search.trim().toLowerCase());
 }
 
-const WORKING = new Set(["starting", "active", "stopping"]);
+const ALWAYS_WORKING = new Set(["starting", "running", "stopping"]);
+
+/** True while a thread is starting/stopping or actively mid-turn (an alive `active` ACP thread with `busy !== true` is idle). */
+export function threadIsWorking(thread) {
+  if (!thread) return false;
+  const status = String(thread.status ?? "");
+  if (ALWAYS_WORKING.has(status)) return true;
+  if (status === "active") return thread.busy === true;
+  return false;
+}
+
+/** Display status for status marks: maps an alive-but-idle `active` thread (`busy !== true`) to `"idle"` so it does not spin. */
+export function threadDisplayStatus(thread) {
+  if (!thread) return "idle";
+  const status = String(thread.status ?? "idle");
+  if (status === "active" && thread.busy !== true) return "idle";
+  return status;
+}
 
 /** The start gate computed by board data, or the shared rule for a ticket that carries its description. */
 function startIssue(ticket) {
@@ -292,7 +309,7 @@ export function threadStatusLine(threads) {
   let pending = 0;
   let need = 0;
   for (const thread of threads ?? []) {
-    if (WORKING.has(thread.status)) working += 1;
+    if (threadIsWorking(thread)) working += 1;
     else if (thread.status === "pending") pending += 1;
     if (attention(thread)) need += 1;
   }

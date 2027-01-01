@@ -2,7 +2,7 @@
 // Board page controller: renders the board and ticket detail, sends intents to the plugin, and
 // never polls. State arrives on requests and plugin pushes.
 import { AGE_WARN_DAYS, GATE_DEFAULTS } from "../rules.js";
-import { STAGES, TITLES, boardIndex, linkChoices, parseDrag, planMove, rankOrder, dropOnCard, dropOnColumn, dropOnLoose, ticketMatches } from "../model.js";
+import { STAGES, TITLES, boardIndex, linkChoices, parseDrag, planMove, rankOrder, dropOnCard, dropOnColumn, dropOnLoose, threadDisplayStatus, ticketMatches } from "../model.js";
 import { boardView, ticketsIn, waitingTickets } from "../view-model.js";
 import { applyPendingFocus, button, captureFocus, el, menuControl, restoreFocus, statusMark, svgIcon, textButton, tiny } from "./dom.js";
 import { cardSignature, renderCard } from "./cards-view.js";
@@ -1389,7 +1389,8 @@ function renderLoose(loose) {
     row.dataset.drag = `thread:${thread.id}`;
     row.draggable = true;
     if (ui.drag && ui.drag.kind === "thread" && ui.drag.id === thread.id) row.classList.add("dimmed");
-    row.append(statusMark(thread.status));
+    const displayStatus = threadDisplayStatus(thread);
+    row.append(statusMark(displayStatus));
     row.append(textButton({
       id: `loose-open:${thread.id}`,
       label: thread.title,

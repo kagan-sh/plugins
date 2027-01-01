@@ -16,7 +16,12 @@ function threadView(thread) {
   /** @type {Record<string, unknown>} */
   const out = {};
   for (const field of THREAD_FIELDS) if (thread[field] !== undefined) out[field] = thread[field];
+  out.busy = busy.isBusy(String(thread.id));
   return out;
+}
+
+function withBusy(thread) {
+  return { ...thread, busy: busy.isBusy(String(thread.id)) };
 }
 
 function marks(count) {
@@ -90,6 +95,7 @@ export async function board(projectIds, options = {}) {
     for (const [id, thread] of loaded.byId) threadById.set(id, thread);
     unknownIds = loaded.unknown;
   }
+  await busy.seedMissing([...threadById.values()].filter((thread) => thread.archivedAt === null && thread.status === "active"));
   const linksByTicket = new Map();
   for (const link of links) {
     const key = String(link.ticket_id);
@@ -119,11 +125,11 @@ export async function board(projectIds, options = {}) {
       const thread = threadById.get(String(link.thread_id));
       if (!thread || thread.visibility === "hidden") continue;
       if (thread.archivedAt === null) {
-        live.push(compact ? threadView(thread) : thread);
+        live.push(compact ? threadView(thread) : withBusy(thread));
         const at = Number(thread.updatedAt);
         if (at > updatedAt) updatedAt = at;
       } else if (Number(link.archived_by_done) === 1) {
-        archivedByDone.push(compact ? threadView(thread) : thread);
+        archivedByDone.push(compact ? threadView(thread) : withBusy(thread));
       }
     }
     const job = handoffByTicket.get(t.id);
@@ -181,7 +187,7 @@ export async function board(projectIds, options = {}) {
   const loose = [];
   for (const thread of threadById.values()) {
     if (wanted.has(String(thread.projectId)) && thread.archivedAt === null && thread.visibility !== "hidden" && !linkedIds.has(String(thread.id))) {
-      loose.push(compact ? threadView(thread) : thread);
+      loose.push(compact ? threadView(thread) : withBusy(thread));
     }
   }
   return { tickets, loose };
@@ -209,6 +215,7 @@ export async function detail(id) {
     for (const [id, thread] of loaded.byId) threadById.set(id, thread);
     unknownIds = loaded.unknown;
   }
+  await busy.seedMissing([...threadById.values()].filter((thread) => thread.archivedAt === null && thread.status === "active"));
   const live = [];
   const archivedByDone = [];
   let updatedAt = own.updatedAt;
@@ -216,9 +223,9 @@ export async function detail(id) {
     const thread = threadById.get(String(link.thread_id));
     if (!thread || thread.visibility === "hidden") continue;
     if (thread.archivedAt === null) {
-      live.push(thread);
+      live.push(withBusy(thread));
       if (Number(thread.updatedAt) > updatedAt) updatedAt = Number(thread.updatedAt);
-    } else if (Number(link.archived_by_done) === 1) archivedByDone.push(thread);
+    } else if (Number(link.archived_by_done) === 1) archivedByDone.push(withBusy(thread));
   }
   const childIds = childRows.map((row) => String(row.id));
   const childBlocks = childIds.length

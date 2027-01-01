@@ -1,7 +1,7 @@
 // @ts-check
 // Board card renderers.
 import { AGE_WARN_DAYS, daysInStage } from "../rules.js";
-import { criteriaLine, needsYou, openBlockers, pendingMoveControls, subTicketLine, threadStatusLine } from "../model.js";
+import { criteriaLine, needsYou, openBlockers, pendingMoveControls, subTicketLine, threadDisplayStatus, threadIsWorking, threadStatusLine } from "../model.js";
 import { HANDING_OFF, cardPreview, statusWord } from "../view-model.js";
 import { button, el, menuControl, statusMark, svgIcon, textButton, tiny } from "./dom.js";
 import { renderGateTransition, renderHandoffTransition } from "./gate-transition.js";
@@ -178,7 +178,7 @@ function cardThreads(ctx, t) {
     : "";
   const open = ctx.ui.openThreads.has(t.id);
   if (!runLine && !open) return null;
-  const hasWorking = /\bworking\b/i.test(runLine) || t.threads.some((thread) => thread.status === "active" || thread.status === "working" || thread.status === "running");
+  const hasWorking = t.threads.some(threadIsWorking);
   const container = el("div", "card-threads");
   container.dataset.open = String(open);
   const toggle = el("button", "kagan-button text-action card-thread-toggle");
@@ -209,7 +209,8 @@ function cardThreads(ctx, t) {
     row.dataset.drag = `thread:${thread.id}`;
     row.draggable = true;
     if (ctx.ui.drag && ctx.ui.drag.kind === "thread" && ctx.ui.drag.id === thread.id) row.classList.add("dimmed");
-    row.append(statusMark(thread.status, statusWord(thread.status)));
+    const displayStatus = threadDisplayStatus(thread);
+    row.append(statusMark(displayStatus, statusWord(displayStatus)));
     row.append(textButton({
       id: `card-thread:${thread.id}`,
       label: thread.title,
@@ -249,7 +250,7 @@ export function cardSignature(ctx, t) {
   }
   const parent = t.parentId ? index.byId.get(t.parentId) : null;
   const children = index.children.get(t.id) ?? [];
-  const threads = t.threads.map((thread) => `${thread.id}:${thread.status}:${thread.title}:${thread.indicator ?? ""}:${thread.lastReadAt ?? ""}:${thread.latestAttentionAt ?? ""}`).join(",");
+  const threads = t.threads.map((thread) => `${thread.id}:${thread.status}:${thread.busy ? "1" : "0"}:${thread.title}:${thread.indicator ?? ""}:${thread.lastReadAt ?? ""}:${thread.latestAttentionAt ?? ""}`).join(",");
   const blockers = openBlockers(t).map((blocker) => `${blocker.id}:${blocker.number}`).join(",");
   const criteria = criteriaLine(t.description, t.kind, t.acceptanceCriteria) ?? "";
   const handoff = t.handoff ? `${t.handoff.status}:${t.handoff.error ?? ""}:${t.handoff.done ?? ""}:${t.handoff.total ?? ""}:${t.handoff.consolidate ?? ""}` : "";

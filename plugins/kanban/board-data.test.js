@@ -266,3 +266,33 @@ test("a compact board does not read transition-archived threads on refresh, even
   await boardData.board([projectId], { compact: true });
   assert.equal(threads.state.calls.get, 0, "an archived thread is not read again after Done");
 });
+
+test("board and detail seed and expose true turn busy state for active ACP threads", async () => {
+  const busy = await import("./busy.js");
+  const projectId = await project();
+  const idleTicket = await store.createTicket({ projectId, title: "Alive idle ACP", kind: "task" });
+  const workingTicket = await store.createTicket({ projectId, title: "Mid-turn ACP", kind: "task" });
+  threads.addThread("thr_acp_idle", { projectId, title: "Idle ACP", status: "active" });
+  threads.addEvent("thr_acp_idle", { type: "turn.started" });
+  threads.addEvent("thr_acp_idle", { type: "turn.ended" });
+  threads.addThread("thr_acp_busy", { projectId, title: "Busy ACP", status: "active" });
+  threads.addEvent("thr_acp_busy", { type: "turn.started" });
+  await store.attach(idleTicket.id, "thr_acp_idle");
+  await store.attach(workingTicket.id, "thr_acp_busy");
+
+  const compact = await boardData.board([projectId], { compact: true });
+  const compactIdle = compact.tickets.find((item) => item.id === idleTicket.id)?.threads[0];
+  const compactBusy = compact.tickets.find((item) => item.id === workingTicket.id)?.threads[0];
+  assert.equal(compactIdle?.status, "active");
+  assert.equal(compactIdle?.busy, false, "an active thread whose turn ended is not busy");
+  assert.equal(compactBusy?.status, "active");
+  assert.equal(compactBusy?.busy, true, "an active thread mid-turn is busy");
+
+  const detailIdle = await boardData.detail(idleTicket.id);
+  assert.equal(detailIdle.threads[0]?.busy, false);
+
+  // Live turn events update busy immediately on subsequent board reads.
+  busy.record("thread.turn.ended", "thr_acp_busy");
+  const afterEnd = await boardData.board([projectId], { compact: true });
+  assert.equal(afterEnd.tickets.find((item) => item.id === workingTicket.id)?.threads[0]?.busy, false);
+});
