@@ -16,6 +16,7 @@ import * as telemetry from "./telemetry.js";
 import * as supervisorWake from "./supervisor-wake.js";
 import { onTicketChange } from "./ticket-changes.js";
 import { collectWorktreeInfo } from "./worktree.js";
+import * as github from "./github.js";
 import { footprintOverlap } from "./rules.js";
 
 export const RECONCILER_ACTOR = "reconciler";
@@ -526,6 +527,10 @@ async function inProgressPass(ctx) {
     const { thread: writer } = await currentWriter(ticket);
     if (!writer) continue;
     if (!(await quietTerminal(writer, ticket))) continue;
+    if (ticket.prNumber == null) {
+      const prNumber = await github.autolinkTicket(ticket);
+      if (prNumber != null) ticket.prNumber = prNumber;
+    }
     const evaluated = await gates.evaluateTransition(ticket, "in-progress", "review", { actorThreadId: String(writer.id) });
     if (evaluated.blocked) {
       const record = await telemetry.getTelemetry(String(writer.id)).catch(() => null);
