@@ -69,6 +69,27 @@ test("opening the board opens the shown project's board, not a ticket that needs
   });
 });
 
+test("concurrent events for one unseen thread run in arrival order without UNIQUE errors", async () => {
+  const { handleJob } = await import("./main.js");
+  const telemetry = await import("./telemetry.js");
+  const workerId = `thr_burst_${Math.random().toString(36).slice(2, 8)}`;
+  threads.addThread(workerId, { status: "active" });
+  host.state.logs.length = 0;
+  await Promise.all([
+    handleJob({ kind: "event", id: "job_1", type: "thread.usage", threadId: workerId, data: { used: 5000, size: 10000 } }),
+    handleJob({ kind: "event", id: "job_2", type: "thread.turn.started", threadId: workerId }),
+    handleJob({ kind: "event", id: "job_3", type: "thread.turn.ended", threadId: workerId, data: { outcome: "completed", lastAssistantMessage: { text: "done", seq: 3 } } }),
+  ]);
+  const row = await telemetry.getTelemetry(workerId);
+  assert.equal(row.usedTokens, 5000);
+  assert.equal(row.contextSize, 10000);
+  assert.equal(row.busy, false);
+  assert.equal(row.lastEvent, "thread.turn.ended");
+  assert.equal(row.lastOutcome, "completed");
+  assert.equal(row.lastAssistantText, "done");
+  assert.equal(host.state.logs.some(entry => entry.level === "error" && /UNIQUE/i.test(entry.message)), false);
+});
+
 test("a repeated busy mark does not wake watchers", async () => {
   const { handleEvent } = await import("./main.js");
   const threadId = `thr_busy_${Math.random().toString(36).slice(2, 8)}`;

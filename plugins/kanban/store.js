@@ -97,6 +97,11 @@ export const MIGRATIONS = [
   `ALTER TABLE board_rules ADD COLUMN role_profiles_json TEXT`,
   // Thread rows retired when a ticket changes stage stay for role attribution (review verdicts).
   `ALTER TABLE ticket_thread ADD COLUMN archived_by_transition INTEGER NOT NULL DEFAULT 0`,
+  // Provider-side compaction self-reporting on telemetry rows.
+  `ALTER TABLE thread_telemetry ADD COLUMN compaction_at INTEGER`,
+  `ALTER TABLE thread_telemetry ADD COLUMN compaction_from_tokens INTEGER`,
+  `ALTER TABLE thread_telemetry ADD COLUMN compaction_to_tokens INTEGER`,
+  `ALTER TABLE thread_telemetry ADD COLUMN compaction_from_pct REAL`,
 ];
 
 // A released version edited these two statements in place, so a board that opened before the
