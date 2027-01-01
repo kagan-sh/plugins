@@ -39,6 +39,15 @@ function normalizeKind(kind) {
   return String(kind ?? "").replace(/^ticket\./, "");
 }
 
+function payloadParentThreadId(event) {
+  if (!event || typeof event !== "object") return undefined;
+  if (Object.hasOwn(event, "parentThreadId")) return event.parentThreadId;
+  if (event.thread && typeof event.thread === "object" && Object.hasOwn(event.thread, "parentThreadId")) {
+    return event.thread.parentThreadId;
+  }
+  return undefined;
+}
+
 function defaultSchedule(fn, ms) {
   // QuickJS provides timers clamped to at least 4 ms; fall back to a microtask if a host omits them.
   if (typeof setTimeout === "function") {
@@ -267,6 +276,20 @@ export function createSupervisorWake(deps) {
     }
   }
 
+  async function parentThreadOf(threadId, event) {
+    const fromPayload = payloadParentThreadId(event);
+    if (fromPayload !== undefined) return fromPayload == null ? null : String(fromPayload);
+    try {
+      const thread = await readThread(threadId);
+      const parent = thread?.parentThreadId;
+      return parent == null ? null : String(parent);
+    } catch (error) {
+      // A missing or unreadable thread must never drop a wake: treat its parent as unknown.
+      log("debug", `Couldn't read thread ${threadId} to check its parent: ${error}`);
+      return null;
+    }
+  }
+
   async function enqueueException(projectId, currentMode, exception) {
     const ticketId = exception.ticketId == null ? null : String(exception.ticketId);
     const number = exception.number == null ? null : Number(exception.number);
@@ -462,6 +485,10 @@ export function createSupervisorWake(deps) {
       return { handled: false, skipped: true, reason: "supervisor-event", flushed };
     }
     if (!ticket) return { handled: false, flushed, reason: "not-attached" };
+    if (ticket.stage === "done") {
+      log("debug", `Supervisor wake skipped: ${threadId} is on done ticket ${ticket.id}`);
+      return { handled: false, skipped: true, reason: "ticket-done", flushed };
+    }
     const projectId = String(ticket.projectId);
     let currentMode;
     try {
@@ -476,6 +503,12 @@ export function createSupervisorWake(deps) {
     if (supervisorId === threadId) {
       log("debug", `Supervisor wake skipped: ${threadId} is the supervisor of ${projectId}`);
       return { handled: false, skipped: true, reason: "supervisor-event", flushed };
+    }
+    const parentThreadId = await parentThreadOf(threadId, event);
+    if (parentThreadId && parentThreadId === supervisorId) {
+      // The host already delivers child completions directly to the parent supervisor thread.
+      log("debug", `Supervisor wake skipped: ${threadId} is a direct child of supervisor ${supervisorId}`);
+      return { handled: false, skipped: true, reason: "direct-child", flushed };
     }
 
     const rules = await rulesOf(projectId);

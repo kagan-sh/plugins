@@ -352,6 +352,93 @@ test("the default timer scheduler coalesces a burst", async () => {
   assert.match(sent[0].text, /moved to review/);
 });
 
+for (const type of ["thread.turn.ended", "thread.waiting", "thread.idle", "thread.failed", "thread.exited"]) {
+  test(`done-ticket ${type} does not wake the supervisor`, async () => {
+    const h = harness();
+    h.addProject("prj_1");
+    h.addThread("thr_sup");
+    h.addThread("thr_worker");
+    h.attach("thr_worker", { id: "tkt_done", projectId: "prj_1", number: 11, title: "Already done", stage: "done" });
+
+    const result = await h.wake.handleThreadEvent({ type, threadId: "thr_worker" });
+    assert.equal(result.handled, false);
+    assert.equal(result.skipped, true);
+    assert.equal(result.reason, "ticket-done");
+    assert.equal(h.timers.length, 0);
+    await h.fireTimers();
+    assert.equal(h.sent.length, 0);
+  });
+}
+
+test("a direct child of the supervisor does not queue a duplicate wake", async () => {
+  const h = harness();
+  h.addProject("prj_1");
+  h.addThread("thr_sup");
+  h.addThread("thr_child", { parentThreadId: "thr_sup" });
+  h.attach("thr_child", { id: "tkt_child", projectId: "prj_1", number: 12, title: "Child work", stage: "in-progress" });
+
+  const result = await h.wake.handleThreadEvent({ type: "thread.turn.ended", threadId: "thr_child" });
+  assert.equal(result.handled, false);
+  assert.equal(result.skipped, true);
+  assert.equal(result.reason, "direct-child");
+  assert.equal(h.timers.length, 0);
+  await h.fireTimers();
+  assert.equal(h.sent.length, 0);
+});
+
+test("a direct child identified from the event payload is deduplicated too", async () => {
+  const h = harness();
+  h.addProject("prj_1");
+  h.addThread("thr_sup");
+  h.addThread("thr_child_payload");
+  h.attach("thr_child_payload", { id: "tkt_child_payload", projectId: "prj_1", number: 14, title: "Payload child", stage: "in-progress" });
+
+  const result = await h.wake.handleThreadEvent({ type: "thread.waiting", threadId: "thr_child_payload", parentThreadId: "thr_sup" });
+  assert.equal(result.skipped, true);
+  assert.equal(result.reason, "direct-child");
+  assert.equal(h.timers.length, 0);
+  await h.fireTimers();
+  assert.equal(h.sent.length, 0);
+});
+
+test("an unreadable thread parent never drops a wake", async () => {
+  const h = harness();
+  h.addProject("prj_1");
+  h.addThread("thr_sup");
+  h.addThread("thr_worker_err");
+  h.attach("thr_worker_err", { id: "tkt_err", projectId: "prj_1", number: 15, title: "Unknown parent", stage: "in-progress" });
+  h.setReadThread(async (threadId) => {
+    if (threadId === "thr_worker_err") throw new Error("database locked");
+    const thread = h.threads.get(threadId);
+    if (!thread) throw new Error(`No thread ${threadId}`);
+    return thread;
+  });
+
+  const result = await h.wake.handleThreadEvent({ type: "thread.waiting", threadId: "thr_worker_err" });
+  assert.equal(result.handled, true);
+  assert.equal(result.queued, true);
+  await h.fireTimers();
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0].text, /#15 Unknown parent/);
+});
+
+test("a non-child thread on an active ticket still wakes the supervisor", async () => {
+  const h = harness();
+  h.addProject("prj_1");
+  h.addThread("thr_sup");
+  h.addThread("thr_other_parent");
+  h.addThread("thr_worker", { parentThreadId: "thr_other_parent" });
+  h.attach("thr_worker", { id: "tkt_active", projectId: "prj_1", number: 13, title: "Active work", stage: "in-progress" });
+
+  const result = await h.wake.handleThreadEvent({ type: "thread.waiting", threadId: "thr_worker" });
+  assert.equal(result.handled, true);
+  assert.equal(result.queued, true);
+  await h.fireTimers();
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].id, "thr_sup");
+  assert.match(h.sent[0].text, /#13 Active work/);
+});
+
 test("formatWakePrompt names the project, items, brief command and quiet rule", () => {
   const text = formatWakePrompt("prj_x", [{ text: "Ticket #1 Demo was created" }]);
   assert.match(text, /project prj_x/);
