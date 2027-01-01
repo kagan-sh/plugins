@@ -9,6 +9,7 @@ import * as handoffStore from "./store-handoff.js";
 import * as telemetry from "./telemetry.js";
 import * as mode from "./mode.js";
 import * as effects from "./effects.js";
+import * as queueForward from "./queue-forward.js";
 
 export const WRAP_UP_PROMPT = `The ticket's token budget is exhausted. Do not start new work. Stop at an atomic step, cancel any nested subagents, and do not push or open a pull request unless already asked. If there are uncommitted edits, commit them as one wip: commit and note any red checks. Then reply with a ## Handoff (Goal, Completed, Verified, Decisions, Next, Blocked) so the next thread can finish.`;
 
@@ -172,20 +173,39 @@ async function executeSupervisorRollover(projectId, sourceThreadId, context) {
 
   let archived = false;
   let archiveWarning = null;
+  let forwardedQueue = null;
   try {
-    const archiveEffect = await effects.runEffect({
-      ...effectInput("archive", "supervisor-archive"),
-      effectId: effects.effectId(scope, windowId, "archive"),
-    }, async () => {
-      const source = await store.readThread(sourceThreadId);
-      if (!source || source.archivedAt !== null) return { archived: false, threadId: sourceThreadId };
-      await threads.archive(sourceThreadId);
-      return { archived: true, threadId: sourceThreadId };
+    forwardedQueue = await queueForward.forwardQueuedMessages({
+      threads,
+      sourceId: sourceThreadId,
+      successorId: nextId,
+      projectId,
+      windowId,
+      ticketId: null,
+      modeEpoch,
+      scope,
+      logWarn,
     });
-    archived = Boolean(archiveEffect.value?.archived);
   } catch (error) {
-    archiveWarning = error instanceof Error ? error.message : String(error);
-    logWarn(`Couldn't archive rolled-over supervisor ${sourceThreadId}: ${archiveWarning}`);
+    archiveWarning = `Couldn't forward queued messages from ${sourceThreadId}: ${error instanceof Error ? error.message : String(error)}`;
+    logWarn(`Skipped archiving rolled-over supervisor ${sourceThreadId}: ${archiveWarning}`);
+  }
+  if (!archiveWarning) {
+    try {
+      const archiveEffect = await effects.runEffect({
+        ...effectInput("archive", "supervisor-archive"),
+        effectId: effects.effectId(scope, windowId, "archive"),
+      }, async () => {
+        const source = await store.readThread(sourceThreadId);
+        if (!source || source.archivedAt !== null) return { archived: false, threadId: sourceThreadId };
+        await threads.archive(sourceThreadId);
+        return { archived: true, threadId: sourceThreadId };
+      });
+      archived = Boolean(archiveEffect.value?.archived);
+    } catch (error) {
+      archiveWarning = error instanceof Error ? error.message : String(error);
+      logWarn(`Couldn't archive rolled-over supervisor ${sourceThreadId}: ${archiveWarning}`);
+    }
   }
 
   store.touch();
@@ -196,6 +216,7 @@ async function executeSupervisorRollover(projectId, sourceThreadId, context) {
     autoSend: context.autoSend === true,
     reparented,
     archived,
+    forwardedQueue,
     ...(archiveWarning ? { archiveWarning } : {}),
   };
 }

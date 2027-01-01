@@ -740,7 +740,7 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
       statements.push(
         { sql: "DELETE FROM handoff WHERE ticket_id = ?", params: [id] },
         { sql: "DELETE FROM kv WHERE key = ?", params: [`handoff-settle:${id}`] },
-        { sql: "DELETE FROM effect_ledger WHERE ticket_id = ? AND kind IN ('settle', 'handoff', 'spawn', 'reparent', 'wrap-up')", params: [id] },
+        { sql: "DELETE FROM effect_ledger WHERE ticket_id = ? AND kind IN ('settle', 'handoff', 'spawn', 'reparent', 'wrap-up', 'queue-forward')", params: [id] },
       );
     } else if (transitionMarked.length) {
       for (const threadId of transitionMarked) statements.push({ sql: "UPDATE ticket_thread SET archived_by_transition = 1 WHERE thread_id = ?", params: [threadId] });

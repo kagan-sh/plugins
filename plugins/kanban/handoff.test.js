@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 
 register(new URL("./test/support/kagan-loader.mjs", import.meta.url).href);
+const { query } = await import("kagan/database");
 const store = await import("./store.js");
 const handoffStore = await import("./store-handoff.js");
 const handoff = await import("./handoff.js");
@@ -22,6 +23,12 @@ async function setup(threadIds = ["thr_s"]) {
   threads.state.sent.length = 0;
   threads.state.pasted.length = 0;
   threads.state.spawned.length = 0;
+  threads.state.queues.clear();
+  threads.state.queueCalls.length = 0;
+  threads.state.unqueueCalls.length = 0;
+  threads.state.queueError = null;
+  threads.state.unqueueError = null;
+  threads.state.archiveError = null;
   threads.state.output = "before\n";
   host.state.pasted.length = 0;
   host.state.toasts.length = 0;
@@ -236,4 +243,73 @@ test("a failure after spawn archives best-effort even when archiving fails", asy
   const spawn = threads.state.spawned.at(-1);
   assert.equal(threads.state.threads.get(spawn.id).archivedAt, null);
   assert.ok(host.state.logs.slice(logsBefore).some(entry => /Couldn't archive failed thread/.test(entry.message)));
+});
+
+const QUEUED_MESSAGES = [
+  { id: 11, text: "Please keep the migration test green", origin: null },
+  {
+    id: 12,
+    text: "Kanban supervisor wake for project prj_demo:\n- Ticket #1 changed",
+    origin: { kind: "plugin", pluginId: "dev.kagan.kanban", userGesture: false },
+  },
+  { id: 13, text: "Child thr_child finished its turn", source: "child" },
+];
+
+function queueForwardRows(ticketId) {
+  return query("SELECT effect_id, status, result_json FROM effect_ledger WHERE ticket_id = ? AND kind = 'queue-forward' ORDER BY effect_id", [ticketId]);
+}
+
+test("ticket handoff forwards queued user and wake messages to the successor before archiving", async () => {
+  const ticket = await setup(["thr_queue_src"]);
+  threads.state.queues.set("thr_queue_src", QUEUED_MESSAGES.map(message => ({ ...message })));
+  await handoff.startHandoff(ticket.id, { sourceThreadIds: ["thr_queue_src"], persona: null, prompt: "Go" });
+  threads.state.output = "before\n" + HANDOFF;
+  await handoff.collectHandoff("thr_queue_src");
+
+  assert.equal(threads.state.spawned.length, 1);
+  const nextId = threads.state.spawned[0].id;
+  assert.equal(threads.state.threads.get("thr_queue_src").archivedAt, 1);
+  const forwarded = threads.state.sent.filter(item => item.id === nextId).map(item => item.text);
+  assert.deepEqual(forwarded, QUEUED_MESSAGES.map(message => message.text));
+  assert.equal(threads.state.queues.get("thr_queue_src").length, 0);
+  assert.deepEqual(
+    threads.state.unqueueCalls.filter(call => call.id === "thr_queue_src").map(call => call.message),
+    [11, 12, 13],
+  );
+
+  const rows = await queueForwardRows(ticket.id);
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every(row => String(row.status) === "done"));
+  const byId = new Map(rows.map(row => {
+    const parsed = JSON.parse(String(row.result_json));
+    return [parsed.messageId, parsed];
+  }));
+  assert.equal(byId.get(11).messageKind, "user");
+  assert.equal(byId.get(12).messageKind, "system-wake");
+  assert.equal(byId.get(13).messageKind, "child-wake");
+});
+
+test("ticket handoff retries queued forwarding without duplicating when archive is retried", async () => {
+  const ticket = await setup(["thr_queue_retry"]);
+  threads.state.queues.set("thr_queue_retry", QUEUED_MESSAGES.slice(0, 2).map(message => ({ ...message })));
+  threads.state.unqueueError = new Error("queue locked");
+  threads.state.archiveError = new Error("archive locked");
+  await handoff.startHandoff(ticket.id, { sourceThreadIds: ["thr_queue_retry"], persona: null, prompt: "Go" });
+  threads.state.output = "before\n" + HANDOFF;
+  await handoff.collectHandoff("thr_queue_retry");
+
+  const nextId = threads.state.spawned[0].id;
+  assert.equal(threads.state.threads.get("thr_queue_retry").archivedAt, null);
+  assert.equal((await handoffStore.readHandoff(ticket.id)).status, "awaiting-archive");
+  assert.equal(threads.state.sent.filter(item => item.id === nextId).length, 2);
+  assert.equal(threads.state.queues.get("thr_queue_retry").length, 2);
+
+  threads.state.unqueueError = null;
+  threads.state.archiveError = null;
+  await handoff.archiveSources(ticket.id);
+  assert.equal(threads.state.threads.get("thr_queue_retry").archivedAt, 1);
+  assert.equal(threads.state.queues.get("thr_queue_retry").length, 0);
+  assert.equal(threads.state.sent.filter(item => item.id === nextId).length, 2, "retry never duplicates forwarded messages");
+  assert.equal(await handoffStore.readHandoff(ticket.id), null);
+  assert.equal((await queueForwardRows(ticket.id)).length, 2);
 });

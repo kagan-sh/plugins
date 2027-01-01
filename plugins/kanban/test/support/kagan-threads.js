@@ -13,6 +13,11 @@ export const state = {
   restored: [],
   reparented: [],
   sendIfIdleCalls: [],
+  queues: new Map(),
+  queueCalls: [],
+  unqueueCalls: [],
+  queueError: null,
+  unqueueError: null,
   interactions: new Map(),
   eventsByThread: new Map(),
   listOptions: [],
@@ -36,6 +41,11 @@ export function reset() {
   state.restored.length = 0;
   state.reparented.length = 0;
   state.sendIfIdleCalls.length = 0;
+  state.queues.clear();
+  state.queueCalls.length = 0;
+  state.unqueueCalls.length = 0;
+  state.queueError = null;
+  state.unqueueError = null;
   state.interactions.clear();
   state.eventsByThread.clear();
   state.listOptions.length = 0;
@@ -99,6 +109,24 @@ export async function sendIfIdle(id, text, options = {}) {
   }
   state.sent.push({ id, text });
   return { sent: true, queued: false };
+}
+export async function queue(id) {
+  await get(id);
+  if (state.queueError) throw state.queueError;
+  state.queueCalls.push(id);
+  return (state.queues.get(id) ?? []).map(message => ({
+    ...message,
+    ...(Array.isArray(message.attachments) ? { attachments: [...message.attachments] } : {}),
+  }));
+}
+export async function unqueue(id, message) {
+  await get(id);
+  if (state.unqueueError) throw state.unqueueError;
+  state.unqueueCalls.push({ id, message });
+  const list = state.queues.get(id);
+  if (!list) return;
+  const index = list.findIndex(item => String(item.id) === String(message));
+  if (index >= 0) list.splice(index, 1);
 }
 export async function pendingInteractions(id) { await get(id); return state.interactions.get(id) ?? []; }
 export async function reparent(childId, newParentId) {
