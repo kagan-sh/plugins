@@ -326,6 +326,16 @@ test("attaching a new writer still succeeds when archiving the old writer fails"
   assert.deepEqual(detail.threads.map((thread) => thread.id), ["thr_attach_new"]);
 });
 
+test("moving a blocked ticket to Done clears blockedReason without an override", async () => {
+  const projectId = project();
+  const t = await store.createTicket({ projectId, title: "Blocked done", kind: "task", stage: "review" });
+  for (let index = 0; index < 3; index++) await store.recordBlocker(t.id, "Tests fail on CI");
+  assert.equal((await store.ticketRow(t.id)).blockedReason, "Tests fail on CI");
+  const moved = await store.moveTicket(t.id, "done", "wont-do");
+  assert.equal(moved.stage, "done");
+  assert.equal(moved.blockedReason, null);
+});
+
 test("attaching another reviewer keeps the earlier reviewer's role for prior verdicts", async () => {
   const projectId = project();
   const t = await store.createTicket({ projectId, title: "Two reviewers", kind: "task", stage: "review" });

@@ -1,6 +1,8 @@
 // @ts-check
 // Applies the safe ACP mode "auto" to worker threads when a project's Kanban board is in auto mode.
 // Never runs for supervisors or non-auto boards, never requests a sandbox bypass, and never throws.
+// Spawn options never invent a provider mode: an omitted mode is left to the provider default and a
+// profile bypass mode is stripped. Post-spawn applyForThread stays best-effort on thread events.
 import * as mode from "./mode.js";
 import * as store from "./store.js";
 import * as threads from "kagan/threads";
@@ -41,21 +43,21 @@ export function shouldApplyAutoMode(projectMode, threadId) {
 
 /**
  * Returns the spawn options to pass to threads.spawn for a project in auto mode.
- * Adds mode=auto only when no explicit mode is configured, and replaces any bypass mode with auto.
+ * Preserves explicit safe modes (for example mode=build on opencode or mode=auto on agy), leaves
+ * an omitted mode to the provider default instead of injecting an unsupported value, and strips
+ * any bypass mode. Post-spawn applyForThread remains best-effort.
  * @param {any} projectMode
  * @param {any} options
  */
 export function spawnOptions(projectMode, options) {
   const base = plainObject(options) ? { ...options } : null;
   if (!projectMode || projectMode.mode !== "auto") return base;
-  const merged = base ?? {};
-  const declared = merged.mode;
-  if (!nonEmpty(declared)) {
-    merged.mode = SAFE_MODE_VALUE;
-  } else if (UNSAFE_MODE_PATTERN.test(String(declared))) {
-    merged.mode = SAFE_MODE_VALUE;
+  if (!base) return base;
+  const declared = base.mode;
+  if (nonEmpty(declared) && UNSAFE_MODE_PATTERN.test(String(declared))) {
+    delete base.mode;
   }
-  return merged;
+  return base;
 }
 
 function supervisorMetadata(metadata) {

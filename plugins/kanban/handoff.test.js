@@ -9,6 +9,7 @@ const handoffStore = await import("./store-handoff.js");
 const handoff = await import("./handoff.js");
 const threads = await import("./test/support/kagan-threads.js");
 const host = await import("./test/support/kagan-host.js");
+const proc = await import("./test/support/kagan-process.js");
 await store.ready();
 
 const HANDOFF = "## Handoff\n\n### Goal\nShip it\n\n### Completed\n- A change\n\n### Verified\nTests pass\n";
@@ -126,4 +127,113 @@ test("starting without a handoff spawns a successor and leaves sources live", as
   assert.equal(threads.state.spawned.length, 1);
   assert.equal(threads.state.threads.get("thr_keep").archivedAt, null);
   assert.equal(await handoffStore.readHandoff(ticket.id), null);
+});
+
+test("spawnForTicket reuses a live ready writer environment when the ticket has none", async () => {
+  const ticket = await setup(["thr_writer", "thr_reviewer"]);
+  threads.state.threads.get("thr_writer").environmentId = "env_writer";
+  threads.state.threads.get("thr_reviewer").environmentId = "env_reviewer";
+  threads.state.environments.set("env_writer", { id: "env_writer", status: "ready", provider: "worktree", path: "/tmp/w" });
+  threads.state.environments.set("env_reviewer", { id: "env_reviewer", status: "ready", provider: "worktree", path: "/tmp/r" });
+  await handoff.spawnForTicket(ticket, { persona: null, prompt: "" });
+  assert.deepEqual(threads.state.spawned.at(-1).options.environment, { kind: "reuse", environmentId: "env_writer" });
+});
+
+test("spawnForTicket falls back to another attached thread with a live environment", async () => {
+  const ticket = await setup(["thr_writer", "thr_reviewer"]);
+  threads.state.threads.get("thr_writer").environmentId = "env_dead";
+  threads.state.threads.get("thr_writer").archivedAt = 1;
+  threads.state.threads.get("thr_reviewer").environmentId = "env_reviewer";
+  threads.state.environments.set("env_dead", { id: "env_dead", status: "destroyed", provider: "worktree" });
+  threads.state.environments.set("env_reviewer", { id: "env_reviewer", status: "ready", provider: "worktree", path: "/tmp/r" });
+  await handoff.spawnForTicket(ticket, { persona: null, prompt: "" });
+  assert.deepEqual(threads.state.spawned.at(-1).options.environment, { kind: "reuse", environmentId: "env_reviewer" });
+});
+
+test("spawnForTicket cuts new worktrees from origin/HEAD or origin/main and falls back cleanly", async () => {
+  const ticket = await setup([]);
+  try {
+    proc.state.handler = (program, args) => {
+      const command = args.join(" ");
+      if (command === "rev-parse --verify HEAD") return { exitCode: 0, stdout: "abc123\n", stderr: "" };
+      if (command === "symbolic-ref --short refs/remotes/origin/HEAD") return { exitCode: 0, stdout: "origin/trunk\n", stderr: "" };
+      return { exitCode: 1, stdout: "", stderr: "" };
+    };
+    await handoff.spawnForTicket(ticket, { persona: null, prompt: "" });
+    assert.deepEqual(threads.state.spawned.at(-1).options.environment, {
+      kind: "worktree", baseBranch: "origin/trunk", branch: `kanban/${ticket.number}`,
+    });
+
+    proc.state.handler = (program, args) => {
+      const command = args.join(" ");
+      if (command === "rev-parse --verify HEAD") return { exitCode: 0, stdout: "abc123\n", stderr: "" };
+      if (command === "rev-parse --verify origin/main") return { exitCode: 0, stdout: "def456\n", stderr: "" };
+      return { exitCode: 1, stdout: "", stderr: "" };
+    };
+    await handoff.spawnForTicket(ticket, { persona: null, prompt: "" });
+    assert.deepEqual(threads.state.spawned.at(-1).options.environment, {
+      kind: "worktree", baseBranch: "origin/main", branch: `kanban/${ticket.number}`,
+    });
+
+    proc.state.handler = (_program, args) => {
+      if (args.join(" ") === "rev-parse --verify HEAD") return { exitCode: 0, stdout: "abc123\n", stderr: "" };
+      return { exitCode: 1, stdout: "", stderr: "" };
+    };
+    await handoff.spawnForTicket(ticket, { persona: null, prompt: "" });
+    assert.deepEqual(threads.state.spawned.at(-1).options.environment, {
+      kind: "worktree", branch: `kanban/${ticket.number}`,
+    });
+  } finally {
+    proc.reset();
+  }
+});
+
+test("a successor that comes up in error status is archived and the failure surfaces", async () => {
+  const ticket = await setup([]);
+  await assert.rejects(
+    () => handoff.spawnForTicket(ticket, {
+      persona: null,
+      prompt: "",
+      onSpawned: (thread) => { thread.status = "error"; },
+    }),
+    /failed to start/,
+  );
+  const spawn = threads.state.spawned.at(-1);
+  assert.equal(threads.state.threads.get(spawn.id).archivedAt, 1);
+});
+
+test("a successor whose settle fails is archived and the original error surfaces", async () => {
+  const ticket = await setup([]);
+  threads.state.sendHook = () => { throw new Error("provider crashed"); };
+  try {
+    await assert.rejects(
+      () => handoff.spawnForTicket(ticket, { persona: null, prompt: "Continue", autoSend: true }),
+      /provider crashed/,
+    );
+  } finally {
+    threads.state.sendHook = null;
+  }
+  const spawn = threads.state.spawned.at(-1);
+  assert.equal(threads.state.threads.get(spawn.id).archivedAt, 1);
+});
+
+test("a failure after spawn archives best-effort even when archiving fails", async () => {
+  const ticket = await setup([]);
+  const logsBefore = host.state.logs.length;
+  threads.state.archiveError = new Error("archive locked");
+  try {
+    await assert.rejects(
+      () => handoff.spawnForTicket(ticket, {
+        persona: null,
+        prompt: "",
+        onSpawned: () => { throw new Error("follow-up failed"); },
+      }),
+      /follow-up failed/,
+    );
+  } finally {
+    threads.state.archiveError = null;
+  }
+  const spawn = threads.state.spawned.at(-1);
+  assert.equal(threads.state.threads.get(spawn.id).archivedAt, null);
+  assert.ok(host.state.logs.slice(logsBefore).some(entry => /Couldn't archive failed thread/.test(entry.message)));
 });

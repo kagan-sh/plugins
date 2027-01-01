@@ -194,7 +194,7 @@ test("auto-rollover carries the source role into the successor profile", async (
   const spawned = threads.state.spawned[0];
   assert.equal(spawned.options.program, "review-cli");
   assert.equal(spawned.options.link, "acp");
-  assert.deepEqual(spawned.options.options, { role: "review", mode: "auto" });
+  assert.deepEqual(spawned.options.options, { role: "review" });
   assert.equal(spawned.options.metadata.role, "reviewer");
 });
 
