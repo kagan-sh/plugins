@@ -169,21 +169,8 @@ export function inlineMenu({ key, items, ui, render, triggerId, className = "" }
   menu.dataset.menuKey = key;
   const entries = typeof items === "function" ? items() : items;
   const labels = [];
-  for (const item of entries) {
-    if (item.separator) {
-      menu.append(el("div", "menu-separator"));
-      continue;
-    }
-    const entry = el("button", "kagan-menu-item");
-    entry.type = "button";
-    entry.setAttribute("role", "menuitem");
-    // A refresh rebuilds the menu; the id lets the focus come back to the same item.
-    entry.id = item.id ?? `${key}:item:${item.label}`;
-    entry.textContent = item.label;
-    if (item.disabled) {
-      entry.disabled = true;
-      entry.setAttribute("aria-disabled", "true");
-    }
+  /** @param {HTMLButtonElement} entry @param {any} item */
+  const activate = (entry, item) => {
     entry.addEventListener("click", (event) => {
       event.stopPropagation();
       if (entry.disabled) return;
@@ -196,6 +183,46 @@ export function inlineMenu({ key, items, ui, render, triggerId, className = "" }
       }
       render();
     });
+  };
+  for (const item of entries) {
+    if (item.separator) {
+      menu.append(el("div", "menu-separator"));
+      continue;
+    }
+    if (item.kind === "stages") {
+      const block = el("div", "menu-stage-block");
+      if (item.label) block.append(el("div", "menu-stage-label", String(item.label)));
+      const strip = el("div", "menu-stage-strip");
+      strip.setAttribute("role", "group");
+      if (item.ariaLabel) strip.setAttribute("aria-label", String(item.ariaLabel));
+      for (const stage of item.stages ?? []) {
+        const pill = el("button", "kagan-menu-item menu-stage-pill");
+        pill.type = "button";
+        pill.setAttribute("role", "menuitem");
+        pill.id = stage.id ?? `${key}:stage:${stage.stage}`;
+        pill.dataset.stage = String(stage.stage ?? "");
+        pill.setAttribute("aria-label", stage.ariaLabel ?? `Move to ${stage.label}`);
+        pill.append(stageGlyph(String(stage.stage)), el("span", "menu-stage-text", String(stage.label)));
+        activate(pill, stage);
+        labels.push([pill, String(stage.label ?? "").toLowerCase()]);
+        strip.append(pill);
+      }
+      block.append(strip);
+      menu.append(block);
+      continue;
+    }
+    const entry = el("button", item.tone === "danger" ? "kagan-menu-item menu-item-danger" : "kagan-menu-item");
+    entry.type = "button";
+    entry.setAttribute("role", "menuitem");
+    // A refresh rebuilds the menu; the id lets the focus come back to the same item.
+    entry.id = item.id ?? `${key}:item:${item.label}`;
+    entry.textContent = item.label;
+    if (item.tone === "danger") entry.dataset.tone = "danger";
+    if (item.disabled) {
+      entry.disabled = true;
+      entry.setAttribute("aria-disabled", "true");
+    }
+    activate(entry, item);
     labels.push([entry, String(item.label ?? "").toLowerCase()]);
     menu.append(entry);
   }
@@ -236,6 +263,21 @@ export function inlineMenu({ key, items, ui, render, triggerId, className = "" }
     const entries = enabledMenuItems(menu);
     if (!entries.length) return;
     const at = entries.findIndex((item) => item === document.activeElement);
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const active = document.activeElement;
+      if (active instanceof Element) {
+        const pill = active.closest(".menu-stage-pill");
+        const pills = [...menu.querySelectorAll(".menu-stage-pill")];
+        if (pill && pills.length > 1) {
+          event.preventDefault();
+          event.stopPropagation();
+          const index = pills.indexOf(pill);
+          const step = event.key === "ArrowRight" ? 1 : -1;
+          /** @type {HTMLElement} */ (pills[(index + step + pills.length) % pills.length]).focus();
+          return;
+        }
+      }
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       event.stopPropagation();

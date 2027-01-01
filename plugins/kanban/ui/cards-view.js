@@ -115,6 +115,74 @@ export function ticketMenuItems(ctx, t, card = false) {
   return items;
 }
 
+/**
+ * Compact card overflow menu: stage-switcher pills, primary actions, then close/destructive actions.
+ * @param {any} ctx @param {any} t
+ */
+function cardMenuItems(ctx, t) {
+  const items = [];
+  if (!t.proposed) {
+    const stages = STAGES.filter((stage) => stage !== t.stage).map((stage) => ({
+      stage,
+      label: STAGE_TITLES[stage],
+      id: `card-stage:${t.id}:${stage}`,
+      onSelect: () => ctx.moveFlow(t, stage),
+    }));
+    if (stages.length) {
+      items.push({
+        kind: "stages",
+        label: "Move to",
+        ariaLabel: `Move #${t.number} to another stage`,
+        stages,
+      });
+    }
+  }
+  const primary = [];
+  primary.push({ label: "Open", onSelect: () => ctx.openTicket(t.id) });
+  if (!t.proposed) {
+    if (t.stage === "done" && t.threads.length) {
+      primary.push({ label: "Move to Done again", onSelect: () => ctx.finishMove(t.id, "done", t.resolution) });
+    }
+    if (t.stage !== "done") {
+      primary.push({ label: "Start thread…", onSelect: () => ctx.prepare("start", t.id) });
+    }
+  }
+  const parent = t.parentId ? ctx.index()?.byId.get(t.parentId) : null;
+  if (parent) primary.push({ label: `Open parent #${parent.number}`, onSelect: () => ctx.openTicket(parent.id) });
+  if (!t.proposed) {
+    for (const blocker of openBlockers(t)) {
+      if (t.stage !== "done") primary.push({ label: `Open blocker #${blocker.number}`, onSelect: () => ctx.openTicket(blocker.id) });
+    }
+  }
+  if (t.issue) primary.push({ label: `Open issue ${t.issue.repo}#${t.issue.number}`, onSelect: () => ctx.openUrl(t.issue.url) });
+  if (t.pr?.url) primary.push({ label: `Open PR #${t.pr.number}`, onSelect: () => ctx.openUrl(t.pr.url) });
+  if (t.threads.length) {
+    const open = ctx.ui.openThreads.has(t.id);
+    primary.push({
+      label: open ? "Hide threads" : `Show ${t.threads.length} thread${t.threads.length === 1 ? "" : "s"}`,
+      onSelect: () => {
+        if (open) ctx.ui.openThreads.delete(t.id);
+        else ctx.ui.openThreads.add(t.id);
+      },
+    });
+  }
+  if (!t.proposed && t.stage === "backlog") {
+    primary.push({ label: "Move to top", onSelect: () => ctx.sendAction("rank", { id: t.id, place: { top: true } }) });
+  }
+  if (primary.length) {
+    if (items.length) items.push({ separator: true });
+    items.push(...primary);
+  }
+  const bottom = [];
+  if (!t.proposed && !(t.stage === "done" && t.resolution === "wont-do")) {
+    bottom.push({ label: "Won't do", onSelect: () => ctx.moveFlow(t, "done", "wont-do") });
+  }
+  bottom.push({ label: "Delete ticket…", tone: "danger", onSelect: () => ctx.confirmDeleteTicket(t) });
+  if (items.length) items.push({ separator: true });
+  items.push(...bottom);
+  return items;
+}
+
 /** @param {any} ctx @param {any} t @param {boolean} isProposed */
 function metaRow(ctx, t, isProposed) {
   const row = el("div", "card-meta");
@@ -355,10 +423,11 @@ function hoverMenu(ctx, t) {
     label: "···",
     title: "Ticket actions",
     ariaLabel: `Ticket actions for #${t.number} ${t.title}`,
-    items: () => ticketMenuItems(ctx, t, true),
+    items: () => cardMenuItems(ctx, t),
     ui: ctx.ui,
     render: ctx.render,
     className: "icon-button card-menu-trigger",
+    menuClassName: "card-menu",
   });
 }
 
