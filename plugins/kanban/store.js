@@ -8,6 +8,7 @@ import * as github from "./github.js";
 import { stage, text, rankFor, rankOrder, failInterruptedHandoff, moveScope, pendingScopeProblem, linkProblem, backlogRank } from "./model.js";
 import { forgetFacts } from "./ticket-facts.js";
 import { emitTicketChange, emitTransition } from "./ticket-changes.js";
+import { repairTicketEnvironment, repairTicketEnvironmentFromAttached, resolveTicketEnvironment } from "./environments.js";
 
 function newId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
@@ -418,6 +419,11 @@ export async function attachInner(id, threadId, persona = null, role = null, opt
     sql: "INSERT INTO ticket_thread(thread_id, ticket_id, persona, role) VALUES (?, ?, ?, ?) ON CONFLICT(thread_id) DO UPDATE SET ticket_id = excluded.ticket_id, persona = excluded.persona, role = excluded.role, archived_by_done = 0, archived_by_transition = 0",
     params: [threadId, id, persona, finalRole],
   }]);
+  const attachedEnvironmentId = thread.environmentId ? String(thread.environmentId) : null;
+  if (attachedEnvironmentId && (finalRole === "writer" || finalRole === "implementer")) {
+    await repairTicketEnvironment(id, attachedEnvironmentId);
+  }
+  await repairTicketEnvironmentFromAttached(id);
   // Superseding runs after the new attachment commits: a failed archive leaves the new
   // thread attached, and a failed attach never archives or detaches the old one.
   for (const oldId of superseded.archive) {
@@ -630,6 +636,10 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
       const problem = pendingScopeProblem(await scopeTicket(id));
       if (problem) throw new Error(problem);
     }
+    if (t.stage !== wanted) {
+      const resolved = await resolveTicketEnvironment(t, { repair: true });
+      if (resolved.environmentId) t.environmentId = resolved.environmentId;
+    }
     const supervisorRow = await query("SELECT supervisor_thread_id FROM project_mode WHERE project_id = ?", [t.projectId]);
     const supervisorThreadId = supervisorRow[0]?.supervisor_thread_id ? String(supervisorRow[0].supervisor_thread_id) : null;
     const actorThreadId = options.actorThreadId ?? null;
@@ -656,7 +666,8 @@ export function moveTicket(id, wanted, resolution = "done", options = {}) {
     };
     if (moving) {
       const invariant = stageInvariantProblem(t.stage, wanted, { resolution, actorThreadId, supervisorThreadId });
-      if (invariant) throw new Error(invariant);
+      const doneLocked = invariant !== null && /^Done is locked/.test(invariant);
+      if (invariant && !(options.override === true && !doneLocked)) throw new Error(invariant);
       if (t.stage === "in-progress" && wanted === "review" && t.prNumber == null) {
         const prNumber = await github.autolinkTicket(t);
         if (prNumber != null) t.prNumber = prNumber;
