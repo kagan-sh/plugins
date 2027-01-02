@@ -17,6 +17,7 @@ import * as gates from "./gates.js";
 import * as busy from "./busy.js";
 import * as github from "./github.js";
 import { collectWorktreeInfo } from "./worktree.js";
+import { environmentUsable, readEnvironment, repairTicketEnvironmentFromAttached, resolveTicketEnvironment } from "./environments.js";
 export { HANDOFF_STATUSES, normalizeHandoffStatus } from "./store.js";
 import { classifyError } from "./failure.js";
 import { resolveRoleProfile } from "./rules.js";
@@ -141,10 +142,11 @@ async function settleSpawnedThread(ticket, thread, options = {}) {
   }
   if (!progress.env) {
     const fresh = await threads.get(thread.id);
-    if (fresh.environmentId) {
-      const env = await threads.environment(fresh.environmentId);
-      if (env.provider === "worktree") {
-        await run("UPDATE ticket SET environment_id = ? WHERE id = ? AND environment_id IS NULL", [env.id, ticket.id]);
+    const environmentId = fresh.environmentId ? String(fresh.environmentId) : null;
+    if (environmentId) {
+      const env = await readEnvironment(environmentId);
+      if (env && environmentUsable(env) && (env.provider === "worktree" || env.provider == null)) {
+        await repairTicketEnvironmentFromAttached(ticket.id, environmentId, role);
       }
     }
     await save("env");
@@ -254,33 +256,6 @@ export function supervisorPrompt(projectId, handoffText, options = {}) {
   return supervisorSuccessorPrompt(projectId, handoffText, options);
 }
 
-/** Live, ready writer/implementer threads win over other attached threads that still have an environment. */
-async function reusableEnvironmentId(ticket) {
-  let links;
-  try {
-    links = await handoffStore.ticketThreads(ticket.id);
-  } catch (error) {
-    log("warn", `Couldn't read ticket threads for #${ticket.number}: ${error}`);
-    return null;
-  }
-  const candidates = [];
-  for (const link of links) {
-    const thread = await store.readThread(link.threadId).catch((error) => {
-      log("warn", `Couldn't read thread ${link.threadId}: ${error}`);
-      return null;
-    });
-    if (!thread?.environmentId) continue;
-    const env = await threads.environment(String(thread.environmentId)).catch(() => null);
-    if (!env || env.status === "destroyed" || env.status === "error") continue;
-    const writer = link.role === "writer" || link.role === "implementer";
-    const liveReady = writer && thread.archivedAt === null && thread.status !== "error" && env.status === "ready";
-    const rank = liveReady ? 0 : writer ? 1 : 2;
-    candidates.push({ environmentId: String(thread.environmentId), rank, order: candidates.length });
-  }
-  candidates.sort((left, right) => left.rank - right.rank || left.order - right.order);
-  return candidates[0]?.environmentId ?? null;
-}
-
 /** origin/HEAD, else origin/main, else null so the host chooses its default base. */
 async function resolveWorktreeBaseBranch(cwd) {
   const symbolic = await exec("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd }).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
@@ -305,28 +280,23 @@ export async function spawnForTicket(ticket, options = {}) {
   const project = await threads.project(ticket.projectId);
   /** @type {import("kagan/threads").EnvironmentSpec} */
   let environment;
-  if (ticket.environmentId) {
-    const env = await threads.environment(ticket.environmentId);
-    if (env.status === "destroyed" || env.status === "error") {
-      const links = await handoffStore.ticketThreads(ticket.id);
-      if (!links.length) throw new Error("Restore the ticket's environment before starting a thread");
-      await threads.restoreEnvironment(links[0].threadId);
-    }
+  const resolved = await resolveTicketEnvironment(ticket, { repair: true });
+  if (resolved.environmentId) {
+    environment = { kind: "reuse", environmentId: resolved.environmentId };
+  } else if (ticket.environmentId) {
+    const links = await handoffStore.ticketThreads(ticket.id);
+    if (!links.length) throw new Error("Restore the ticket's environment before starting a thread");
+    await threads.restoreEnvironment(links[0].threadId);
     environment = { kind: "reuse", environmentId: ticket.environmentId };
+  } else if (project.kind === "personal") {
+    environment = { kind: "personal" };
   } else {
-    const attachedEnvironmentId = await reusableEnvironmentId(ticket);
-    if (attachedEnvironmentId) {
-      environment = { kind: "reuse", environmentId: attachedEnvironmentId };
-    } else if (project.kind === "personal") {
-      environment = { kind: "personal" };
+    const git = await exec("git", ["rev-parse", "--verify", "HEAD"], { cwd: project.path });
+    if (git.exitCode === 0) {
+      const baseBranch = await resolveWorktreeBaseBranch(project.path);
+      environment = { kind: "worktree", ...(baseBranch ? { baseBranch } : {}), branch: `kanban/${ticket.number}` };
     } else {
-      const git = await exec("git", ["rev-parse", "--verify", "HEAD"], { cwd: project.path });
-      if (git.exitCode === 0) {
-        const baseBranch = await resolveWorktreeBaseBranch(project.path);
-        environment = { kind: "worktree", ...(baseBranch ? { baseBranch } : {}), branch: `kanban/${ticket.number}` };
-      } else {
-        environment = { kind: "project-default" };
-      }
+      environment = { kind: "project-default" };
     }
   }
   const title = `#${ticket.number} ${ticket.title}`;

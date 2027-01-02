@@ -225,6 +225,9 @@ async function checkCommand(ticket, spec) {
 
 /** @returns {Promise<GateOutcome>} */
 async function runGateCheck(ticket, spec, options = {}) {
+  if (options.override === true && spec.type !== "max-fix-rounds") {
+    return { problem: null, witness: "Overridden with --override" };
+  }
   if (spec.type === "ticket-shape") {
     const problem = startProblem(ticket);
     return problem ? { problem: String(problem), witness: null } : { problem: null, witness: "Title and ticket shape are valid" };
@@ -315,7 +318,7 @@ export async function evaluateTransition(ticket, from, to, options = {}) {
   };
   /** @type {GateCheck[]} */
   const checks = [];
-  if (to === "done") {
+  if (to === "done" && options.override !== true) {
     const startedAt = Date.now();
     const ceilingProblem = await stackCeilingProblem(ticket);
     if (ceilingProblem) {
@@ -361,7 +364,7 @@ export async function checkTransition(ticket, from, to, options = {}) {
     recentEvaluations.delete(key);
     return cached.problem;
   }
-  if (to === "done") {
+  if (to === "done" && options.override !== true) {
     const ceilingProblem = await stackCeilingProblem(ticket);
     if (ceilingProblem) return ceilingProblem;
   }

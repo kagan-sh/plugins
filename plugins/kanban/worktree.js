@@ -3,6 +3,7 @@
 import { query } from "kagan/database";
 import { run as exec } from "kagan/process";
 import * as threads from "kagan/threads";
+import { environmentUsable, readEnvironment, resolveTicketEnvironment } from "./environments.js";
 
 export async function runGit(cwd, args, options = {}) {
   try {
@@ -72,22 +73,26 @@ export async function ticketBranch(ticket, options = {}) {
   return null;
 }
 
-/** The worktree path of a ticket, from its environment or the environment of its linked threads. */
+/** The worktree path of a ticket, preferring its live environment and falling back to an attached thread. */
 export async function ticketWorktree(ticket) {
+  /** @type {string[]} */
   const ids = [];
-  if (ticket?.environmentId) ids.push({ environmentId: ticket.environmentId });
-  const rows = await query("SELECT thread_id FROM ticket_thread WHERE ticket_id = ? ORDER BY thread_id", [ticket.id]).catch(() => []);
-  for (const row of rows) {
+  const add = (id) => {
+    if (!id) return;
+    const value = String(id);
+    if (!ids.includes(value)) ids.push(value);
+  };
+  if (ticket?.environmentId) add(ticket.environmentId);
+  if (ticket?.id) {
     try {
-      const thread = await threads.get(String(row.thread_id));
-      if (thread?.environmentId) ids.push({ environmentId: thread.environmentId });
-    } catch { /* a missing thread is not a worktree */ }
+      const resolved = await resolveTicketEnvironment(ticket, { repair: false });
+      add(resolved.environmentId);
+    } catch { /* fall back to the stored environment */ }
   }
-  for (const item of ids) {
-    try {
-      const env = await threads.environment(item.environmentId);
-      if (env && env.provider === "worktree" && env.path) return String(env.path);
-    } catch { /* keep looking */ }
+  for (const environmentId of ids) {
+    const env = await readEnvironment(environmentId);
+    if (!environmentUsable(env)) continue;
+    if (env && env.provider === "worktree" && env.path) return String(env.path);
   }
   return null;
 }

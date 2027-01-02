@@ -133,7 +133,9 @@ test("a command gate runs through kagan/process and never a shell", async () => 
   proc.reset();
   proc.state.handler = () => { throw new Error("program sh is not granted for run"); };
   try {
-    await assert.rejects(() => store.moveTicket(ticket.id, "in-progress", "done", { override: true }), /not granted/);
+    await assert.rejects(() => store.moveTicket(ticket.id, "in-progress"), /not granted/);
+    assert.equal((await store.moveTicket(ticket.id, "in-progress", "done", { override: true })).stage, "in-progress");
+    assert.equal(proc.state.calls.length, 0, "override bypasses the command gate without running a shell");
   } finally { proc.reset(); }
 });
 
